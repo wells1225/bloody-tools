@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "servers": {
+    "gateway": {
+      "server_name": "t3-tool-gateway",
+      "command": "/usr/local/bin/node",
+      "args": [
+        "/opt/t3-tool-gateway/src/cli.ts",
+        "mcp"
+      ],
+      "cwd": "/opt/t3-tool-gateway",
+      "idle_ms": 5000,
+      "timeout_ms": 120000,
+      "allow": [
+        "tool_search",
+        "tool_describe",
+        "tool_call",
+        "tool_status"
+      ],
+      "cache_gateway": true
+    },
+    "warden": {
+      "server_name": "repo-warden",
+      "command": "/usr/local/bin/node",
+      "args": [
+        "/opt/repo-warden/src/cli.ts",
+        "mcp"
+      ],
+      "cwd": "/opt/repo-warden",
+      "warden_workspace": true,
+      "idle_ms": 5000,
+      "timeout_ms": 30000,
+      "allow": [
+        "warden_list_learnings"
+      ]
+    }
+  }
+}

@@ -1,0 +1,592 @@
+mod client;
+#[cfg(windows)]
+mod console;
+mod gateway;
+mod packed;
+mod schema;
+mod wire;
+
+use crate::{
+    Error, MAX_FRAME, Result, encoded_len,
+    workspace::{limited, regular},
+};
+use client::{Client, Delivery, Request};
+use schema::Schema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const MAX_CATALOG: usize = 512 * 1024;
+const MAX_TOOLS: usize = 128;
+
+#[derive(Default)]
+struct SchemaBudget {
+    bytes: usize,
+    units: usize,
+}
+
+impl SchemaBudget {
+    fn add(&mut self, schema: &Value) -> Result<()> {
+        self.bytes += encoded_len(schema);
+        self.units += crate::document::retained_units(schema);
+        if self.bytes > MAX_CATALOG || self.units > crate::document::MAX_UNITS {
+            return Err(Error::limit(
+                "Schema cache is too large or complex. Reduce the allow list or disable action caching",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u8,
+    servers: BTreeMap<String, Server>,
+}
+
+fn idle() -> u64 {
+    5000
+}
+fn timeout() -> u64 {
+    15000
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Server {
+    server_name: String,
+    command: PathBuf,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
+    #[serde(default)]
+    pass_env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_compile_cache: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_bundle_sha256: Option<String>,
+    #[serde(default = "idle")]
+    idle_ms: u64,
+    #[serde(default = "timeout")]
+    timeout_ms: u64,
+    allow: Vec<String>,
+    #[serde(default)]
+    cache_gateway: bool,
+    #[serde(default)]
+    warden_workspace: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    actions: BTreeMap<String, Schema>,
+    #[serde(default)]
+    tools: BTreeMap<String, Schema>,
+}
+
+fn config_error(message: &str) -> Error {
+    Error::new("catalog", message)
+}
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+}
+
+impl Server {
+    fn verify_bundle(&self) -> Result<()> {
+        let Some(expected) = &self.node_bundle_sha256 else {
+            return Ok(());
+        };
+        let (Some(root), [script, _]) = (self.cwd.as_deref(), self.args.as_slice()) else {
+            return Err(config_error("Missing Node bundle paths"));
+        };
+        let digest = packed::snapshot(root, |_, _| Ok(()))
+            .and_then(|hash| packed::fingerprint(hash, Path::new(script)));
+        if !digest.is_ok_and(|digest| digest == *expected) {
+            return Err(Error::new(
+                "catalog_changed",
+                "Node sources or bundle changed or unreadable. Rebuild the profile and re-index.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, alias: &str, indexed: bool) -> Result<()> {
+        if !valid_name(alias)
+            || alias.contains("__")
+            || alias.starts_with('_')
+            || alias.ends_with('_')
+            || alias.starts_with("brisk")
+        {
+            return Err(config_error(
+                "Choose a short server alias without double underscores or the reserved brisk prefix",
+            ));
+        }
+        if !self.command.is_absolute() || self.cwd.as_ref().is_some_and(|p| !p.is_absolute()) {
+            return Err(config_error("Use absolute command and cwd paths"));
+        }
+        if let Some(cache) = &self.node_compile_cache {
+            if !cache.is_absolute() || !cache.is_dir() {
+                return Err(config_error(
+                    "Set node_compile_cache to an existing absolute directory",
+                ));
+            }
+            if self
+                .pass_env
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case("NODE_COMPILE_CACHE"))
+            {
+                return Err(config_error(
+                    "Use either node_compile_cache or NODE_COMPILE_CACHE in pass_env",
+                ));
+            }
+        }
+        #[cfg(windows)]
+        if !self
+            .command
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        {
+            return Err(config_error(
+                "On Windows, point command at an executable, not a script",
+            ));
+        }
+        if self.server_name.is_empty()
+            || self.server_name == "brisk"
+            || self.server_name.len() > 128
+            || self.args.len() > 128
+            || self.args.iter().any(|a| a.contains('\0'))
+            || self
+                .pass_env
+                .iter()
+                .any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err(config_error(
+                "Invalid backend name, arguments or environment variable names",
+            ));
+        }
+        if !(50..=300_000).contains(&self.timeout_ms) || self.idle_ms > 300_000 {
+            return Err(config_error(
+                "Use timeout_ms between 50 and 300000 and idle_ms up to 300000",
+            ));
+        }
+        let unique: BTreeSet<_> = self.allow.iter().collect();
+        if unique.is_empty()
+            || unique.len() != self.allow.len()
+            || unique
+                .iter()
+                .any(|n| !valid_name(n) || n.len() + alias.len() + 2 > 128)
+        {
+            return Err(config_error(
+                "Every server needs an explicit, unique allow list of MCP tool names",
+            ));
+        }
+        let gateway = self.server_name == "t3-tool-gateway";
+        if let Some(digest) = &self.node_bundle_sha256
+            && (self.cwd.is_none()
+                || !matches!(self.args.as_slice(), [script, mode] if mode == "mcp" && Path::new(script).is_absolute() && script.ends_with(".cjs"))
+                || digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        {
+            return Err(config_error(
+                "A Node bundle needs cwd, an absolute .cjs script followed by mcp, and a lowercase SHA-256",
+            ));
+        }
+        if self.warden_workspace {
+            let standard_args = match self.args.as_slice() {
+                [mode] => mode == "mcp",
+                [script, mode] => mode == "mcp" && Path::new(script).is_absolute(),
+                _ => false,
+            };
+            if self.server_name != "repo-warden" || self.cwd.is_none() || !standard_args {
+                return Err(config_error(
+                    "warden_workspace needs repo-warden, a fixed cwd and only an optional absolute script followed by mcp",
+                ));
+            }
+        }
+        let allows = |name: &str| self.allow.iter().any(|n| n == name);
+        if gateway && allows("tool_call") && !allows("tool_describe") {
+            return Err(config_error("Gateway calls require tool_describe"));
+        }
+        if self.cache_gateway
+            && (!gateway
+                || !["tool_search", "tool_describe", "tool_call"]
+                    .iter()
+                    .all(|n| allows(n)))
+        {
+            return Err(config_error(
+                "cache_gateway requires T3 Tool Gateway search, describe and call",
+            ));
+        }
+        if !self.actions.is_empty()
+            && (!indexed
+                || !self.cache_gateway
+                || self.actions.len() > MAX_TOOLS
+                || self.actions.iter().any(|(id, v)| {
+                    let v = v.value();
+                    !valid_name(id)
+                        || id.len() + alias.len() + 2 > 128
+                        || self.tools.contains_key(id)
+                        || v["id"] != *id
+                        || v["inputSchema"]["type"] != "object"
+                        || !v["risk"].is_string()
+                        || !v["summary"].is_string()
+                        || v.get("packId").is_some_and(|p| !p.is_string())
+                        || v.get("requiresPermissions").is_some_and(|p| {
+                            !p.as_array()
+                                .is_some_and(|names| names.iter().all(Value::is_string))
+                        })
+                }))
+        {
+            return Err(config_error("Invalid Gateway action catalog"));
+        }
+        if indexed {
+            if self.tools.len() != self.allow.len()
+                || !self
+                    .allow
+                    .iter()
+                    .all(|n| self.tools.get(n).is_some_and(|v| valid_tool(&v.value(), n)))
+            {
+                return Err(config_error(
+                    "Missing or invalid tool schemas. Run brisk index on the source manifest",
+                ));
+            }
+        } else if !self.tools.is_empty() {
+            return Err(config_error("Use the source manifest as input to index"));
+        }
+        Ok(())
+    }
+}
+
+fn valid_tool(v: &Value, name: &str) -> bool {
+    v["name"] == name
+        && v["inputSchema"]["type"] == "object"
+        && v.get("description").is_none_or(|v| v.is_string())
+        && v.get("annotations").is_none_or(|v| v.is_object())
+}
+
+impl Manifest {
+    fn load(path: &Path, indexed: bool) -> Result<Self> {
+        let data = limited(regular(path)?, MAX_CATALOG)?;
+        let bytes = crate::without_bom(&data);
+        crate::document::check_complexity(bytes).map_err(|e| {
+            if e.code == "limit" {
+                Error::limit("Manifest is too complex. Reduce the catalog")
+            } else {
+                config_error("Invalid manifest JSON")
+            }
+        })?;
+        let manifest: Self = serde_json::from_slice(bytes).map_err(|e| {
+            config_error(&format!(
+                "Invalid manifest near line {}, column {}",
+                e.line(),
+                e.column()
+            ))
+        })?;
+        if manifest.version != 1 || !(1..=16).contains(&manifest.servers.len()) {
+            return Err(config_error(
+                "Use version 1 with 1 to 16 configured servers",
+            ));
+        }
+        let mut total = 0;
+        for (alias, s) in &manifest.servers {
+            s.validate(alias, indexed)?;
+            total += s.allow.len() + s.actions.len();
+        }
+        if total > MAX_TOOLS {
+            return Err(config_error("A catalog may include up to 128 tools"));
+        }
+        Ok(manifest)
+    }
+}
+
+pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
+    if dest.try_exists()? {
+        return Err(Error::new(
+            "conflict",
+            "Choose a new output path for the catalog",
+        ));
+    }
+    let mut manifest = Manifest::load(source, false)?;
+    let mut count = 0;
+    let mut budget = SchemaBudget::default();
+    for (alias, s) in &mut manifest.servers {
+        let client = Client::start(Arc::new(s.clone()), root, None)?;
+        let mut snapshot = client.request(Request::List).into_result()?;
+        budget.add(&snapshot)?;
+        s.tools = serde_json::from_value(snapshot["tools"].take())
+            .map_err(|_| config_error("Invalid tool catalog"))?;
+        s.actions = serde_json::from_value(snapshot["actions"].take())
+            .map_err(|_| config_error("Invalid action catalog"))?;
+        s.validate(alias, true)?;
+        count += s.tools.len() + s.actions.len();
+        if count > MAX_TOOLS {
+            return Err(config_error(
+                "A catalog may include up to 128 tools and actions",
+            ));
+        }
+    }
+    let bytes = serde_json::to_vec(&manifest).map_err(|_| config_error("Cannot encode catalog"))?;
+    if bytes.len() > MAX_CATALOG {
+        return Err(config_error("Reduce the catalog to 512 KiB"));
+    }
+    crate::document::check_complexity(&bytes)
+        .map_err(|_| Error::limit("Reduce catalog complexity"))?;
+    let parent = dest
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(dest)
+        .map_err(|e| Error::from(e.error))?;
+    Ok(count)
+}
+
+#[derive(Default)]
+pub(crate) struct Backends {
+    servers: BTreeMap<String, Arc<Server>>,
+    current: RefCell<Option<(String, Client)>>,
+}
+
+impl Backends {
+    pub fn disconnect(&self) {
+        self.current.borrow_mut().take();
+    }
+
+    pub fn check_writable_root(&self, root: &Path, catalog: &Path) -> Result<()> {
+        let outside = |path: &Path| -> Result<()> {
+            let canonical = path.canonicalize()?;
+            if canonical.starts_with(root) {
+                return Err(Error::denied(
+                    "Keep catalogs, backend programs, scripts and working directories outside a writable workspace",
+                ));
+            }
+            Ok(())
+        };
+        outside(catalog)?;
+        for server in self.servers.values() {
+            outside(&server.command)?;
+            if let Some(cache) = &server.node_compile_cache {
+                outside(cache)?;
+            }
+            let cwd = server.cwd.as_deref().ok_or_else(|| {
+                Error::denied("Set an explicit backend cwd outside the writable workspace")
+            })?;
+            outside(cwd)?;
+            for value in &server.args {
+                let v = value.split_once('=').map_or(value.as_str(), |(_, arg)| arg);
+                if v.is_empty() || v.starts_with('-') {
+                    continue;
+                }
+                let path = cwd.join(v);
+                if path.starts_with(root) {
+                    return Err(Error::denied(
+                        "Backend argument points into the writable workspace",
+                    ));
+                }
+                if let Some(p) = path.ancestors().find(|p| p.exists()) {
+                    outside(p)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            servers: Manifest::load(path, true)?
+                .servers
+                .into_iter()
+                .map(|(alias, config)| (alias, Arc::new(config)))
+                .collect(),
+            current: RefCell::new(None),
+        })
+    }
+    fn entries(&self) -> impl Iterator<Item = (String, &Schema)> {
+        self.servers.iter().flat_map(|(alias, server)| {
+            server
+                .tools
+                .iter()
+                .map(move |(name, t)| (format!("{alias}__{name}"), t))
+        })
+    }
+
+    fn public_tool(name: String, tool: &Schema) -> Value {
+        let mut out = tool.value();
+        out["name"] = name.into();
+        if out.get("annotations").is_none() {
+            out["annotations"] =
+                json!({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true});
+        }
+        out
+    }
+
+    pub fn tools(&self) -> impl Iterator<Item = Value> + '_ {
+        self.entries()
+            .map(|(name, tool)| Self::public_tool(name, tool))
+    }
+
+    pub fn action_tools(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers.iter().flat_map(move |(alias, server)| {
+            server.actions.keys().map(move |id| {
+                let name = format!("{alias}__{id}");
+                let mut info = self.describe(&name).expect("indexed gateway action");
+                let read = info["risk"] == "read-only";
+                let mut tool = json!({
+                    "name":name,
+                    "description":info["description"],
+                    "annotations":{"readOnlyHint":read,"destructiveHint":!read,"openWorldHint":true}
+                });
+                tool["inputSchema"] = info["inputSchema"].take();
+                tool
+            })
+        })
+    }
+    pub fn has(&self, name: &str) -> bool {
+        self.has_mcp(name) || self.action(name).is_some()
+    }
+    pub fn has_mcp(&self, name: &str) -> bool {
+        name.split_once("__").is_some_and(|(alias, tool)| {
+            self.servers
+                .get(alias)
+                .is_some_and(|s| s.tools.contains_key(tool))
+        })
+    }
+    fn action(&self, name: &str) -> Option<&Schema> {
+        let (alias, id) = name.split_once("__")?;
+        self.servers.get(alias)?.actions.get(id)
+    }
+    pub fn describe(&self, name: &str) -> Option<Value> {
+        if let Some(action) = self.action(name) {
+            let action = action.value();
+            return Some(
+                json!({"name":name,"description":action["summary"],"risk":action["risk"],
+               "cached":true,"via":name,"requiresPermissions":action["requiresPermissions"],
+               "arguments":{"reason":"Explain this action","args":{}},
+               "inputSchema":{"type":"object","required":["reason","args"],"properties":{"reason":{"type":"string"},"args":action["inputSchema"]},"additionalProperties":false}}),
+            );
+        }
+        let (alias, tool) = name.split_once("__")?;
+        let schema = self.servers.get(alias)?.tools.get(tool)?;
+        Some(Self::public_tool(name.into(), schema))
+    }
+    pub fn compact_help(&self, name: &str) -> Option<Value> {
+        let mut info = self.describe(name)?;
+        if self.action(name).is_some() {
+            let (alias, id) = name.split_once("__")?;
+            info["via"] = format!("{alias}__tool_call").into();
+            info["arguments"]["toolId"] = id.into();
+            info["inputSchema"]["required"] = json!(["toolId", "reason", "args"]);
+            info["inputSchema"]["properties"]["toolId"] = json!({"type":"string","enum":[id]});
+        }
+        Some(info)
+    }
+    pub fn summaries<'a>(&'a self, query: &'a str) -> impl Iterator<Item = Value> + 'a {
+        let commands = self.entries().filter_map(move |(name, v)| {
+            let about = v.text("description").unwrap_or("");
+            if !crate::cli::matches_query(&name, about, query) {
+                return None;
+            }
+            let about = &about[..about.floor_char_boundary(220.min(about.len()))];
+            Some(json!({"name":name,"description":about}))
+        });
+        let actions=self.servers.iter().flat_map(move |(alias,s)|s.actions.iter().filter_map(move |(id,v)|{
+            let name=format!("{alias}__{id}");
+            let summary=v.text("summary").unwrap_or("");
+            if !crate::cli::matches_query(&name,summary,query){return None}
+            Some(json!({"name":name,"description":format!("[{}] {summary}",v.text("risk").unwrap_or("unknown")),"via":format!("{alias}__tool_call"),"toolId":id}))
+        }));
+        commands.chain(actions)
+    }
+    pub fn call(&self, root: &Path, name: &str, mut args: Map<String, Value>) -> Result<Value> {
+        let (alias, tool) = name
+            .split_once("__")
+            .filter(|_| self.has(name))
+            .ok_or_else(|| Error::new("unknown_tool", "Unknown or disabled backend tool"))?;
+        let server = &self.servers[alias];
+        let tool = if self.action(name).is_some() {
+            if args
+                .keys()
+                .any(|k| !matches!(k.as_str(), "reason" | "args"))
+                || !args.get("args").is_some_and(Value::is_object)
+            {
+                return Err(Error::invalid(
+                    "Gateway actions take reason and args. Use help for the schema",
+                ));
+            }
+            args.insert("toolId".into(), tool.into());
+            "tool_call"
+        } else {
+            tool
+        };
+        if server.server_name == "t3-tool-gateway"
+            && tool == "tool_call"
+            && (!args
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty() && !s.contains(['\r', '\n']))
+                || !args
+                    .get("toolId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty()))
+        {
+            return Err(Error::invalid(
+                "Provide toolId and a one-line reason for the Gateway",
+            ));
+        }
+        let mut slot = self.current.borrow_mut();
+        let mut request = Request::Call(tool.into(), args);
+        if let Some((current, client)) = slot.as_ref()
+            && current == alias
+        {
+            match client.request(request) {
+                Delivery::Delivered(value) => {
+                    if value.is_err() {
+                        slot.take();
+                    }
+                    return value;
+                }
+                Delivery::Undelivered(original) => request = original,
+            }
+        }
+        let previous = slot.take().map(|(_, client)| client);
+        let client = Client::start(Arc::clone(server), root, previous)?;
+        let outcome = client.request(request).into_result();
+        if outcome.is_ok() && server.idle_ms > 0 {
+            *slot = Some((alias.into(), client))
+        }
+        outcome
+    }
+}
+
+pub(crate) fn as_rpc(result: Value) -> Value {
+    let mut response = if result["isError"] == true {
+        json!({"ok":false,"error":{"code":"backend_error","message":"The backend returned a tool error"}})
+    } else {
+        json!({"ok":true,"truncated":false})
+    };
+    response["data"] = result;
+    response
+}
+
+fn validate_response(result: &Value) -> Result<()> {
+    if !result["content"].is_array() || result.get("isError").is_some_and(|x| !x.is_boolean()) {
+        return Err(Error::new("backend", "Invalid MCP tool response"));
+    }
+    if encoded_len(result) > MAX_FRAME - 2048 {
+        return Err(Error::limit("Backend response exceeds the frame budget"));
+    }
+    Ok(())
+}

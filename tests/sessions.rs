@@ -1,0 +1,673 @@
+mod support;
+use serde_json::{Value, json};
+use support::Fixture;
+
+fn message(id: i64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+fn mcp(f: &Fixture, flags: &[&str], requests: &[Value]) -> Vec<Value> {
+    let mut input = format!(
+        "{}\n{}\n",
+        message(
+            0,
+            "initialize",
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
+        ),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    );
+    for r in requests {
+        input.push_str(&format!("{r}\n"))
+    }
+    let mut cmd = vec!["mcp"];
+    cmd.extend_from_slice(flags);
+    let out = f.run(&cmd, input.as_bytes());
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+fn content(message: &Value) -> Value {
+    serde_json::from_str(message["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn global_paths_accept_inline_values_and_reject_ambiguity() {
+    let f = Fixture::new();
+    f.file("repo=1/log", "--root=unchanged");
+    let r = f.value(&[
+        "--root=repo=1",
+        "grep",
+        "--path=log",
+        "--",
+        "--root=unchanged",
+    ]);
+    assert_eq!(r["data"][0]["line"], 1, "{r}");
+    for args in [
+        &["--root=repo=1", "--root", ".", "ls"][..],
+        &["--catalog", "a", "--catalog=b", "ls"],
+        &["--root=", "ls"],
+        &["--catalog=", "tools"],
+        &["--browser=", "browse"],
+        &["--browser", "a", "--browser=b", "mcp"],
+        &["--blood=", "sort"],
+        &["--blood", "a", "--blood=b", "mcp"],
+    ] {
+        assert_eq!(f.value(args)["error"]["code"], "invalid_argument");
+    }
+}
+
+#[path = "support/data_tools.rs"]
+mod data_tools;
+
+#[test]
+fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.value(&["browse", "--html", "<p>Page</p>"])["error"]["code"],
+        "denied"
+    );
+    assert_eq!(
+        f.value(&["--browser", "relative", "browse", "--html", "hi"])["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        f.value(&[
+            "--browser",
+            support::bin().to_str().unwrap(),
+            "browse",
+            "--html",
+            "hi"
+        ])["error"]["code"],
+        "invalid_argument"
+    );
+    let args = json!({"html":"<p>Page</p>"});
+    let call = message(
+        2,
+        "tools/call",
+        json!({"name":"brisk_browse","arguments":args}),
+    );
+    let list = message(1, "tools/list", json!({}));
+    let disabled = mcp(
+        &f,
+        &["--full", "--allow-git", "--allow-system", "--allow-write"],
+        &[list.clone(), call],
+    );
+    assert!(
+        !disabled[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "brisk_browse")
+    );
+    assert_eq!(content(&disabled[2])["error"]["code"], "denied");
+    let engine = std::env::current_exe().unwrap();
+    let flags = ["--browser", engine.to_str().unwrap()];
+    let wrapper = message(
+        2,
+        "tools/call",
+        json!({"name":"brisk_run","arguments":{"tool":"browse","args":args}}),
+    );
+    let help = message(
+        3,
+        "tools/call",
+        json!({"name":"brisk_help","arguments":{"name":"browse"}}),
+    );
+    let enabled = mcp(&f, &flags, &[list, wrapper, help]);
+    let tools = enabled[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    let browse = tools.iter().find(|t| t["name"] == "brisk_browse").unwrap();
+    assert_eq!(browse["annotations"]["openWorldHint"], true);
+    assert_eq!(browse["annotations"]["readOnlyHint"], false);
+    assert_eq!(content(&enabled[2])["error"]["code"], "denied");
+    assert_eq!(content(&enabled[3])["via"], "brisk_browse");
+    assert_eq!(content(&enabled[3])["inputSchema"], browse["inputSchema"]);
+    let copy = f.0.path().join("page.exe");
+    std::fs::copy(&engine, &copy).unwrap();
+    let denied = f.value(&["--browser", copy.to_str().unwrap(), "rpc", "--allow-write"]);
+    assert_eq!(denied["error"]["code"], "denied");
+}
+
+#[test]
+fn invalid_page_requests_never_reach_the_executable() {
+    let f = Fixture::new();
+    let bad = [
+        json!({}),
+        json!({"url":"https://example.org","html":"hello"}),
+        json!({"html":""}),
+        json!({"html":"\0"}),
+        json!({"html":"x".repeat(12289)}),
+        json!({"url":"file:///tmp/example"}),
+        json!({"url":"http://user:pw@example.org"}),
+        json!({"url":"https:///host"}),
+        json!({"url":"https://example.org\\@other"}),
+        json!({"url":"http://example.org:70000"}),
+        json!({"url":"--output=local"}),
+        json!({"url":"https://example.org/ a"}),
+        json!({"url":"http://[broken]:80"}),
+        json!({"html":"hi","format":"eval"}),
+        json!({"html":"hi","selector":"a\nb"}),
+        json!({"html":"hi","wait_for":"  "}),
+        json!({"html":"hi","timeout_ms":15001}),
+        json!({"html":"hi","format":"links","selector":"a"}),
+        json!({"html":"hi","format":"screenshot","bytes":10}),
+        json!({"html":"hi","command":"untrusted"}),
+        json!({"html":"hi","headers":{}}),
+    ];
+    let input = bad
+        .iter()
+        .map(|args| format!("{}\n", json!({"tool":"browse","args":args})))
+        .collect::<String>();
+    let engine = std::env::current_exe().unwrap();
+    let out = f.run(
+        &["--browser", engine.to_str().unwrap(), "rpc"],
+        input.as_bytes(),
+    );
+    assert!(out.status.success());
+    let rows: Vec<Value> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|r| serde_json::from_str(r).unwrap())
+        .collect();
+    assert_eq!(rows.len(), bad.len());
+    for (row, case) in rows.iter().zip(bad) {
+        assert_eq!(row["error"]["code"], "invalid_argument", "{case}: {row}");
+    }
+}
+#[test]
+#[ignore = "set BRISK_TEST_BROWSER to the absolute path of a trusted Blood Browser executable"]
+fn real_blood_browser_renders_pages_and_returns_to_native_tools() {
+    let f = Fixture::new();
+    f.file(
+        "examples/events.jsonl",
+        include_bytes!("../examples/events.jsonl"),
+    );
+    let engine = std::env::var("BRISK_TEST_BROWSER").unwrap();
+    let stream = f.run(
+        &["rpc", "--browser", &engine],
+        include_bytes!("../examples/page.jsonl"),
+    );
+    assert!(stream.status.success(), "{stream:?}");
+    let rows: Vec<Value> = std::str::from_utf8(&stream.stdout)
+        .unwrap()
+        .lines()
+        .map(|r| serde_json::from_str(r).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["data"]["content"], "Rendered 9", "{}", rows[0]);
+    assert_eq!(rows[1]["data"]["data"][0]["text"], "Guide", "{}", rows[1]);
+    assert_eq!(rows[2]["data"][0]["line"], 2);
+    let page =
+        "<h1 id='x'>Before</h1><script>document.getElementById('x').textContent='After';</script>";
+    let result = f.run(
+        &[
+            "--browser",
+            &engine,
+            "browse",
+            "--selector",
+            "#x",
+            "--wait-for",
+            "h1",
+            "--no-js",
+            "--stdin",
+        ],
+        page.as_bytes(),
+    );
+    assert_eq!(result.stdout, b"Before\n", "{result:?}");
+    for full in [false, true] {
+        let mut flags = vec!["--browser", engine.as_str()];
+        if full {
+            flags.push("--full");
+        }
+        let call = |id, format| {
+            message(
+                id,
+                "tools/call",
+                json!({"name":"brisk_browse","arguments":{"format":format,"html":page,"timeout_ms":15000}}),
+            )
+        };
+        let result = mcp(&f, &flags, &[call(1, "markdown"), call(2, "screenshot")]);
+        assert!(
+            content(&result[1])["data"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("# After")
+        );
+        let img = &result[2]["result"]["content"][1];
+        assert_eq!(img["mimeType"], "image/png");
+        assert!(
+            img["data"]
+                .as_str()
+                .unwrap()
+                .starts_with("iVBORw0KGgoAAAANSUhEUg")
+        );
+        assert_eq!(content(&result[2])["data"]["width"], 960);
+    }
+}
+
+#[test]
+fn compact_mcp_matches_cli_and_exposes_two_entry_points() {
+    let f = Fixture::new();
+    f.file("sample", "before\nsearch here\nafter\n");
+    let msgs = mcp(
+        &f,
+        &[],
+        &[
+            message(1, "tools/list", json!({})),
+            message(
+                2,
+                "tools/call",
+                json!({"name":"brisk_help","arguments":{"name":"grep"}}),
+            ),
+            message(
+                3,
+                "tools/call",
+                json!({"name":"brisk_run","arguments":{"tool":"grep","args":{"pattern":"search","path":"sample"}}}),
+            ),
+            message(
+                4,
+                "tools/call",
+                json!({"name":"brisk_run","arguments":{"tool":"write","args":{"path":"nope","content":"oops","apply":true}}}),
+            ),
+            message(5, "ping", json!({})),
+            message(
+                6,
+                "tools/call",
+                json!({"name":"brisk_write","arguments":{"path":"nope","content":"oops","apply":true}}),
+            ),
+        ],
+    );
+    assert_eq!(msgs.len(), 7);
+    assert_eq!(msgs[0]["result"]["protocolVersion"], "2025-06-18");
+    let tools = msgs[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert!(
+        tools
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"] == true)
+    );
+    assert_eq!(
+        content(&msgs[2])["inputSchema"]["required"],
+        json!(["pattern"])
+    );
+    assert_eq!(content(&msgs[3]), f.value(&["grep", "search", "sample"]));
+    assert_eq!(content(&msgs[4])["error"]["code"], "denied");
+    assert_eq!(msgs[5]["result"], json!({}));
+    assert_eq!(msgs[6]["result"]["isError"], true);
+    assert!(!f.0.path().join("nope").exists());
+}
+#[test]
+fn full_mcp_lists_only_the_enabled_capabilities() {
+    let f = Fixture::new();
+    f.file("text", "hello");
+    let msgs = mcp(
+        &f,
+        &["--full", "--allow-write"],
+        &[
+            message(1, "tools/list", json!({})),
+            message(
+                2,
+                "tools/call",
+                json!({"name":"brisk_read","arguments":{"path":"text","start":0}}),
+            ),
+            message(
+                3,
+                "tools/call",
+                json!({"name":"brisk_write","arguments":{"path":"new","content":"data","apply":true}}),
+            ),
+            message(
+                4,
+                "tools/call",
+                json!({"name":"brisk_run","arguments":{"tool":"read"}}),
+            ),
+        ],
+    );
+    let tools = msgs[1]["result"]["tools"].as_array().unwrap();
+    assert!(!tools.iter().any(|t| t["name"] == "brisk_git"
+        || t["name"] == "brisk_health"
+        || t["name"] == "brisk_run"));
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == "brisk_write" && t["annotations"]["readOnlyHint"] == false)
+    );
+    assert_eq!(content(&msgs[2])["error"]["code"], "invalid_argument");
+    assert_eq!(content(&msgs[3])["data"]["applied"], true);
+    assert_eq!(std::fs::read(f.0.path().join("new")).unwrap(), b"data");
+    assert_eq!(msgs[4]["error"]["code"], -32602);
+}
+
+#[test]
+fn bundled_request_stream_returns_the_documented_results() {
+    let f = Fixture::new();
+    f.file(
+        "examples/events.jsonl",
+        include_bytes!("../examples/events.jsonl"),
+    );
+    let out = f.run(&["rpc"], include_bytes!("../examples/requests.jsonl"));
+    assert!(out.status.success() && out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let replies = stdout
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(
+        replies[0]["data"]["inputSchema"]["required"],
+        json!(["path"])
+    );
+    assert_eq!(replies[1]["data"][0]["line"], 2);
+    assert_eq!(
+        replies[2],
+        json!({"id":3,"ok":true,"data":["queue timeout"],"truncated":false})
+    );
+}
+
+#[test]
+fn a_session_can_discover_tools_without_launching_a_second_process() {
+    let f = Fixture::new();
+    let out = f.run(
+        &["rpc"],
+        br#"{"id":1,"tool":"help"}
+{"id":2,"tool":"help","args":{"name":"grep"}}
+{"id":3,"tool":"help","args":{"name":"write"}}
+{"id":4,"tool":"help","args":{"query":"utf-8 line"}}
+{"id":5,"tool":"help","args":{"name":"bogus","query":"anything"}}
+"#,
+    );
+    assert!(out.status.success());
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["data"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(rows[1]["data"]["tool"], "grep");
+    assert_eq!(rows[1]["data"]["via"], "grep");
+    assert_eq!(
+        rows[1]["data"]["inputSchema"]["required"],
+        json!(["pattern"])
+    );
+    assert_eq!(rows[2]["error"]["code"], "denied");
+    assert_eq!(rows[3]["data"]["tools"][0]["name"], "read");
+    assert_eq!(rows[4]["error"]["code"], "invalid_argument");
+}
+
+#[test]
+fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
+    let f = Fixture::new();
+    for (q, expected) in [
+        ("rg", vec!["grep"]),
+        ("Bgrep", vec!["grep"]),
+        ("tail", vec!["read"]),
+        ("cat", vec!["read"]),
+        ("fd", vec!["find"]),
+        ("jq", vec!["json", "jsonl", "array"]),
+        ("bjq", vec!["json", "jsonl", "array"]),
+        ("bcsv", vec!["csv"]),
+        ("btoml", vec!["toml"]),
+        ("bsort", vec!["sort"]),
+        ("wc", vec!["count"]),
+        ("df", vec!["health"]),
+        ("Get-Process", vec!["top"]),
+        ("sha256sum", vec!["hash"]),
+    ] {
+        let o = f.run(&["--json", "tools", q], b"");
+        let tools: Vec<Value> = serde_json::from_slice(&o.stdout).unwrap();
+        let found = tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "{q}");
+    }
+    let replies = mcp(
+        &f,
+        &[],
+        &[
+            message(
+                1,
+                "tools/call",
+                json!({"name":"brisk_help","arguments":{"query":"rg"}}),
+            ),
+            message(
+                2,
+                "tools/call",
+                json!({"name":"brisk_help","arguments":{"query":"ps"}}),
+            ),
+            message(
+                3,
+                "tools/call",
+                json!({"name":"brisk_run","arguments":{"tool":"rg"}}),
+            ),
+        ],
+    );
+    assert_eq!(content(&replies[1])["tools"][0]["name"], "grep");
+    assert_eq!(content(&replies[2])["tools"], json!([]));
+    assert!(replies[3].get("error").is_some());
+}
+
+#[test]
+fn native_help_provides_runnable_requests_for_the_current_interface() {
+    let f = Fixture::new();
+    f.file(
+        "examples/events.jsonl",
+        include_bytes!("../examples/events.jsonl"),
+    );
+    f.file(
+        "examples/requests.jsonl",
+        include_bytes!("../examples/requests.jsonl"),
+    );
+    f.file("examples/mcp.json", include_bytes!("../examples/mcp.json"));
+    let flags = ["--allow-write", "--allow-system"];
+    let names = [
+        "grep", "find", "ls", "du", "read", "stat", "count", "hash", "json", "jsonl", "diff",
+        "write", "edit", "health", "top",
+    ];
+    let asks: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            message(
+                i as i64 + 1,
+                "tools/call",
+                json!({"name":"brisk_help","arguments":{"name":name}}),
+            )
+        })
+        .collect();
+    let help = mcp(&f, &flags, &asks);
+    let calls: Vec<Value> = help
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(i, row)| {
+            let d = content(row);
+            assert_eq!(d["tool"], names[i]);
+            assert!(d["arguments"].is_object(), "{d}");
+            message(
+                i as i64 + 1,
+                "tools/call",
+                json!({"name":d["via"],"arguments":d["arguments"]}),
+            )
+        })
+        .collect();
+    assert_eq!(calls.len(), names.len());
+    let results = mcp(&f, &flags, &calls);
+    assert_eq!(results.len(), names.len() + 1);
+    for (name, row) in names.iter().zip(&results[1..]) {
+        let r = content(row);
+        assert_eq!(r["ok"], true, "{name} {row}");
+        if matches!(*name, "write" | "edit") {
+            assert_eq!(r["data"]["applied"], false)
+        }
+    }
+    let out = f.run(&["call"], br#"{"tool":"help","args":{"name":"grep"}}"#);
+    let d: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let r = f.run(&["call"], d["data"]["request"].to_string().as_bytes());
+    let reply: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(reply["data"][0]["line"], 2);
+    assert!(!f.0.path().join("draft.txt").exists());
+}
+
+#[test]
+fn a_compact_but_object_heavy_frame_is_limited_before_dispatch() {
+    let f = Fixture::new();
+    let dense = r#"{"k":0},"#.repeat(10000);
+    let input = format!(
+        "{{\"tool\":\"write\",\"args\":{{\"path\":\"oops\",\"content\":[{dense}null],\"apply\":true}}}}\n{{\"tool\":\"find\",\"id\":2}}\n"
+    );
+    let out = f.run(&["rpc", "--allow-write"], input.as_bytes());
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    let results = s
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results[0]["error"]["code"], "limit");
+    assert_eq!(results[1]["id"], 2);
+    assert_eq!(results[1]["data"], json!([]));
+}
+
+#[test]
+fn rpc_rejects_bad_frames_and_recovers_with_the_right_id() {
+    let f = Fixture::new();
+    f.file("x", "abc");
+    let mut requests = vec![b'X'; 1024 * 1024 + 4];
+    requests.extend_from_slice(
+        br#"
+[
+{"id":"denied","tool":"write","args":{"path":"test","content":"abc","apply":true}}
+{"id":3,"tool":"read","args":{"path":"x","root":".."}}
+{"id":4,"tool":"read","args":{"path":"x","bytes":"4"}}
+{"id":5,"tool":"read","args":{"path":"x"}}
+"#,
+    );
+    let out = f.run(&["rpc"], &requests);
+    assert!(out.status.success());
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 6);
+    assert_eq!(replies[0]["error"]["code"], "limit");
+    assert_eq!(replies[1]["error"]["code"], "invalid_json");
+    assert_eq!(replies[2]["id"], "denied");
+    assert_eq!(replies[2]["error"]["code"], "denied");
+    assert_eq!(replies[3]["error"]["code"], "invalid_argument");
+    assert_eq!(replies[4]["error"]["code"], "invalid_argument");
+    assert_eq!(replies[5]["id"], 5);
+    assert_eq!(replies[5]["data"]["text"], "abc");
+    assert!(!f.0.path().join("test").exists());
+}
+
+#[test]
+fn malformed_mcp_does_not_execute_or_contaminate_stdio() {
+    let f = Fixture::new();
+    let body=br#"broken
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"brisk_write","arguments":{"path":"x","content":"x","apply":true}}}
+{"jsonrpc":"2.0","id":"ok","method":"ping"}
+"#;
+    let out = f.run(&["mcp", "--allow-write"], body);
+    assert!(out.status.success());
+    let frames: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["error"]["code"], -32700);
+    assert_eq!(frames[1]["error"]["code"], -32002);
+    assert_eq!(frames[2]["id"], "ok");
+    assert!(!f.0.path().join("x").exists());
+}
+
+#[test]
+fn call_reads_pretty_json_and_exits_on_eof() {
+    let f = Fixture::new();
+    let out = f.run(
+        &["call", "--allow-system"],
+        b"{\n \"tool\":\"health\", \"id\":42\n}",
+    );
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["id"], 42);
+    assert_eq!(v["data"]["os"], std::env::consts::OS);
+    #[cfg(any(windows, target_os = "linux"))]
+    assert!(v["data"]["memory_total_bytes"].as_u64().unwrap() > 0);
+    #[cfg(target_os = "linux")]
+    {
+        let vmstat = std::fs::read_to_string("/proc/vmstat").unwrap();
+        for (counter, key) in [
+            ("pswpin", "swap_in_pages"),
+            ("pswpout", "swap_out_pages"),
+            ("oom_kill", "oom_kill"),
+        ] {
+            if let Some(before) = v["data"][key].as_u64() {
+                let now = vmstat
+                    .lines()
+                    .find_map(|l| l.strip_prefix(&format!("{counter} ")))
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                assert!(now >= before);
+            } else {
+                assert!(
+                    !vmstat
+                        .lines()
+                        .any(|l| l.starts_with(&format!("{counter} "))),
+                    "Missing {key}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn hidden_windows_sessions_keep_their_pipes() {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let f = Fixture::new();
+    f.file("test.txt", "verified");
+    for (mode, request) in [
+        (
+            "rpc",
+            r#"{"id":7,"tool":"read","args":{"path":"test.txt"}}"#,
+        ),
+        ("mcp", r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#),
+    ] {
+        let mut app = Command::new(support::bin())
+            .arg(mode)
+            .current_dir(f.0.path())
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(app.stdin.take().unwrap(), "bad\n{request}").unwrap();
+        let out = app.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let lines = String::from_utf8(out.stdout).unwrap();
+        let replies: Vec<Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0]["error"].is_object());
+        assert_eq!(replies[1]["id"], 7);
+        if mode == "rpc" {
+            assert_eq!(replies[1]["data"]["text"], "verified");
+        } else {
+            assert_eq!(replies[1]["result"], json!({}));
+        }
+    }
+}

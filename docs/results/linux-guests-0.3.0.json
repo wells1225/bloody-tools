@@ -1,0 +1,81 @@
+{
+  "method": "QEMU TCG, one virtual CPU, 512 MiB, no network, Node 26.14.0, four identical live methods, separate populated caches. Four timing pairs via examples/switches. Four groups per profile of ten alternating JSON-lines calls measured separately via cgroup v2 memory.peak with a 192 MiB cap. Emulated results only.",
+  "results": {
+    "linux-x86_64": {
+      "timings": {
+        "pairs": 4,
+        "switch": {
+          "after_ms": 488.56251,
+          "before_ms": 1123.4397365,
+          "percent_less": 56.511907659410085
+        },
+        "ten_calls": {
+          "after_ms": 5168.953631,
+          "before_ms": 10998.8699215,
+          "percent_less": 53.004684409477306
+        },
+        "verified_calls": 80
+      },
+      "peak_cgroup_bytes": {
+        "previous": [
+          27054080,
+          26943488,
+          26992640,
+          27029504
+        ],
+        "brisk": [
+          19095552,
+          19128320,
+          18984960,
+          19087360
+        ]
+      },
+      "memory_calls": 80,
+      "oom_kill": 0,
+      "page_in": 0,
+      "page_out": 0,
+      "binary_sha256": {
+        "0.2.0": "df768aa14baa55837ee84af8b13ae924aed4b8925c25d199e9e5da66f4754e58",
+        "0.3.0": "861dceb7273667d5e4fdd7215a29c6424465c299a47fc6decca5dca18f1bd987"
+      }
+    },
+    "linux-aarch64": {
+      "timings": {
+        "pairs": 4,
+        "switch": {
+          "after_ms": 585.3802000000001,
+          "before_ms": 1168.1711500000001,
+          "percent_less": 49.88917505795276
+        },
+        "ten_calls": {
+          "after_ms": 5836.406300000001,
+          "before_ms": 11872.54035,
+          "percent_less": 50.8411331699538
+        },
+        "verified_calls": 80
+      },
+      "peak_cgroup_bytes": {
+        "previous": [
+          26685440,
+          26730496,
+          26877952,
+          26714112
+        ],
+        "brisk": [
+          18673664,
+          18833408,
+          18710528,
+          18833408
+        ]
+      },
+      "memory_calls": 80,
+      "oom_kill": 0,
+      "page_in": 0,
+      "page_out": 0,
+      "binary_sha256": {
+        "0.2.0": "b0340d40ccb1b1c72e0f8ab9f1b1b2b00f2bd4dc6dd41c7c00e5f0de98150462",
+        "0.3.0": "6d46db5ae6805cd6334fefe9947d42baea5f32f414c3ea452c008b9f98b3d3d2"
+      }
+    }
+  }
+}

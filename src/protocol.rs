@@ -1,0 +1,387 @@
+use crate::catalog::{self, Access, Args, TOOLS};
+use crate::workspace::{Line, limited, line};
+use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, cli::matches_query, execute};
+use serde_json::{Map, Value, json};
+use std::io::{BufRead, Write};
+
+pub(crate) const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn id_ok(id: &Value) -> bool {
+    id.is_i64() || id.is_u64() || id.as_str().is_some_and(|v| v.len() <= 128)
+}
+
+fn payload(value: Value) -> Result<Args> {
+    match value {
+        Value::Object(m) => Ok(Args(m)),
+        _ => Err(Error::invalid("Expected an arguments object")),
+    }
+}
+
+fn invoke(ws: &Workspace, mut v: Value) -> Result<Value> {
+    let request = v
+        .as_object_mut()
+        .ok_or_else(|| Error::invalid("Expected an object with tool and args"))?;
+    let name = request
+        .remove("tool")
+        .ok_or_else(|| Error::invalid("Missing tool"))?;
+    let name = name
+        .as_str()
+        .ok_or_else(|| Error::invalid("Expected a tool name"))?;
+    let args = payload(request.remove("args").unwrap_or_else(|| json!({})))?;
+    if !request.is_empty() {
+        return Err(Error::invalid("Expected only tool, args and optional id"));
+    }
+    if name == "help" {
+        return discover(ws, &args, false).map(|v| crate::Reply::new(v).wire());
+    }
+    if ws.backends.has(name) {
+        return ws
+            .backends
+            .call(&ws.root, name, args.0)
+            .map(crate::backends::as_rpc);
+    }
+    let t = catalog::lookup(name)?;
+    execute(ws, t, &args).map(|r| r.wire())
+}
+
+fn rpc(ws: &Workspace, mut value: Value) -> Value {
+    let id = value.as_object_mut().and_then(|m| m.remove("id"));
+    if id.as_ref().is_some_and(|id| !id_ok(id)) {
+        return Error::invalid("id must be an integer or short string").wire();
+    }
+    let mut response = invoke(ws, value).unwrap_or_else(Error::wire);
+    if let Some(id) = id {
+        response["id"] = id
+    }
+    response
+}
+
+fn descriptor(name: &str, about: &str, input: Value, read_only: bool, open: bool) -> Value {
+    json!({"name":name,"description":about,"inputSchema":input,
+        "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":open}})
+}
+
+fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
+    let mut result = vec![];
+    if !full {
+        let read: Vec<_> = TOOLS
+            .iter()
+            .filter(|t| t.access == Access::Read)
+            .map(|t| t.name)
+            .collect();
+        result.push(descriptor("brisk_help","List commands, search by query (such as rg, jq, tail), or give a name for its schema and example.",
+            json!({"type":"object","properties":{"name":{"type":"string"},"query":{"type":"string"}},"additionalProperties":false}),true,false));
+        result.push(descriptor("brisk_run","Run a read-only workspace command. Use brisk_help for args.",
+            json!({"type":"object","properties":{"tool":{"type":"string","enum":read},"args":{"type":"object"}},"required":["tool"],"additionalProperties":false}),true,false));
+    }
+    for t in TOOLS {
+        if ws.check(t).is_err() || !full && t.access == Access::Read {
+            continue;
+        }
+        result.push(descriptor(
+            &format!("brisk_{}", t.name),
+            t.about,
+            t.schema(),
+            !matches!(t.access, Access::Change | Access::Browser),
+            matches!(t.access, Access::Git | Access::Browser),
+        ));
+    }
+    result.extend(ws.backends.tools());
+    if full {
+        result.extend(ws.backends.action_tools())
+    }
+    result
+}
+
+fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
+    if a.0
+        .iter()
+        .any(|(k, v)| !matches!(k.as_str(), "name" | "query") || !v.is_string())
+        || a.0.len() > 1
+    {
+        return Err(Error::invalid("Give either name or query, or omit both"));
+    }
+    if let Some(name) = a.get("name") {
+        let backend = if compact_mcp {
+            ws.backends.compact_help(name)
+        } else {
+            ws.backends.describe(name)
+        };
+        if let Some(t) = backend {
+            return Ok(t);
+        }
+        let t = catalog::lookup(name.strip_prefix("brisk_").unwrap_or(name))?;
+        ws.check(t)?;
+        let target = if !compact_mcp {
+            t.name.to_owned()
+        } else if t.access == Access::Read {
+            "brisk_run".to_owned()
+        } else {
+            format!("brisk_{}", t.name)
+        };
+        let mut detail =
+            json!({"tool":t.name,"via":target,"description":t.about,"inputSchema":t.schema()});
+        let sample = t.example();
+        if compact_mcp && t.access != Access::Read {
+            detail["arguments"] = sample;
+        } else {
+            let key = if compact_mcp { "arguments" } else { "request" };
+            detail[key] = json!({"tool":t.name,"args":sample});
+        }
+        return Ok(detail);
+    }
+    let q = a.text("query").trim().to_lowercase();
+    let mut items: Vec<_> = TOOLS
+        .iter()
+        .filter(|t| ws.check(t).is_ok() && matches_query(t.name, t.about, &q))
+        .map(|t| json!({"name":t.name,"description":t.about}))
+        .collect();
+    items.extend(ws.backends.summaries(&q));
+    Ok(tool_list(items))
+}
+
+fn tool_list(items: Vec<Value>) -> Value {
+    let mut list = json!({});
+    list["tools"] = Value::Array(items);
+    list
+}
+
+fn mcp_tool(ws: &Workspace, full: bool, name: &str, args: Args) -> Result<Value> {
+    if !full && name == "brisk_help" {
+        return discover(ws, &args, true);
+    }
+    if !full && name == "brisk_run" {
+        let tool = catalog::lookup(args.text("tool"))?;
+        if tool.access != Access::Read {
+            return Err(Error::denied("brisk_run only accepts workspace reads"));
+        }
+        return invoke(ws, Value::Object(args.0));
+    }
+    let native = name
+        .strip_prefix("brisk_")
+        .ok_or_else(|| Error::new("unknown_tool", "Unknown MCP tool"))?;
+    let t = catalog::lookup(native)?;
+    if t.access == Access::Read && !full {
+        return Err(Error::new(
+            "unknown_tool",
+            "Use brisk_run for workspace reads",
+        ));
+    }
+    execute(ws, t, &args).map(|r| r.wire())
+}
+
+fn fail(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn success(id: Value, result: Value) -> Value {
+    let mut response = json!({"jsonrpc":"2.0","id":id});
+    response["result"] = result;
+    response
+}
+
+#[derive(PartialEq)]
+enum State {
+    New,
+    Initializing,
+    Ready,
+}
+
+struct Mcp<'a> {
+    ws: &'a Workspace,
+    full: bool,
+    state: State,
+}
+
+impl Mcp<'_> {
+    fn request(&mut self, mut frame: Value) -> Option<Value> {
+        if frame["jsonrpc"] != "2.0" {
+            return Some(fail(Value::Null, -32600, "Invalid Request"));
+        }
+        let Some(method) = frame["method"].as_str() else {
+            if frame.get("result").is_some() || frame.get("error").is_some() {
+                return None;
+            }
+            return Some(fail(Value::Null, -32600, "Missing method"));
+        };
+        let Some(id) = frame.get("id") else {
+            if method == "notifications/initialized" && self.state == State::Initializing {
+                self.state = State::Ready
+            }
+            return None;
+        };
+        if !id_ok(id) {
+            return Some(fail(Value::Null, -32600, "Invalid id"));
+        }
+        let id = id.clone();
+        if frame.get("params").is_some_and(|p| !p.is_object()) {
+            return Some(fail(id, -32602, "Invalid params"));
+        }
+        let result = match method {
+            "ping" => json!({}),
+            "initialize" => {
+                if self.state != State::New {
+                    return Some(fail(id, -32600, "Already initialized"));
+                }
+                let Some(v) = frame["params"]["protocolVersion"].as_str() else {
+                    return Some(fail(id, -32602, "Missing protocolVersion"));
+                };
+                self.state = State::Initializing;
+                json!({"protocolVersion":if VERSIONS.contains(&v){v}else{VERSIONS[0]},
+                    "serverInfo":{"name":"brisk","version":VERSION},"capabilities":{"tools":{"listChanged":false}}})
+            }
+            _ if self.state != State::Ready => {
+                return Some(fail(id, -32002, "Initialize this session first"));
+            }
+            "tools/list" => tool_list(advertised(self.ws, self.full)),
+            "tools/call" => {
+                let params = frame["params"].take();
+                let Value::Object(mut params) = params else {
+                    return Some(fail(id, -32602, "Missing params"));
+                };
+                let name = params.remove("name").unwrap_or_default();
+                let Some(name) = name.as_str() else {
+                    return Some(fail(id, -32602, "Missing tool name"));
+                };
+                let args = params
+                    .remove("arguments")
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                let Ok(args) = payload(args) else {
+                    return Some(fail(id, -32602, "Invalid arguments"));
+                };
+                let outcome =
+                    if self.ws.backends.has_mcp(name) || self.full && self.ws.backends.has(name) {
+                        match self.ws.backends.call(&self.ws.root, name, args.0) {
+                            Ok(result) => {
+                                return Some(success(id, result));
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        mcp_tool(self.ws, self.full, name, args)
+                    };
+                let (error, value) = match outcome {
+                    Ok(mut v) if name == "brisk_browse" && v["data"]["base64"].is_string() => {
+                        let image = v["data"].as_object_mut().unwrap().remove("base64").unwrap();
+                        return Some(success(
+                            id,
+                            json!({"content":[
+                            {"type":"text","text":v.to_string()},
+                            {"type":"image","mimeType":"image/png","data":image}
+                        ],"isError":false}),
+                        ));
+                    }
+                    Ok(v) => (false, v),
+                    Err(e) if e.code == "unknown_tool" => {
+                        return Some(fail(id, -32602, &e.message));
+                    }
+                    Err(e) => (true, e.wire()),
+                };
+                json!({"content":[{"type":"text","text":value.to_string()}],"isError":error})
+            }
+            _ => return Some(fail(id, -32601, "Method not found")),
+        };
+        Some(success(id, result))
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Value> {
+    crate::document::parse(crate::without_bom(bytes)).map_err(|e| {
+        if e.code == "limit" {
+            e
+        } else {
+            Error::new("invalid_json", "Malformed JSON request")
+        }
+    })
+}
+
+fn send(w: &mut impl Write, v: Value, mcp: bool) -> Result<()> {
+    let mut body = serde_json::to_vec(&v).expect("JSON values serialize");
+    if body.len() >= MAX_FRAME {
+        let id = &v["id"];
+        let mut error = if mcp {
+            fail(id.clone(), -32001, "Response exceeds 1 MiB")
+        } else {
+            Error::limit("Response exceeds 1 MiB").wire()
+        };
+        if !id.is_null() {
+            error["id"] = id.clone()
+        }
+        body = error.to_string().into_bytes();
+    }
+    body.push(b'\n');
+    w.write_all(&body)?;
+    w.flush()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn release_private_console() {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+        System::Console::{
+            FreeConsole, GetConsoleProcessList, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+            STD_OUTPUT_HANDLE,
+        },
+    };
+    let mut pid = 0;
+    // CREATE_NO_WINDOW can allocate a private console host. Only detach when all
+    // three streams are independent pipes and this process owns the entire console.
+    unsafe {
+        if GetConsoleProcessList(&mut pid, 1) == 1
+            && pid == std::process::id()
+            && [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+                .into_iter()
+                .all(|stream| GetFileType(GetStdHandle(stream)) == FILE_TYPE_PIPE)
+        {
+            FreeConsole();
+        }
+    }
+}
+
+pub(crate) fn serve(
+    mode: &str,
+    ws: &Workspace,
+    full: bool,
+    mut input: impl BufRead,
+    w: &mut impl Write,
+) -> Result<u8> {
+    if mode == "call" {
+        let request = parse(&limited(input, MAX_FRAME)?)?;
+        let r = rpc(ws, request);
+        let exit = if r["ok"] == true { 0 } else { 2 };
+        send(w, r, false)?;
+        return Ok(exit);
+    }
+    #[cfg(windows)]
+    release_private_console();
+    let mcp = mode == "mcp";
+    let mut session = Mcp {
+        ws,
+        full,
+        state: State::New,
+    };
+    let mut buf = vec![];
+    loop {
+        let result = match line(&mut input, &mut buf, MAX_FRAME)? {
+            Line::Eof => break,
+            Line::TooLong => Err(Error::limit("Request exceeds 1 MiB")),
+            Line::Complete if buf.iter().all(u8::is_ascii_whitespace) => continue,
+            Line::Complete => parse(&buf),
+        };
+        let response = match result {
+            Ok(v) if mcp => session.request(v),
+            Ok(v) => Some(rpc(ws, v)),
+            Err(e) if mcp => Some(fail(
+                Value::Null,
+                if e.code == "limit" { -32600 } else { -32700 },
+                &e.message,
+            )),
+            Err(e) => Some(e.wire()),
+        };
+        if let Some(v) = response {
+            send(w, v, mcp)?
+        }
+    }
+    Ok(0)
+}

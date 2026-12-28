@@ -1,0 +1,3 @@
+{"id":1,"tool":"browse","args":{"html":"<h1 id='message'>Before</h1><script>document.getElementById('message').textContent='Rendered 9';</script>","selector":"#message"}}
+{"id":2,"tool":"browse","args":{"html":"<a href='/guide'>Guide</a>","format":"links","no_js":true}}
+{"id":3,"tool":"grep","args":{"pattern":"timeout","path":"examples/events.jsonl","limit":1}}

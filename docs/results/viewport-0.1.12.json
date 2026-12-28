@@ -1,0 +1,282 @@
+[
+  {
+    "format": "text",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 21.0979,
+    "peak_private_kib": 7508
+  },
+  {
+    "format": "screenshot",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 105.911,
+    "peak_private_kib": 109096
+  },
+  {
+    "format": "screenshot",
+    "width": 960,
+    "height": 540,
+    "wall_ms": 101.5884,
+    "peak_private_kib": 109272
+  },
+  {
+    "format": "screenshot",
+    "width": 800,
+    "height": 450,
+    "wall_ms": 100.7482,
+    "peak_private_kib": 109416
+  },
+  {
+    "format": "screenshot",
+    "width": 640,
+    "height": 360,
+    "wall_ms": 101.3504,
+    "peak_private_kib": 109184
+  },
+  {
+    "format": "screenshot",
+    "width": 480,
+    "height": 270,
+    "wall_ms": 100.7088,
+    "peak_private_kib": 109016
+  },
+  {
+    "format": "screenshot",
+    "width": 400,
+    "height": 225,
+    "wall_ms": 94.2111,
+    "peak_private_kib": 109216
+  },
+  {
+    "format": "screenshot",
+    "width": 320,
+    "height": 180,
+    "wall_ms": 92.8059,
+    "peak_private_kib": 109172
+  },
+  {
+    "format": "screenshot",
+    "width": 320,
+    "height": 180,
+    "wall_ms": 89.4761,
+    "peak_private_kib": 109108
+  },
+  {
+    "format": "screenshot",
+    "width": 400,
+    "height": 225,
+    "wall_ms": 89.7692,
+    "peak_private_kib": 109020
+  },
+  {
+    "format": "screenshot",
+    "width": 480,
+    "height": 270,
+    "wall_ms": 93.3361,
+    "peak_private_kib": 109404
+  },
+  {
+    "format": "screenshot",
+    "width": 640,
+    "height": 360,
+    "wall_ms": 92.5616,
+    "peak_private_kib": 109560
+  },
+  {
+    "format": "screenshot",
+    "width": 800,
+    "height": 450,
+    "wall_ms": 91.6485,
+    "peak_private_kib": 109528
+  },
+  {
+    "format": "screenshot",
+    "width": 960,
+    "height": 540,
+    "wall_ms": 95.3491,
+    "peak_private_kib": 109296
+  },
+  {
+    "format": "screenshot",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 91.6457,
+    "peak_private_kib": 109488
+  },
+  {
+    "format": "text",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 19.1297,
+    "peak_private_kib": 7500
+  },
+  {
+    "format": "text",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 17.9451,
+    "peak_private_kib": 7508
+  },
+  {
+    "format": "screenshot",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 92.4166,
+    "peak_private_kib": 109532
+  },
+  {
+    "format": "screenshot",
+    "width": 960,
+    "height": 540,
+    "wall_ms": 90.8139,
+    "peak_private_kib": 109376
+  },
+  {
+    "format": "screenshot",
+    "width": 800,
+    "height": 450,
+    "wall_ms": 90.154,
+    "peak_private_kib": 109556
+  },
+  {
+    "format": "screenshot",
+    "width": 640,
+    "height": 360,
+    "wall_ms": 92.1847,
+    "peak_private_kib": 109228
+  },
+  {
+    "format": "screenshot",
+    "width": 480,
+    "height": 270,
+    "wall_ms": 89.4362,
+    "peak_private_kib": 109468
+  },
+  {
+    "format": "screenshot",
+    "width": 400,
+    "height": 225,
+    "wall_ms": 101.0307,
+    "peak_private_kib": 108988
+  },
+  {
+    "format": "screenshot",
+    "width": 320,
+    "height": 180,
+    "wall_ms": 98.9069,
+    "peak_private_kib": 109360
+  },
+  {
+    "format": "screenshot",
+    "width": 320,
+    "height": 180,
+    "wall_ms": 99.8338,
+    "peak_private_kib": 109180
+  },
+  {
+    "format": "screenshot",
+    "width": 400,
+    "height": 225,
+    "wall_ms": 97.7918,
+    "peak_private_kib": 109252
+  },
+  {
+    "format": "screenshot",
+    "width": 480,
+    "height": 270,
+    "wall_ms": 93.9462,
+    "peak_private_kib": 109620
+  },
+  {
+    "format": "screenshot",
+    "width": 640,
+    "height": 360,
+    "wall_ms": 92.7885,
+    "peak_private_kib": 108924
+  },
+  {
+    "format": "screenshot",
+    "width": 800,
+    "height": 450,
+    "wall_ms": 89.9718,
+    "peak_private_kib": 109168
+  },
+  {
+    "format": "screenshot",
+    "width": 960,
+    "height": 540,
+    "wall_ms": 89.8653,
+    "peak_private_kib": 109224
+  },
+  {
+    "format": "screenshot",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 92.5934,
+    "peak_private_kib": 109080
+  },
+  {
+    "format": "text",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 19.9151,
+    "peak_private_kib": 7496
+  },
+  {
+    "format": "text",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 17.2181,
+    "peak_private_kib": 7488
+  },
+  {
+    "format": "screenshot",
+    "width": 1280,
+    "height": 720,
+    "wall_ms": 94.4359,
+    "peak_private_kib": 109336
+  },
+  {
+    "format": "screenshot",
+    "width": 960,
+    "height": 540,
+    "wall_ms": 93.7437,
+    "peak_private_kib": 109044
+  },
+  {
+    "format": "screenshot",
+    "width": 800,
+    "height": 450,
+    "wall_ms": 90.4682,
+    "peak_private_kib": 109312
+  },
+  {
+    "format": "screenshot",
+    "width": 640,
+    "height": 360,
+    "wall_ms": 94.4891,
+    "peak_private_kib": 109720
+  },
+  {
+    "format": "screenshot",
+    "width": 480,
+    "height": 270,
+    "wall_ms": 100.2198,
+    "peak_private_kib": 109136
+  },
+  {
+    "format": "screenshot",
+    "width": 400,
+    "height": 225,
+    "wall_ms": 90.2046,
+    "peak_private_kib": 109416
+  },
+  {
+    "format": "screenshot",
+    "width": 320,
+    "height": 180,
+    "wall_ms": 88.7995,
+    "peak_private_kib": 109364
+  }
+]

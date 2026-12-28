@@ -1,0 +1,3 @@
+{"id":1,"tool":"help","args":{"name":"jsonl"}}
+{"id":2,"tool":"grep","args":{"pattern":"timeout","path":"examples/events.jsonl"}}
+{"id":3,"tool":"jsonl","args":{"path":"examples/events.jsonl","where":"/level","eq":"error","pointer":"/message"}}

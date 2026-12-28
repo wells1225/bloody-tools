@@ -1,0 +1,83 @@
+# Render trusted pages with Blood Browser
+
+Brisk can run [Context.dev's Blood Browser 0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12). The [MIT-licensed engine](https://github.com/context-dot-dev/blood-browser/tree/v0.1.12) parses HTML, executes JavaScript, and paints pages in Blood. Brisk provides the Rust CLI and agent interface. Each request runs one page in a fresh process.
+
+**Use trusted pages only.** The [upstream project](https://github.com/context-dot-dev/blood-browser#readme) warns that its engine has had no security audit. The Windows CLI is experimental and unsigned. Run it under an isolated, low-privilege account with no secrets. Restrict network access outside Brisk when required.
+
+A page can run scripts, load subresources, follow redirects, and reach services available to that account. Inline HTML can make requests too. The workspace boundary and scratch directory do not sandbox the renderer. Disabling scripts still allows network access. Never put credentials or private content in a request. The engine receives the URL, HTML, and selectors in process arguments.
+
+## Choose the optional engine
+
+1. Extract the Brisk package for your host. Keep the optional browser package separate from writable projects.
+2. Verify both packages against the release checksums. Extract the matching browser package into its own trusted directory. Keep the upstream license and notices with the executable.
+3. Check your CPU and C library. The standalone Brisk Linux binary works without glibc. The optional Blood program needs glibc.
+
+| Host | Browser executable | Upstream requirement |
+| --- | --- | --- |
+| Windows x64 | `blood-browser.exe` | x86-64-v3 with AVX2 |
+| Linux x86-64 | `blood-browser` | AVX2 and glibc 2.28 or newer |
+| Linux ARM64 | `blood-browser` | Armv8.2 with dot-product instructions and glibc 2.28 or newer |
+
+If you obtain the engine separately, check the release's `SHA256SUMS` against the original download before decompressing the Linux binary. The [Windows instructions](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/docs/WINDOWS.md) document the native CLI restrictions. Brisk uses the page CLI on all three hosts. It starts no browser service, driver, or listening port.
+
+## Check a synthetic page
+
+Run these examples from the unpacked Brisk directory. Substitute the absolute engine path on your host.
+
+```sh
+engine=/opt/blood-browser/blood-browser
+"$engine" version
+./brisk --browser "$engine" browse --html '<h1>Ready</h1>' --selector h1
+./brisk --browser "$engine" rpc < examples/page.jsonl
+```
+
+In Windows PowerShell, use the same page and stream.
+
+```powershell
+$engine = 'C:\Tools\Blood Browser\blood-browser.exe'
+& $engine version
+.\brisk.exe --browser $engine browse --html '<h1>Ready</h1>' --selector h1
+Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --browser $engine rpc
+```
+
+Expect version 0.1.12 and the heading `Ready`. The [sample stream](../examples/page.jsonl) returns the JavaScript result `Rendered 9`, the link `Guide`, and a matching log line. The last request runs after the browser exits.
+
+## Connect an agent
+
+Add `--browser` and the absolute program path to the Brisk startup arguments. Keep your existing root and catalog. Omit the browser option to disable the tool. For example, an MCP client can use the following entry.
+
+```json
+{
+	"mcpServers": {
+		"brisk": {
+			"command": "/opt/brisk/brisk",
+			"args": ["mcp", "--root", "/srv/project", "--browser", "/opt/blood-browser/blood-browser"]
+		}
+	}
+}
+```
+
+Call `brisk_browse` with `{"html":"<h1>Ready</h1>","format":"markdown"}`. Expect `# Ready` in the returned content. Compact and full MCP expose the same name. Keep this open-world tool subject to client approvals. The general workspace tool `brisk_run` cannot invoke it.
+
+With `call` or `rpc`, send `{"tool":"browse","args":{"html":"<h1>Ready</h1>"}}`. Use exactly one source per request.
+
+| Argument | Meaning |
+| --- | --- |
+| `url` | Absolute `http://` or `https://` URL up to 4,096 UTF-8 bytes. Use an ASCII host or bracketed IPv6 address without user information. |
+| `html` | Nonempty literal HTML up to 12,288 bytes. CLI users can pipe HTML with `--stdin`. |
+| `format` | `text` by default. Also accepts `markdown`, `html`, `links`, `metadata`, and `screenshot`. |
+| `selector` | Select an element for text, Markdown, or HTML. |
+| `wait_for` | Wait for a CSS selector. Each selector can occupy up to 512 bytes on one line. |
+| `no_js` | Set to `true` to disable JavaScript. |
+| `timeout_ms` | Page timeout of 100 to 15,000 milliseconds. The default is 5,000. Brisk allows up to one extra second for process startup and exit. |
+| `bytes` | Limit text, Markdown, or HTML to 1 through 131,072 bytes. Default 32,768. Truncation preserves UTF-8 boundaries. |
+
+CLI option names use hyphens, such as `--no-js` and `--wait-for`. Use `--json` to include the title, URL, and HTTP status. Inline pages have status 0. HTTP error pages can still render successfully. Check the returned status.
+
+Text formats return `data.content`. Structured formats return `data.data`. The CLI and JSON interfaces return PNG data as `data.base64` in JSON mode. MCP sends a text block with the metadata and an image block with the PNG. Screenshots use a 960 by 540 viewport and consume more temporary memory than text.
+
+The engine response must fit in 1 MiB minus 4 KiB before any text truncation. Narrow the selection if a page exceeds that budget. Session responses also obey the [frame limit](commands.md#limits-and-exit-codes).
+
+Brisk validates the request before closing the current specialist. It then starts Blood Browser in a new temporary directory with a minimal environment. A page never shares a browser profile with another request. A timeout or failure ends the request without an automatic retry.
+
+Both page and process timeouts set `error.outcome_unknown` to `true`. Any failure after the engine starts can follow a network request, even if this flag is absent. This includes missing selectors, oversized responses, and engine crashes. Check what happened before trying again.

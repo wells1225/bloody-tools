@@ -1,0 +1,525 @@
+use crate::catalog::{self, Access, Args, Kind, TOOLS, Tool};
+use crate::workspace::{Permissions, Workspace, limited, text};
+use crate::{
+    Error, Reply, Result, VERSION,
+    backends::{self, Backends},
+    execute, protocol,
+};
+use serde_json::{Value, json};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
+       brisk help [TOOL]                  Show parameters and examples
+       brisk tools [QUERY]                Search names, descriptions or equivalents such as rg, jq, tail
+       brisk call                         Read one JSON request from stdin
+       brisk rpc                          Read one JSON request per line
+       brisk mcp [--full]                 Start an MCP session on stdio
+       brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
+       brisk --catalog FILE tools         List native and indexed backend tools
+       brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
+       brisk --browser FILE browse URL    Render a trusted page with an absolute Blood Browser path
+       brisk --blood DIR csv FILE         Use verified Blood data tools from an absolute directory
+
+Workspace paths are relative to --root (default: current directory).
+Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
+Send {\"tool\":\"help\"} to call or rpc for enabled tools and {\"tool\":\"help\",\"args\":{\"name\":\"read\"}} for a schema.
+Run brisk help grep or brisk help read for examples.";
+
+#[derive(Default)]
+struct Options {
+    root: Option<PathBuf>,
+    catalog: Option<PathBuf>,
+    browser: Option<PathBuf>,
+    blood: Option<PathBuf>,
+    json: bool,
+    help: bool,
+    full: bool,
+    permissions: Permissions,
+    words: Vec<String>,
+}
+
+fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
+    let mut it = args.into_iter();
+    while let Some(s) = it.next() {
+        let (name, inline) = match s.split_once('=') {
+            Some((name, path)) => (name, Some(path)),
+            None => (s.as_str(), None),
+        };
+        match s.as_str() {
+            "--" => {
+                o.words.push(s);
+                o.words.extend(it);
+                break;
+            }
+            "--json" => o.json = true,
+            "--help" | "-h" => o.help = true,
+            "--full" => o.full = true,
+            "--allow-write" => o.permissions.write = true,
+            "--allow-git" => o.permissions.git = true,
+            "--allow-system" => o.permissions.system = true,
+            _ if matches!(name, "--root" | "--catalog" | "--browser" | "--blood") => {
+                let slot = match name {
+                    "--root" => &mut o.root,
+                    "--browser" => &mut o.browser,
+                    "--blood" => &mut o.blood,
+                    _ => &mut o.catalog,
+                };
+                if slot.is_some() {
+                    return Err(Error::invalid(format!("Repeated {name}")));
+                }
+                let path = inline
+                    .map(str::to_owned)
+                    .or_else(|| it.next())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| Error::invalid(format!("Missing path for {name}")))?;
+                *slot = Some(path.into());
+            }
+            _ => o.words.push(s),
+        }
+    }
+    Ok(())
+}
+
+fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
+    let mut args = Args::default();
+    let mut positional = 0;
+    let mut literal = false;
+    let mut stdin = false;
+    let mut it = words.iter();
+    while let Some(word) = it.next() {
+        if !literal && word == "--" {
+            literal = true;
+            continue;
+        }
+        if !literal && word == "--stdin" && matches!(tool.name, "write" | "browse") && !stdin {
+            stdin = true;
+            continue;
+        }
+        let flag = if literal {
+            None
+        } else {
+            match word.as_str() {
+                "-i" => Some("ignore-case"),
+                "-r" => Some("regex"),
+                "-n" => Some("numbers"),
+                other => other.strip_prefix("--"),
+            }
+        };
+        let (key, value) = if let Some(flag) = flag {
+            let (key, inline) = match flag.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (flag, None),
+            };
+            let key = key.replace('-', "_");
+            let field = tool.field(&key).ok_or_else(|| {
+                Error::invalid(format!(
+                    "Unknown option --{flag:.80}. Run brisk help {}",
+                    tool.name
+                ))
+            })?;
+            let value = if matches!(field.kind, Kind::Flag) {
+                if inline.is_some() {
+                    return Err(Error::invalid(format!("--{key} takes no value")));
+                }
+                true.into()
+            } else {
+                let raw = inline
+                    .or_else(|| it.next().map(String::as_str))
+                    .ok_or_else(|| Error::invalid(format!("Missing value for --{key}")))?;
+                match field.kind {
+                    Kind::Number(..) => raw
+                        .parse::<u64>()
+                        .map(Value::from)
+                        .map_err(|_| Error::invalid(format!("--{key} takes an integer")))?,
+                    _ => Value::from(raw),
+                }
+            };
+            (key, value)
+        } else {
+            while positional < tool.positional && args.has(tool.fields[positional].name) {
+                positional += 1
+            }
+            if positional >= tool.positional {
+                return Err(Error::invalid(format!(
+                    "Unexpected argument. Run brisk help {}",
+                    tool.name
+                )));
+            }
+            let key = tool.fields[positional].name;
+            positional += 1;
+            (key.into(), word.as_str().into())
+        };
+        if args.0.insert(key.clone(), value).is_some() {
+            return Err(Error::invalid(format!("Repeated argument {key}")));
+        }
+    }
+    if stdin {
+        let (field, max) = if tool.name == "browse" {
+            ("html", crate::browser::MAX_HTML)
+        } else {
+            ("content", 2 * 1024 * 1024)
+        };
+        if args.has(field) {
+            return Err(Error::invalid(format!("Use {field} or --stdin once")));
+        }
+        let content = limited(io::stdin().lock(), max)?;
+        args.0.insert(field.into(), text(&content)?.into());
+    }
+    Ok(args)
+}
+
+fn example(tool: &Tool) -> String {
+    let mut out = match tool.access {
+        Access::Browser | Access::Blood => format!("brisk {} {}", tool.access.flag(), tool.name),
+        _ => format!("brisk {}", tool.name),
+    };
+    let args = tool.example();
+    for (index, field) in tool.fields.iter().enumerate() {
+        let Some(value) = args.get(field.name) else {
+            continue;
+        };
+        if index >= tool.positional {
+            out.push_str(" --");
+            out.push_str(&field.name.replace('_', "-"));
+        }
+        if value.is_boolean() {
+            continue;
+        }
+        out.push(' ');
+        match value.as_str() {
+            Some(s) if !s.contains([' ', '*', '?']) => out.push_str(s),
+            _ => out.push_str(&value.to_string()),
+        }
+    }
+    out
+}
+
+fn help(
+    o: &Options,
+    name: Option<&str>,
+    query: &str,
+    backends: &Backends,
+    w: &mut impl Write,
+) -> Result<()> {
+    if let Some(name) = name {
+        if let Some(t) = backends.describe(name) {
+            if o.json {
+                writeln!(w, "{t}")?
+            } else {
+                writeln!(w, "{t:#}")?
+            }
+            return Ok(());
+        }
+        let t = catalog::lookup(name)?;
+        if o.json {
+            writeln!(
+                w,
+                "{}",
+                json!({"name":t.name,"description":t.about,"usage":t.usage(),
+                "inputSchema":t.schema(),"example":example(t),"server_flag":t.access.flag()})
+            )?;
+        } else {
+            writeln!(w, "{}\n{}\n", t.usage(), t.about)?;
+            for f in t.fields {
+                let arg = format!("--{}", f.name.replace('_', "-"));
+                writeln!(w, "  {arg:16} {}", f.hint)?;
+            }
+            if t.access != Access::Read {
+                writeln!(w, "\nSession flag: {}", t.access.flag())?
+            }
+            writeln!(w, "\nExample: {}", example(t))?;
+        }
+    } else {
+        let q = query.trim().to_lowercase();
+        let tools = TOOLS.iter().filter(|t| matches_query(t.name, t.about, &q));
+        if o.json {
+            let mut rows: Vec<_> = tools
+                .map(|t| json!({"name":t.name,"description":t.about,"usage":t.usage()}))
+                .collect();
+            rows.extend(backends.summaries(&q));
+            writeln!(w, "{}", Value::Array(rows))?;
+        } else {
+            if query.is_empty() {
+                writeln!(w, "brisk {VERSION}\n{GUIDE}\n")?
+            }
+            for t in tools {
+                writeln!(w, "  {:10} {}", t.name, t.about)?
+            }
+            for row in backends.summaries(&q) {
+                writeln!(
+                    w,
+                    "  {:28} {}",
+                    row["name"].as_str().unwrap(),
+                    row["description"].as_str().unwrap()
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn matches_query(name: &str, description: &str, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let related = catalog::equivalents(q);
+    if !related.is_empty() {
+        return related.contains(&name);
+    }
+    let text = format!("{name} {description}").to_lowercase();
+    q.split_whitespace().all(|s| text.contains(s))
+}
+
+fn render_hit(w: &mut impl Write, v: &Value) -> Result<()> {
+    let path = v["path"].as_str().unwrap_or("");
+    let n = v["line"].as_u64().unwrap_or_default();
+    if let Some(lines) = v["before"].as_array() {
+        for (i, s) in lines.iter().enumerate() {
+            writeln!(
+                w,
+                "{path}-{}-{}",
+                n - lines.len() as u64 + i as u64,
+                s.as_str().unwrap_or("")
+            )?;
+        }
+    }
+    writeln!(
+        w,
+        "{path}:{n}:{}:{}",
+        v["column"],
+        v["text"].as_str().unwrap_or("")
+    )?;
+    if let Some(lines) = v["after"].as_array() {
+        for (i, s) in lines.iter().enumerate() {
+            writeln!(
+                w,
+                "{path}-{}-{}",
+                n + 1 + i as u64,
+                s.as_str().unwrap_or("")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
+    let v = &r.data;
+    match name {
+        "csv" | "sort" if v.is_string() => write!(w, "{}", v.as_str().unwrap())?,
+        "browse" if v["content"].is_string() => {
+            let content = v["content"].as_str().unwrap();
+            write!(w, "{content}")?;
+            if !content.ends_with('\n') {
+                writeln!(w)?;
+            }
+        }
+        "read" | "git" => {
+            let s = v["text"].as_str().unwrap_or("");
+            if a.flag("numbers") {
+                let start = a.num("start", 1);
+                for (i, line) in s.lines().enumerate() {
+                    writeln!(w, "{}\t{line}", start + i)?
+                }
+            } else {
+                write!(w, "{s}")?
+            }
+        }
+        "grep" | "ls" | "find" | "jsonl" if v.is_array() => {
+            for row in v.as_array().unwrap() {
+                if name == "grep" {
+                    render_hit(w, row)?
+                } else if (name != "jsonl" || a.flag("raw"))
+                    && let Some(s) = row.as_str()
+                {
+                    writeln!(w, "{s}")?
+                } else {
+                    writeln!(w, "{row}")?
+                }
+            }
+        }
+        "edit" | "write" | "diff" => {
+            if name != "diff" {
+                let state = if v["applied"] == true {
+                    "applied"
+                } else if v["changed"] == false {
+                    "unchanged"
+                } else {
+                    "preview"
+                };
+                writeln!(w, "{state}  {}  {} bytes", a.path(), v["bytes"])?;
+                if let Some(s) = v["before"].as_str() {
+                    writeln!(w, "before  {s}")?
+                }
+                if let Some(s) = v["after"].as_str() {
+                    writeln!(w, "after   {s}")?
+                }
+            }
+            write!(w, "{}", v["diff"].as_str().unwrap_or(""))?;
+        }
+        "json" if a.flag("pretty") => writeln!(w, "{v:#}")?,
+        _ if (name == "hash" || a.flag("raw")) && v.is_string() => {
+            writeln!(w, "{}", v.as_str().unwrap())?
+        }
+        _ => writeln!(w, "{v}")?,
+    }
+    if r.truncated {
+        if let Some(skip) = r.next {
+            eprintln!("brisk: truncated. Continue with --skip {skip}")
+        } else if let Some(n) = r.data["next_offset"].as_u64() {
+            eprintln!("brisk: truncated. Continue with --offset {n}")
+        } else {
+            eprintln!("brisk: output truncated")
+        }
+    }
+    if r.skipped > 0 {
+        if name == "top" {
+            eprintln!("brisk: could not inspect {} processes", r.skipped)
+        } else {
+            eprintln!(
+                "brisk: skipped {} inaccessible, binary, oversized, or unsupported entries",
+                r.skipped
+            )
+        }
+    }
+    Ok(())
+}
+
+fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
+    let name = o.words.first().map(String::as_str).unwrap_or("help");
+    let words = o.words.get(1..).unwrap_or_default();
+    if matches!(name, "--version" | "-V" | "version") {
+        if o.json {
+            writeln!(w, "{}", json!({"name":"brisk","version":VERSION}))?
+        } else {
+            writeln!(w, "brisk {VERSION}")?
+        }
+        return Ok(0);
+    }
+    let backends = Backends::load(o.catalog.as_deref())?;
+    if o.help || matches!(name, "help" | "tools") {
+        let target = match name {
+            "tools" => None,
+            "help" => words.first().map(String::as_str),
+            _ => Some(name),
+        };
+        let query = if name == "tools" {
+            words.join(" ")
+        } else {
+            String::new()
+        };
+        help(o, target, &query, &backends, w)?;
+        return Ok(0);
+    }
+    let session = matches!(name, "rpc" | "mcp" | "call");
+    if o.full && name != "mcp" {
+        return Err(Error::invalid("--full is for mcp only"));
+    }
+    let mut permissions = o.permissions;
+    permissions.direct = !session;
+    let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
+    let ws = Workspace::new(
+        root,
+        permissions,
+        backends,
+        o.browser.as_deref(),
+        o.blood.as_deref(),
+    )?;
+    if name == "index" {
+        if words.len() != 2 || o.catalog.is_some() {
+            return Err(Error::invalid("Use brisk index MANIFEST CATALOG"));
+        }
+        let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root)?;
+        if o.json {
+            writeln!(w, "{}", json!({"ok":true,"indexed":indexed}))?
+        } else {
+            writeln!(w, "Indexed {indexed} tools in {}", words[1])?
+        }
+        return Ok(0);
+    }
+    if ws.backends.has(name) {
+        let data = match words {
+            [] => b"{}".to_vec(),
+            [arg] if arg == "--stdin" => limited(io::stdin().lock(), crate::MAX_FRAME)?,
+            [arg] => arg.as_bytes().to_vec(),
+            _ => return Err(Error::invalid("Pass a single JSON object or --stdin")),
+        };
+        let Value::Object(args) = crate::document::parse(crate::without_bom(&data))? else {
+            return Err(Error::invalid("Expected a JSON arguments object"));
+        };
+        let result = ws.backends.call(&ws.root, name, args)?;
+        let failed = result["isError"] == true;
+        if o.json {
+            writeln!(w, "{}", backends::as_rpc(result))?
+        } else if let Some(content) = result["content"].as_array()
+            && content
+                .iter()
+                .all(|c| c["type"] == "text" && c["text"].is_string())
+        {
+            for part in content {
+                writeln!(w, "{}", part["text"].as_str().unwrap())?
+            }
+        } else {
+            writeln!(w, "{result}")?
+        }
+        return Ok(if failed { 2 } else { 0 });
+    }
+    if session {
+        if !words.is_empty() {
+            return Err(Error::invalid("Session modes take requests from stdin"));
+        }
+        if permissions.write
+            && let Some(path) = &o.catalog
+        {
+            ws.backends.check_writable_root(&ws.root, path)?;
+        }
+        return protocol::serve(name, &ws, o.full, io::stdin().lock(), w);
+    }
+    let tool = catalog::lookup(name)?;
+    let args = bind(tool, words)?;
+    let r = execute(&ws, tool, &args)?;
+    let empty = matches!(name, "grep" | "find") && r.data.as_array().is_some_and(Vec::is_empty);
+    if o.json {
+        writeln!(w, "{}", r.wire())?
+    } else {
+        render(name, &args, &r, w)?
+    }
+    Ok(u8::from(empty && !o.json))
+}
+
+pub fn main() -> ExitCode {
+    let mut opts = Options::default();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let args: Result<Vec<_>> = std::env::args_os()
+        .skip(1)
+        .map(|x| {
+            x.into_string()
+                .map_err(|_| Error::invalid("Use UTF-8 arguments"))
+        })
+        .collect();
+    let result = args
+        .and_then(|v| parse(v, &mut opts))
+        .and_then(|_| dispatch(&opts, &mut out));
+    let code = match result {
+        Ok(n) => n,
+        Err(e) => {
+            let code = match e.code {
+                "conflict" | "precondition" | "ambiguous" => 3,
+                "denied" => 4,
+                _ => 2,
+            };
+            if opts.json || opts.words.first().is_some_and(|s| s == "call") {
+                let _ = writeln!(out, "{}", e.wire());
+            } else {
+                eprintln!("brisk: {}: {}", e.code, e.message)
+            }
+            code
+        }
+    };
+    match out.flush() {
+        Ok(()) => ExitCode::from(code),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(2),
+    }
+}

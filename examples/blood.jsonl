@@ -1,0 +1,4 @@
+{"id":1,"tool":"csv","args":{"path":"examples/latency.csv","action":"stats","column":"ms"}}
+{"id":2,"tool":"toml","args":{"path":"examples/service.toml","get":"server.port"}}
+{"id":3,"tool":"array","args":{"path":"examples/jobs.json","action":"group","field":"state"}}
+{"id":4,"tool":"sort","args":{"path":"examples/events.jsonl","unique":true}}

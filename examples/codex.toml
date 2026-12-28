@@ -1,0 +1,3 @@
+[mcp_servers.brisk]
+command = "/opt/brisk/brisk"
+args = ["mcp", "--root", "/srv/project"]

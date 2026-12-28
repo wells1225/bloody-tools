@@ -1,0 +1,91 @@
+# Connect existing MCP tools
+
+Use a catalog when a specialist already implements a workflow, such as desktop approvals or repository reviews. Brisk reads cached descriptions locally. Only indexing and calls start the configured programs. An idle native session needs no Node, Python, or backend process.
+
+## Prepare a trusted manifest
+
+1. Put the source manifest and generated catalog in an operator-controlled directory. Keep both outside any workspace that can be edited. Use a trusted executable, script, working directory, and PATH.
+2. Start with the [two-server example](../examples/servers.json). Replace every path with the corresponding absolute path on the current host. Drop servers or tools you do not need. Never put credentials in arguments or schemas.
+3. Check the allowed tools before indexing. Granting `tool_call` delegates actions to the Gateway's current policy. Use a smaller list with only `tool_search`, `tool_describe`, and `tool_status` for discovery without actions. In that case remove `cache_gateway`.
+4. Point each program at its own trusted working directory. On Windows, `command` must end in `.exe`. Put a Node entry script in `args`, followed by `mcp`. Use the Node version required by that service.
+
+For another stdio server, choose an alias such as `docs`. The `server_name` must equal its MCP `serverInfo.name`. Use its actual MCP tool names in `allow`. A minimal entry looks like this.
+
+```json
+{
+  "version": 1,
+  "servers": {
+    "docs": {
+      "server_name": "local-docs",
+      "command": "/opt/docs/docs-server",
+      "args": ["--stdio"],
+      "cwd": "/opt/docs",
+      "allow": ["search"]
+    }
+  }
+}
+```
+
+Brisk starts each explicit command directly with its argument array. It inherits ordinary path, profile, locale, and temporary-directory variables. Name any other required variables in `pass_env`. Only list variable names. Brisk does not add a shell, interpret pipelines, or import client settings.
+
+## Speed up Node startup
+
+For T3 Tool Gateway and Repo Warden, [prepare a single file per server](prepare.md) to cut repeated module loading. You can also use the compile cache alone.
+
+For TypeScript servers, use a Node release that supports both the server and the [Node compile cache](https://nodejs.org/api/module.html#module-compile-cache). The tested profile runs both servers with Node 26.14.0. Repo Warden specifies Node 26 or later.
+
+1. Choose a private, persistent directory outside any workspace that agents can edit. Create a separate subdirectory for each server. The account that runs Brisk must be able to write there.
+2. Set each server's `node_compile_cache` to its subdirectory's absolute path. For example, add `"node_compile_cache": "/var/cache/brisk/gateway"` to the Gateway entry. Use a different path for Warden. Omit the setting to keep the previous behavior.
+3. [Index the manifest](#build-and-inspect-the-catalog). Indexing runs both servers in sequence and usually fills their caches. Node can write compiled modules at exit. During indexing, Brisk allows each cache-enabled server up to one second to finish after closing its input. Normal switches keep their 120 ms shutdown limit and proceed as soon as the old process exits.
+4. Check that the directories contain files after a clean shutdown. A Node version change or empty directory can make the next launch slower.
+5. Keep the caches under the same access controls as the server code. Only the corresponding trusted server should write to each directory. Plan for disk use across Node versions.
+
+Brisk passes this path as `NODE_COMPILE_CACHE` only to the selected child. Do not set that variable through `pass_env` at the same time. Node manages the compiled code and checks source changes. On an unsupported runtime or cache write failure, the runtime can continue without caching.
+
+Each launch still checks the live server identity and schemas. Tool calls still execute against current data. Gateway actions still go through the live Gateway. Changing the active specialist closes the previous process. No second server waits in memory.
+
+## Build and inspect the catalog
+
+Index from a trusted workspace. The indexer starts each server in sequence, negotiates MCP, and reads its tool schemas. For a cached Gateway it also searches and describes actions. Review the result before connecting an agent.
+
+```sh
+brisk --root /srv/project index /etc/brisk/servers.json /etc/brisk/catalog-v1.json
+brisk --catalog /etc/brisk/catalog-v1.json tools
+brisk --catalog /etc/brisk/catalog-v1.json tools recording
+brisk --catalog /etc/brisk/catalog-v1.json help gateway__screen.record_status
+```
+
+A catalog is executable configuration. Protect it as carefully as the programs it names. It includes absolute paths, allow lists, and cached schemas. Do not use a catalog supplied by an untrusted checkout. Do not copy a Windows catalog onto a Linux server.
+
+Indexing creates a new file. It refuses an existing destination. After an upgrade, index to a new path, inspect changed names, permissions, and schemas, then point the client at the new file and restart its session. Keep the previous path for rollback.
+
+## Call a specialist
+
+Add `"--catalog", "/etc/brisk/catalog-v1.json"` to the MCP client's argument array. Keep the native permission flags independent. A catalog can enable operations outside the workspace, including changes, without `--allow-write`.
+
+| Interface | How to call an indexed tool |
+| --- | --- |
+| CLI | `brisk --catalog FILE docs__search --stdin` with a JSON arguments object on stdin |
+| `call` or `rpc` | `{"tool":"docs__search","args":{"query":"timeout"}}` |
+| Compact or full MCP | Call `docs__search` with the backend's arguments |
+| Cached Gateway shortcut in CLI, `call`, `rpc`, or full MCP | Use `gateway__screen.record_status` with `{"reason":"Check recording state","args":{}}` |
+| Compact MCP Gateway action | Ask `brisk_help` for the shortcut name. Call `gateway__tool_call` with its `toolId`, `reason`, and `args`. |
+
+Use a reason that describes the actual operation. Brisk calls `tool_describe` before forwarding Gateway actions. With `cache_gateway`, a missing action or changed pack, risk, required permissions, summary, or input schema stops the call. Runtime approval depends on the live Gateway, its settings, and any active leases. Brisk does not grant leases or approvals automatically.
+
+If wildcard search returns 25 results, Brisk queries each category advertised by the Gateway. It refuses to cache a full category page or a result set missing any of the first 25 actions. An uncategorized action beyond that first page can still be absent from the cache. For a registry without complete categories, leave `cache_gateway` off and use live search and description calls.
+
+Repo Warden uses its launch directory as the default repository. Set `warden_workspace` to `true` to pass Brisk's resolved root as Warden's `--repo` argument while using a separate trusted `cwd`. This requires `server_name` equal to `repo-warden` and `args` equal to `["mcp"]` or `["/absolute/path/to/cli.ts","mcp"]`. Keep the request's `repoPath` equal to that workspace. The option adds no Warden write flags. For a server with its own fixed repository list, omit `warden_workspace` and preserve its existing launch arguments.
+
+## Lifecycle and trust boundaries
+
+- Each configured name is `ALIAS__TOOL`. Use ASCII letters, numbers, underscores, periods, or hyphens. Avoid aliases starting with `brisk`, double underscores in aliases, and leading or trailing underscores in aliases. The combined name must fit 128 bytes.
+- A catalog accepts 1 to 16 servers, 128 total tools including shortcuts, and 512 KiB on disk. The [JSON complexity limit](commands.md#limits-and-exit-codes) also applies to the whole catalog and to each backend reply. Discovery checks cumulative schema size and accepts at most eight MCP pages per server. Reduce the allow list if indexing reaches a limit. If a Gateway category fills a search page, turn off action caching and use live search.
+- The first call verifies the server's reported name and allowed schemas. This is a compatibility check, not authentication. The backend validates its own arguments and enforces its own policy. A backend can read the files and use the network privileges available to its OS account.
+- A session reuses one active backend. Switching backends closes the previous one. The idle timeout defaults to 5,000 ms. Set `idle_ms` to 0 for a fresh backend per call. The default `timeout_ms` is 15,000 ms, including initialization for the first call. The valid timeout range is 50 to 300,000 ms. The maximum idle timeout is 300,000 ms.
+- Managed programs close on idle, EOF, a protocol error, or timeout. Brisk uses a Windows job or Linux process group for cleanup. Independent services, detached processes, and work already accepted elsewhere can outlive a call. Never assume that closing a session undoes a change.
+- On Windows, Brisk starts each managed child suspended with a hidden console, assigns its cleanup job, then resumes it. Ordinary console helpers inherit that hidden console. A backend that requests its own window can still show UI. Include the console host in your memory budget while the backend is active. On recent Windows versions, prepared backends can reuse one private, windowless console across switches. Brisk releases it after idle shutdown. Other launch configurations keep separate hidden consoles.
+- Backend errors stay visible. The CLI and JSON interfaces return backend content. MCP returns the original tool result. A lost reply can mean the operation ran. Brisk marks that outcome as unknown and does not automatically repeat a delivered call.
+- Writable native sessions require the catalog, executable, arguments pointing at files, and explicit working directory outside the root. Brisk cannot infer every path a program may load from environment variables or configuration. Keep all dependencies and launch settings out of agent-writable locations.
+
+A compact session keeps backend MCP names distinct for client approvals. The general `brisk_run` command cannot call them. Backend integrations cover line-delimited stdio MCP tools. Direct HTTP, OAuth flows, interactive elicitation, and client sampling require a separate supported client.

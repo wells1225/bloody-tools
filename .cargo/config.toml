@@ -1,0 +1,8 @@
+[build]
+jobs = 2
+
+[env]
+RUST_TEST_THREADS = { value = "2", force = true }
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

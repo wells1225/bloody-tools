@@ -1,0 +1,196 @@
+use crate::{Error, Result};
+use same_file::Handle;
+use std::fs::File;
+use std::io;
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{AsRawHandle, FromRawHandle},
+};
+use std::path::Path;
+use tempfile::{NamedTempFile, TempPath};
+use windows_sys::Win32::{
+    Foundation::{
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE, LocalFree,
+    },
+    Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        SECURITY_ATTRIBUTES,
+    },
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileInformationByHandle, ReplaceFileW,
+    },
+};
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+// The parent directory can be more permissive than the file being edited.
+// Stage new contents for the owner only until ReplaceFileW merges the original ACL.
+pub(super) fn private_file(path: &Path) -> io::Result<File> {
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    let name = wide(path);
+    // The allocated descriptor lives through CreateFileW. Transfer ownership of the
+    // new handle to File and preserve the OS error before freeing the descriptor.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows_sys::core::w!("D:P(A;;FA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut attributes.lpSecurityDescriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            // NamedTempFile can unlink the stage before the write handle closes.
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        let file = if handle == INVALID_HANDLE_VALUE {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(File::from_raw_handle(handle))
+        };
+        LocalFree(attributes.lpSecurityDescriptor);
+        file
+    }
+}
+
+fn owner_group(path: &Path) -> Result<Vec<u32>> {
+    use windows_sys::Win32::Security::{
+        GROUP_SECURITY_INFORMATION, GetFileSecurityW, OWNER_SECURITY_INFORMATION,
+    };
+    let name = wide(path);
+    let mut data = vec![0u32; 256];
+    let mut used = 0;
+    // The security descriptor is self-relative and the output size is in bytes.
+    let ok = unsafe {
+        GetFileSecurityW(
+            name.as_ptr(),
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
+            data.as_mut_ptr().cast(),
+            std::mem::size_of_val(data.as_slice()) as u32,
+            &mut used,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    data.truncate((used as usize).div_ceil(4));
+    Ok(data)
+}
+
+pub(super) fn prepare(
+    path: &Path,
+    current: &File,
+    temp: NamedTempFile,
+) -> Result<impl FnOnce(&Path, Handle) -> Result<()> + use<>> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The borrowed file remains open and info is writable for the full call.
+    if unsafe { GetFileInformationByHandle(current.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if info.nNumberOfLinks == 0 {
+        return Err(super::conflict());
+    }
+    if info.nNumberOfLinks > 1 || owner_group(path)? != owner_group(temp.path())? {
+        return Err(Error::denied(
+            "Cannot preserve file owner, group or hard links",
+        ));
+    }
+    temp.as_file().sync_all()?;
+    let staged = temp.into_temp_path();
+    let backup = tempfile::Builder::new()
+        .prefix(".brisk-before-")
+        .tempfile_in(path.parent().expect("staged in the destination directory"))?
+        .into_temp_path();
+    Ok(move |target: &Path, original| replace(target, staged, backup, original))
+}
+
+fn replace(path: &Path, mut staged: TempPath, backup: TempPath, original: Handle) -> Result<()> {
+    let (target, source, previous) = (wide(path), wide(&staged), wide(&backup));
+    // A backup keeps the original recoverable on a late rename failure (1176/1177).
+    // These three NUL-terminated paths stay alive and zero flags require an ACL merge.
+    let ok = unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            source.as_ptr(),
+            previous.as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(replacement_error(
+            io::Error::last_os_error(),
+            staged,
+            backup,
+        ));
+    }
+    // The open original is now the backup. Release it before unlinking on strict shares.
+    drop(original);
+    staged.disable_cleanup(true);
+    let name = basename(&backup);
+    backup.close().map_err(|err| Error::new(
+        "backup_retained",
+        format!("Update applied. Could not remove the previous file {name} in the same directory: {err}"),
+    ))
+}
+
+fn basename(path: &Path) -> String {
+    path.file_name()
+        .expect("generated file name")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn replacement_error(err: io::Error, mut staged: TempPath, mut backup: TempPath) -> Error {
+    match err.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
+            staged.disable_cleanup(true);
+            backup.disable_cleanup(true);
+            Error::new("recovery_required", format!(
+                "Windows could not finish replacement ({err}). Inspect the destination and its siblings {} (proposed) and {} (backup).",
+                basename(&staged), basename(&backup)
+            )).uncertain()
+        }
+        _ => err.into(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn late_replacement_failures_keep_both_recovery_paths() {
+    for code in [
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |contents: &str| {
+            let p = NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
+            std::fs::write(&p, contents).unwrap();
+            p
+        };
+        let (staged, backup) = (file("proposed"), file("original"));
+        let (new, old) = (staged.to_owned(), backup.to_owned());
+        let e = replacement_error(io::Error::from_raw_os_error(code as i32), staged, backup);
+        assert!(e.outcome_unknown);
+        assert_eq!(e.code, "recovery_required");
+        assert!(e.message.contains(&basename(&new)));
+        assert!(e.message.contains(&basename(&old)));
+        assert_eq!(std::fs::read(new).unwrap(), b"proposed");
+        assert_eq!(std::fs::read(old).unwrap(), b"original");
+    }
+}

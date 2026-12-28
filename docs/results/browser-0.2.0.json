@@ -1,0 +1,259 @@
+{
+  "meta": {
+    "sha": "52710866876b8e5d15856f566c4bee53da22028ccb4fb3a3b91fab6bdffcf57f",
+    "catalog_sha": "cf62b96cd9d857976c73bd99b0db4f76515082d6c5de54d77913a9839f27f3e7"
+  },
+  "engine": "b83a2c8b4466dac694748d11e6264b6a1f3d762da2c1067ee7c26942cd97e499",
+  "listing": {
+    "n": 21,
+    "bytes": 14592,
+    "protocol": "2025-11-25",
+    "version": "0.2.0"
+  },
+  "ready": {
+    "nodes": 0,
+    "private_kib": 1208,
+    "working_kib": 5184,
+    "rows": [
+      {
+        "image": "brisk.exe",
+        "private_kib": 1208,
+        "working_kib": 5184,
+        "peak_working_kib": 5272
+      }
+    ]
+  },
+  "waiting": {
+    "nodes": 0,
+    "private_kib": 8364,
+    "working_kib": 22160,
+    "rows": [
+      {
+        "image": "brisk.exe",
+        "private_kib": 1260,
+        "working_kib": 5604,
+        "peak_working_kib": 5608
+      },
+      {
+        "image": "blood-browser.exe",
+        "private_kib": 5900,
+        "working_kib": 9116,
+        "peak_working_kib": 9116
+      },
+      {
+        "image": "conhost.exe",
+        "private_kib": 1204,
+        "working_kib": 7440,
+        "peak_working_kib": 7440
+      }
+    ]
+  },
+  "after": {
+    "nodes": 0,
+    "private_kib": 1412,
+    "working_kib": 5804,
+    "rows": [
+      {
+        "image": "brisk.exe",
+        "private_kib": 1412,
+        "working_kib": 5804,
+        "peak_working_kib": 5820
+      }
+    ]
+  },
+  "stats": {
+    "peak_job_kib": 112712,
+    "peak_process_kib": 109828,
+    "cpu_ms": 1484.375,
+    "created": 82,
+    "live": 1,
+    "read_bytes": 0,
+    "write_bytes": 0
+  },
+  "png": {
+    "bytes": 9287,
+    "width": 960,
+    "height": 540,
+    "sha": "c8cc54dba3a46b96be06fc468670c260533a8cc6d2a59178d8baac428e9b55ab"
+  },
+  "loopback_gets": 5,
+  "checks": [
+    {
+      "format": "text",
+      "elapsed_ms": 26.6024,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 17.4568,
+      "origin": "synthetic"
+    },
+    {
+      "format": "html",
+      "elapsed_ms": 17.9558,
+      "origin": "synthetic"
+    },
+    {
+      "format": "markdown",
+      "elapsed_ms": 19.3203,
+      "origin": "synthetic"
+    },
+    {
+      "format": "metadata",
+      "elapsed_ms": 18.8083,
+      "origin": "synthetic"
+    },
+    {
+      "format": "links",
+      "elapsed_ms": 18.0929,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 21.0315,
+      "origin": "loopback"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.6754,
+      "origin": "loopback"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.0676,
+      "origin": "loopback"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 20.002,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.4787,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.6547,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.8156,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.421,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 20.2321,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 19.3013,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.0122,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.1595,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.2081,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 17.9249,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.1913,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 17.9252,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 17.4888,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 17.8026,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.1096,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.1317,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.2009,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.2109,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.4272,
+      "origin": "synthetic"
+    },
+    {
+      "format": "text",
+      "elapsed_ms": 18.393,
+      "origin": "synthetic"
+    },
+    {
+      "format": "screenshot",
+      "elapsed_ms": 106.9413,
+      "origin": "synthetic"
+    },
+    {
+      "format": "screenshot",
+      "elapsed_ms": 94.8972,
+      "origin": "synthetic"
+    },
+    {
+      "format": "screenshot",
+      "elapsed_ms": 91.9044,
+      "origin": "synthetic"
+    },
+    {
+      "format": "screenshot",
+      "elapsed_ms": 95.3405,
+      "origin": "synthetic"
+    },
+    {
+      "format": "screenshot",
+      "elapsed_ms": 94.6609,
+      "origin": "synthetic"
+    }
+  ],
+  "failures": 0,
+  "verified": 40
+}
