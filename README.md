@@ -6,9 +6,11 @@ Brisk 0.3 adds a [faster launch profile for Gateway and Warden](docs/prepare.md)
 
 ## Try the packaged executable
 
-Packaged downloads are not published yet. Until they are, [build from source](#build-and-verify).
+[Download Brisk 0.3.0](https://github.com/wells1225/brisk/releases/tag/v0.3.0) for Mac (Apple Silicon), Windows x64, or Linux x86-64. For Linux ARM64, [build from source](#build-and-verify).
 
-Choose the archive for Linux x86-64, Linux ARM64, or Windows x64. Verify its SHA-256 against `SHA256SUMS`, then unpack it in an empty folder. Run these commands from that folder. On Windows, use `.\brisk.exe` in place of `./brisk`.
+Verify the archive's SHA-256 against `SHA256SUMS`, then unpack it in an empty folder. Run these commands from that folder. On Windows, use `.\brisk.exe` in place of `./brisk`.
+
+The programs are not notarized by Apple or signed for Windows, so either system may block them or show a warning. On a Mac, read [Run Brisk on Apple Silicon](docs/apple-silicon.md) first.
 
 ```sh
 ./brisk --version
@@ -17,7 +19,7 @@ Choose the archive for Linux x86-64, Linux ARM64, or Windows x64. Verify its SHA
 ./brisk health
 ```
 
-The search finds line 2. The JSONL query prints `queue timeout`. The last command reports memory and disk space for this host.
+The search finds line 2. The JSONL query prints `queue timeout`. The last command reports memory and disk space for this host. On a Mac it reports CPU count and disk space.
 
 For an existing project, pass the root once. Paths inside a request are relative to that directory.
 

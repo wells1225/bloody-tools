@@ -17,8 +17,9 @@ A page can run scripts, load subresources, follow redirects, and reach services 
 | Windows x64 | `blood-browser.exe` | x86-64-v3 with AVX2 |
 | Linux x86-64 | `blood-browser` | AVX2 and glibc 2.28 or newer |
 | Linux ARM64 | `blood-browser` | Armv8.2 with dot-product instructions and glibc 2.28 or newer |
+| Mac, Apple Silicon | `blood-browser` | macOS 15 or newer declared. Tested on macOS 27.2.1 |
 
-If you obtain the engine separately, check the release's `SHA256SUMS` against the original download before decompressing the Linux binary. The [Windows instructions](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/docs/WINDOWS.md) document the native CLI restrictions. Brisk uses the page CLI on all three hosts. It starts no browser service, driver, or listening port.
+If you obtain the engine separately, check the release's `SHA256SUMS` against the original download before decompressing the Linux binary. The [Windows instructions](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/docs/WINDOWS.md) document the native CLI restrictions. Brisk uses the page CLI on every host. It starts no browser service, driver, or listening port.
 
 ## Check a synthetic page
 

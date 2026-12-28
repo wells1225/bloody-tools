@@ -8,7 +8,7 @@ The optional data package adds four commands to the same Brisk process. Each com
 2. Keep `LICENSE` and `UNICODE-LICENSE.txt` under each program's `upstream` directory. `sources.json` records the version, original archive, and digest of each executable.
 3. Start Brisk with `--blood` and the absolute directory path. Use the examples from the extracted Brisk core package.
 
-On Linux, the data tools require glibc 2.34 or later. The x86-64 archive uses the upstream baseline build. Brisk itself is a static musl executable on Linux. The Windows x64 package uses the upstream Windows releases.
+On Linux, the data tools require glibc 2.34 or later. The x86-64 archive uses the upstream baseline build. Brisk itself is a static musl executable on Linux. The Windows x64 package uses the upstream Windows releases. The Mac package uses the upstream Apple Silicon releases, which declare macOS 15 as their minimum.
 
 ```sh
 tools=/opt/brisk/blood-data
