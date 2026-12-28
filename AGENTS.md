@@ -13,6 +13,7 @@ Brisk is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
 
 - Use `cargo fmt --all -- --check` and `cargo clippy --locked -j 2 --all-targets -- -D warnings`.
 - Build with `cargo build --release --locked -j 2`. Use the actual executable for CLI checks.
+- Check the optional Node preparation helper with `cargo test --locked -j 2 --example prepare_node -- --test-threads=2`. The default suite only compiles this example.
 - Builders run the affected integration target only, for example `cargo test --locked -j 2 --test sessions -- --test-threads=2`.
 - The parent runs `cargo test --locked -j 2 -- --test-threads=2`. The backend suite runs serially and invokes its own test executable as a fixture.
 - Check measured performance with `examples/measure.rs` and the instructions in `docs/performance.md`.

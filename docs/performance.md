@@ -38,6 +38,8 @@ Each direction has 108 measured calls per profile. The pooled 95th percentile us
 | 0.3.0 prepared with both add-ons | 51.12 | 47.40 | 62.18 |
 | Both direct servers open | 2.62 | 0.90 | 9.52 |
 
+The per-direction improvement depends on the reference run. With both add-ons, the matched comparison saved 40.5% going to Gateway and 48.9% going to Warden. Compared with the [older 71.52 and 77.84 ms medians](performance-0.2.0.md), the respective savings were 28.5% and 39.1%. The 30% target applies to switching across the workload. Individual directions and trials can vary.
+
 ### Memory while active and idle
 
 These are process-tree private bytes at specific moments. The peak column above uses a separate Windows job counter over the whole alternating workflow, including shutdown. Windows can create a console before the client attaches the job. Tree samples include visible descendants at each checkpoint. Working sets include shared pages and can overcount them when added across processes.
@@ -52,6 +54,10 @@ These are process-tree private bytes at specific moments. The peak column above 
 The 0.3.0 catalog keeps small immutable objects in compact arrays of fields. A separate set of 96 fresh listings per Brisk profile started zero specialists. Median discovery through the client took 14.63 ms for 0.2.0, 14.68 ms for prepared 0.3.0 and 15.42 ms with both add-ons advertised. The direct discovery figure uses the ten resource runs. Active and idle figures use ten runs per profile, with idle sampled after 5.6 seconds. Brisk had no Node process at discovery or after idle. Direct sessions kept both servers active and were closed after the active samples.
 
 With both add-ons, active working sets fell from 76.04 to 69.67 MiB for Gateway and 77.55 to 68.61 MiB for Warden. Median idle working set was effectively unchanged at 5,426 KiB versus 5,428 KiB. The largest alternating peak job commit seen with both add-ons was 28.74 MiB, below the smallest observed 0.2.0 peak of 36.69 MiB.
+
+Idle private allocations varied. The ten 0.2.0 samples ranged from 1,020 to 1,064 KiB. Prepared 0.3.0 ranged from 928 to 1,036 KiB, or 936 to 1,280 KiB with both add-ons. Nine of the ten all-tools samples were at or below 976 KiB. The 1,280 KiB sample had only Brisk running and a 5,432 KiB working set. The lower median and switching peak do not guarantee a smaller idle allocation in every process.
+
+A follow-up checked 12 more matched pairs at both 5.6 and 8 seconds after the last call. All specialists had exited in every sample. Median private allocation fell from 1,066 to 970 KiB. Two of the twelve all-tools sessions reached 1,276 and 1,284 KiB, above the older profile's 1,124 KiB high. Both had a working set of 5,432 KiB. Median working set was 5,428 KiB with all tools and 5,434 KiB with 0.2.0. The [raw follow-up samples](results/switches-0.3.0.json) distinguish private committed memory from resident pages.
 
 ## Test conditions
 

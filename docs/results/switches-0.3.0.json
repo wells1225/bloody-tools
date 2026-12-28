@@ -1225,6 +1225,418 @@
     },
     "verified_calls": 480
   },
+  "idle_followup": {
+    "description": "Twelve additional paired trials. Sampled each process after 5.6 and 8 seconds from last reply. No specialists remained at either checkpoint.",
+    "summary": {
+      "previous": {
+        "5.6": {
+          "private_kib": {
+            "n": 12,
+            "median": 1066.0,
+            "p95": 1124,
+            "low": 1028,
+            "high": 1124
+          },
+          "working_kib": {
+            "n": 12,
+            "median": 5434.0,
+            "p95": 5448,
+            "low": 5416,
+            "high": 5448
+          }
+        },
+        "8": {
+          "private_kib": {
+            "n": 12,
+            "median": 1066.0,
+            "p95": 1124,
+            "low": 1028,
+            "high": 1124
+          },
+          "working_kib": {
+            "n": 12,
+            "median": 5434.0,
+            "p95": 5448,
+            "low": 5416,
+            "high": 5448
+          }
+        }
+      },
+      "all": {
+        "5.6": {
+          "private_kib": {
+            "n": 12,
+            "median": 970.0,
+            "p95": 1284,
+            "low": 936,
+            "high": 1284
+          },
+          "working_kib": {
+            "n": 12,
+            "median": 5428.0,
+            "p95": 5436,
+            "low": 5412,
+            "high": 5436
+          }
+        },
+        "8": {
+          "private_kib": {
+            "n": 12,
+            "median": 970.0,
+            "p95": 1284,
+            "low": 936,
+            "high": 1284
+          },
+          "working_kib": {
+            "n": 12,
+            "median": 5428.0,
+            "p95": 5436,
+            "low": 5412,
+            "high": 5436
+          }
+        }
+      }
+    },
+    "verified_calls": 240,
+    "samples": [
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1068,
+          "working_kib": 5444,
+          "elapsed": 5.640999999945052
+        },
+        "8": {
+          "private_kib": 1068,
+          "working_kib": 5444,
+          "elapsed": 8.0
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 940,
+          "working_kib": 5416,
+          "elapsed": 5.608999999938533
+        },
+        "8": {
+          "private_kib": 940,
+          "working_kib": 5416,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1276,
+          "working_kib": 5432,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1276,
+          "working_kib": 5432,
+          "elapsed": 8.0
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1064,
+          "working_kib": 5440,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1064,
+          "working_kib": 5440,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1032,
+          "working_kib": 5420,
+          "elapsed": 5.592999999993481
+        },
+        "8": {
+          "private_kib": 1032,
+          "working_kib": 5420,
+          "elapsed": 8.030999999959022
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1284,
+          "working_kib": 5432,
+          "elapsed": 5.608999999938533
+        },
+        "8": {
+          "private_kib": 1284,
+          "working_kib": 5432,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 976,
+          "working_kib": 5428,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 976,
+          "working_kib": 5428,
+          "elapsed": 8.016000000061467
+        }
+      },
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1076,
+          "working_kib": 5444,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1076,
+          "working_kib": 5444,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1060,
+          "working_kib": 5432,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1060,
+          "working_kib": 5432,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 956,
+          "working_kib": 5420,
+          "elapsed": 5.64000000001397
+        },
+        "8": {
+          "private_kib": 956,
+          "working_kib": 5420,
+          "elapsed": 8.01500000001397
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 980,
+          "working_kib": 5436,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 980,
+          "working_kib": 5436,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1108,
+          "working_kib": 5416,
+          "elapsed": 5.609000000054948
+        },
+        "8": {
+          "private_kib": 1108,
+          "working_kib": 5416,
+          "elapsed": 8.01500000001397
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1044,
+          "working_kib": 5424,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1044,
+          "working_kib": 5424,
+          "elapsed": 8.01500000001397
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 948,
+          "working_kib": 5420,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 948,
+          "working_kib": 5420,
+          "elapsed": 8.030999999959022
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 968,
+          "working_kib": 5428,
+          "elapsed": 5.608999999938533
+        },
+        "8": {
+          "private_kib": 968,
+          "working_kib": 5428,
+          "elapsed": 8.015999999945052
+        }
+      },
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1028,
+          "working_kib": 5416,
+          "elapsed": 5.60999999998603
+        },
+        "8": {
+          "private_kib": 1028,
+          "working_kib": 5416,
+          "elapsed": 8.016000000061467
+        }
+      },
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1056,
+          "working_kib": 5436,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1056,
+          "working_kib": 5436,
+          "elapsed": 8.0
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 936,
+          "working_kib": 5412,
+          "elapsed": 5.60999999998603
+        },
+        "8": {
+          "private_kib": 936,
+          "working_kib": 5412,
+          "elapsed": 8.016000000061467
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 996,
+          "working_kib": 5432,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 996,
+          "working_kib": 5432,
+          "elapsed": 8.016000000061467
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1072,
+          "working_kib": 5448,
+          "elapsed": 5.609000000054948
+        },
+        "8": {
+          "private_kib": 1072,
+          "working_kib": 5448,
+          "elapsed": 8.01500000001397
+        }
+      },
+      {
+        "route": "previous",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 1068,
+          "working_kib": 5440,
+          "elapsed": 5.625
+        },
+        "8": {
+          "private_kib": 1068,
+          "working_kib": 5440,
+          "elapsed": 8.0
+        }
+      },
+      {
+        "route": "all",
+        "first": "warden",
+        "5.6": {
+          "private_kib": 944,
+          "working_kib": 5420,
+          "elapsed": 5.60999999998603
+        },
+        "8": {
+          "private_kib": 944,
+          "working_kib": 5420,
+          "elapsed": 8.03200000000652
+        }
+      },
+      {
+        "route": "all",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 972,
+          "working_kib": 5428,
+          "elapsed": 5.609000000054948
+        },
+        "8": {
+          "private_kib": 972,
+          "working_kib": 5428,
+          "elapsed": 8.030999999959022
+        }
+      },
+      {
+        "route": "previous",
+        "first": "gateway",
+        "5.6": {
+          "private_kib": 1124,
+          "working_kib": 5420,
+          "elapsed": 5.609000000054948
+        },
+        "8": {
+          "private_kib": 1124,
+          "working_kib": 5420,
+          "elapsed": 8.030999999959022
+        }
+      }
+    ]
+  },
   "target": {
     "time_reduction_percent": 30,
     "allowed_peak_increase_kib": 0,
