@@ -6,6 +6,8 @@ Brisk 0.3 adds a [faster launch profile for Gateway and Warden](docs/prepare.md)
 
 ## Try the packaged executable
 
+Packaged downloads are not published yet. Until they are, [build from source](#build-and-verify).
+
 Choose the archive for Linux x86-64, Linux ARM64, or Windows x64. Verify its SHA-256 against `SHA256SUMS`, then unpack it in an empty folder. Run these commands from that folder. On Windows, use `.\brisk.exe` in place of `./brisk`.
 
 ```sh
@@ -64,3 +66,9 @@ If you know the old command, search for it with `brisk tools`. For example, `bri
 ## Build and verify
 
 From the source tree, run `cargo build --locked --release -j 2`. The native executable is in `target/release`. See [build and verification](docs/build.md) for the test commands and Linux targets. [Performance results](docs/performance.md) distinguish fresh launches, repeated requests, and idle memory.
+
+## License and credits
+
+Brisk is available under the [MIT license](LICENSE). It is written in Rust.
+
+The optional Blood programs are separate projects under their own licenses. `bcsv`, `btoml`, `bsort` and `bjq` come from [Anomaly](https://github.com/anomalyco/blood). [Blood Browser](https://github.com/context-dot-dev/blood-browser) comes from Context.dev.

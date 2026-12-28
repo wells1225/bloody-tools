@@ -3,6 +3,7 @@ name = "brisk"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
+license = "MIT"
 publish = false
 description = "Small workspace tools for agents, over CLI, JSON lines, or MCP"
 
