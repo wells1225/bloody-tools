@@ -319,8 +319,15 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     let mut count = 0;
     let mut budget = SchemaBudget::default();
     for (alias, s) in &mut manifest.servers {
-        let client = Client::start(Arc::new(s.clone()), root, None)?;
-        let mut snapshot = client.request(Request::List).into_result()?;
+        let with_alias = |mut e: Error| {
+            e.message = format!("{alias}: {}", e.message);
+            e
+        };
+        let client = Client::start(Arc::new(s.clone()), root, None).map_err(with_alias)?;
+        let mut snapshot = client
+            .request(Request::List)
+            .into_result()
+            .map_err(with_alias)?;
         budget.add(&snapshot)?;
         s.tools = serde_json::from_value(snapshot["tools"].take())
             .map_err(|_| config_error("Invalid tool catalog"))?;

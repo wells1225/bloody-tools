@@ -100,20 +100,21 @@ impl Peer {
         ))
     }
 
-    fn discover(&mut self, budget: &mut SchemaBudget) -> Result<Map<String, Value>> {
-        let response = self.exchange(
+    fn initialize(&mut self) -> Result<Value> {
+        self.exchange(
             "initialize",
             json!({
                 "protocolVersion":"2025-11-25","capabilities":{},
                 "clientInfo":{"name":"brisk","version":VERSION}
             }),
-        )?;
-        if response["serverInfo"]["name"] != self.config.server_name {
-            return Err(Error::new(
-                "backend_identity",
-                "Unexpected backend name. Check the manifest.",
-            ));
-        }
+        )
+    }
+
+    fn list_tools(
+        &mut self,
+        response: Value,
+        mut visit: impl FnMut(&str, &mut Value) -> Result<()>,
+    ) -> Result<()> {
         if !response["protocolVersion"]
             .as_str()
             .is_some_and(|p| crate::protocol::VERSIONS.contains(&p))
@@ -126,61 +127,73 @@ impl Peer {
         }
         self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
         let mut params = json!({});
-        let mut tools = Map::new();
         for _ in 0..8 {
             let mut list = self.exchange("tools/list", params)?;
             let current = list["tools"].as_array_mut().ok_or_else(invalid)?;
             for tool in current {
-                let name = tool["name"].as_str().ok_or_else(invalid)?;
-                if !self.config.allow.iter().any(|n| n == name) {
-                    continue;
-                }
-                if !valid_tool(tool, name) || tools.contains_key(name) {
-                    return Err(invalid());
-                }
-                let name = name.to_owned();
-                let mut public = tool.take();
-                public.as_object_mut().unwrap().retain(|k, _| {
-                    matches!(
-                        k.as_str(),
-                        "name"
-                            | "description"
-                            | "inputSchema"
-                            | "outputSchema"
-                            | "annotations"
-                            | "title"
-                    )
-                });
-                if self.config.tools.is_empty() {
-                    budget.add(&public)?;
-                    tools.insert(name, public);
-                } else {
-                    if !self
-                        .config
-                        .tools
-                        .get(&name)
-                        .is_some_and(|s| s.matches(&public))
-                    {
-                        return Err(Error::new(
-                            "catalog_changed",
-                            "Backend schema changed. Review the change and re-index.",
-                        ));
-                    }
-                    tools.insert(name, Value::Null);
-                }
+                let name = tool["name"].as_str().ok_or_else(invalid)?.to_owned();
+                visit(&name, tool)?;
             }
             if let Some(cursor) = list.get("nextCursor").and_then(Value::as_str) {
                 params = json!({"cursor":cursor});
-            } else if tools.len() != self.config.allow.len() {
-                return Err(Error::new(
-                    "catalog_changed",
-                    "Backend lacks an allowed tool. Check the manifest.",
-                ));
             } else {
-                return Ok(tools);
+                return Ok(());
             }
         }
         Err(Error::limit("Backend catalog exceeds eight pages"))
+    }
+
+    fn discover(&mut self, budget: &mut SchemaBudget) -> Result<Map<String, Value>> {
+        let response = self.initialize()?;
+        if response["serverInfo"]["name"] != self.config.server_name {
+            return Err(Error::new(
+                "backend_identity",
+                "Unexpected backend name. Check the manifest.",
+            ));
+        }
+        let config = Arc::clone(&self.config);
+        let mut tools = Map::new();
+        self.list_tools(response, |name, tool| {
+            if !config.allow.iter().any(|n| n == name) {
+                return Ok(());
+            }
+            if !valid_tool(tool, name) || tools.contains_key(name) {
+                return Err(invalid());
+            }
+            let name = name.to_owned();
+            let mut public = tool.take();
+            public.as_object_mut().unwrap().retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "name"
+                        | "description"
+                        | "inputSchema"
+                        | "outputSchema"
+                        | "annotations"
+                        | "title"
+                )
+            });
+            if config.tools.is_empty() {
+                budget.add(&public)?;
+                tools.insert(name, public);
+            } else {
+                if !config.tools.get(&name).is_some_and(|s| s.matches(&public)) {
+                    return Err(Error::new(
+                        "catalog_changed",
+                        "Backend schema changed. Review the change and re-index.",
+                    ));
+                }
+                tools.insert(name, Value::Null);
+            }
+            Ok(())
+        })?;
+        if tools.len() != self.config.allow.len() {
+            return Err(Error::new(
+                "catalog_changed",
+                "Backend lacks an allowed tool. Check the manifest.",
+            ));
+        }
+        Ok(tools)
     }
 
     pub fn execute(&mut self, request: Request) -> Result<Value> {
