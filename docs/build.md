@@ -87,24 +87,26 @@ Build for the explicit target so the executable lands in `target/TARGET/release`
 cargo build --release --locked -j 2 --target aarch64-apple-darwin --bin brisk
 ```
 
+Put the built `brisk-memory`, `brisk-thinking`, and `brisk-time` binaries and their `SHA256SUMS` in `own-tools`. Use `<system>/<program>` (for example `windows-x64/brisk-memory.exe`, `linux-x86_64/brisk-memory`, `macos-arm64/brisk-memory`) whenever packaging for more than one system; a flat folder (`<program>` + `SHA256SUMS`) is accepted only when packaging for a single system. `--own-tools DIR` is required for building archives (`--verify-only` may omit it to check only the 0.4.0 inputs).
+
 On Windows, use the MSVC build above. Replace `py -3.11` with your Python 3.11 interpreter if needed.
 
 ```powershell
-py -3.11 scripts/package.py inputs windows-x64
+py -3.11 scripts/package.py inputs windows-x64 --own-tools own-tools
 py -3.11 scripts/smoke.py dist/0.5.0/brisk-0.5.0-windows-x64.zip
 ```
 
 On Linux, run these commands.
 
 ```sh
-python3 scripts/package.py inputs linux-x86_64
+python3 scripts/package.py inputs linux-x86_64 --own-tools own-tools
 python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-linux-x86_64.tar.gz
 ```
 
 On a Mac, run these commands.
 
 ```sh
-python3 scripts/package.py inputs macos-arm64
+python3 scripts/package.py inputs macos-arm64 --own-tools own-tools
 python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-macos-arm64.tar.gz
 ```
 

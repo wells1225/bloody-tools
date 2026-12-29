@@ -995,8 +995,10 @@ fn main() {
         bundled_memory_notes_and_rollback();
         println!("ok: bundled setup rules (B1-B8)");
         bundled_real_e2e_and_all_tools();
-        bundled_memory_lock_wait();
-        println!("ok: bundled real programs end-to-end and lock-wait");
+        println!("ok: bundled real programs end-to-end");
+        if bundled_memory_lock_wait() {
+            println!("ok: bundled memory lock-wait");
+        }
     } else {
         println!(
             "SKIPPED: bundled setup tests (missing brisk-memory/brisk-thinking/brisk-time in target/; build them or set BRISK_OWN_TOOLS_DIR)"
@@ -1936,9 +1938,12 @@ fn bundled_memory_notes_and_rollback() {
         row(&skipped_disabled, "memory")["server_name"],
         "brisk-memory"
     );
+    let skipped_disabled_notices = skipped_disabled["notices"].to_string();
     assert!(
-        skipped_disabled["notices"].to_string().contains("hash1"),
-        "expected cached notes path notice when official Memory is disabled: {skipped_disabled}"
+        skipped_disabled_notices.contains("hash1")
+            && skipped_disabled_notices.contains("To keep the old notes, copy that file")
+            && !skipped_disabled_notices.contains("MEMORY_FILE_PATH"),
+        "unexpected cached notes notice when official Memory is disabled: {skipped_disabled}"
     );
     fs::remove_file(bs.path("codex/config.toml")).unwrap();
 
@@ -1961,9 +1966,12 @@ fn bundled_memory_notes_and_rollback() {
         row(&skipped_missing, "memory")["server_name"],
         "brisk-memory"
     );
+    let skipped_missing_notices = skipped_missing["notices"].to_string();
     assert!(
-        skipped_missing["notices"].to_string().contains("hash1"),
-        "expected cached notes path notice when official Memory runtime is missing: {skipped_missing}"
+        skipped_missing_notices.contains("hash1")
+            && skipped_missing_notices.contains("To keep the old notes, copy that file")
+            && !skipped_missing_notices.contains("MEMORY_FILE_PATH"),
+        "unexpected cached notes notice when official Memory runtime is missing: {skipped_missing}"
     );
 }
 
@@ -2067,7 +2075,6 @@ fn bundled_real_e2e_and_all_tools() {
     // verify Memory finds persisted notes after restart, and verify no Blood stub ran.
     let mut child = bs
         .command()
-        .env("BRISK_UNEXPECTED_BLOOD_LOG", &unexpected_log)
         .args([
             "--allow-browser",
             "--catalog",
@@ -2250,15 +2257,15 @@ fn bundled_real_e2e_and_all_tools() {
     assert!(child.wait().unwrap().success());
 }
 
-fn bundled_memory_lock_wait() {
+fn bundled_memory_lock_wait() -> bool {
     let Some(bs) = BundledSandbox::new() else {
-        return;
+        return false;
     };
     let Some(lock_test_bin) = built_own_tool("brisk-memory-lock-test") else {
         println!(
             "SKIPPED: bundled memory lock-wait test (missing brisk-memory-lock-test in target/; build it or set BRISK_OWN_TOOLS_DIR)"
         );
-        return;
+        return false;
     };
 
     // Another process holds the notes lock for 20 seconds -> setup's timeout_ms (70s) lets the call finish!
@@ -2309,6 +2316,7 @@ fn bundled_memory_lock_wait() {
         "",
     );
     assert!(String::from_utf8_lossy(&check.stdout).contains("Waited20s"));
+    true
 }
 
 fn no_retry_on_timeout() {

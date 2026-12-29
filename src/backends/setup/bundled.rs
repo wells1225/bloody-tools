@@ -430,16 +430,16 @@ pub(super) fn plan_memory_notes(
                     .collect();
                 all.sort();
                 if !all.is_empty() {
+                    let dest = client_path(&default_path).display();
                     notices.push(format!(
-                        "Found existing Memory notes in npm cache ({}). Brisk will use {} unless you set MEMORY_FILE_PATH or copy those notes.",
+                        "Found existing Memory notes in npm cache ({}). Brisk will use {dest}. To keep the old notes, copy that file to {dest} before you save anything.",
                         all.join(", "),
-                        client_path(&default_path).display()
                     ));
                 }
             }
             Err(_) if skipped_official_memory => {
                 notices.push(format!(
-                    "Could not check npm cache for existing Memory notes; Brisk will use {} unless you set MEMORY_FILE_PATH.",
+                    "Could not check npm cache for existing Memory notes; Brisk will use {}.",
                     client_path(&default_path).display()
                 ));
             }

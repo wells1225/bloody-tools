@@ -192,8 +192,10 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "dist" / VERSION)
     args = parser.parse_args()
     if args.own_tools is None:
+        if not args.verify_only:
+            parser.error("--own-tools DIR is required unless --verify-only is given")
         print(
-            "WARNING: --own-tools omitted; archive will not include brisk-memory, brisk-thinking, or brisk-time.",
+            "WARNING: --own-tools omitted; skipping brisk-memory, brisk-thinking, and brisk-time verification.",
             file=sys.stderr,
         )
     allow_flat = len(args.systems) == 1

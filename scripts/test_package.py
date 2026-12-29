@@ -154,6 +154,7 @@ def main() -> int:
         multi = subprocess.run(
             [
                 sys.executable,
+                "-B",
                 "-X",
                 "utf8",
                 str(Path(__file__).resolve().parent / "package.py"),
@@ -170,10 +171,27 @@ def main() -> int:
         assert multi.returncode != 0, f"expected multi-system flat refusal: {multi.stdout} {multi.stderr}"
         assert "flat --own-tools" in multi.stderr, multi.stderr
 
-        # 5. Finding #12: omitting --own-tools prints a warning to stderr
+        # 5. Finding A: omitting --own-tools fails unless --verify-only is given
+        refused = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-X",
+                "utf8",
+                str(Path(__file__).resolve().parent / "package.py"),
+                str(public),
+                "linux-x86_64",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0, f"expected refusal without --own-tools: {refused.stdout} {refused.stderr}"
+        assert "--own-tools" in refused.stderr, refused.stderr
+
         warn = subprocess.run(
             [
                 sys.executable,
+                "-B",
                 "-X",
                 "utf8",
                 str(Path(__file__).resolve().parent / "package.py"),
