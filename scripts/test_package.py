@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import io
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -137,6 +138,54 @@ def main() -> int:
                 raise AssertionError(f"Expected forbidden refusal for {forbidden}")
             except ValueError:
                 pass
+
+        # 4. Finding #16: flat --own-tools folder is refused when packaging for >1 system
+        flat_dir = td / "flat-own"
+        flat_dir.mkdir()
+        flat_sums = []
+        for prog, _ in pkg.OWN_TOOLS:
+            fp = flat_dir / prog
+            fp.write_bytes(f"flat-{prog}".encode())
+            flat_sums.append(f"{pkg.digest(fp)}  {prog}\n")
+        (flat_dir / "SHA256SUMS").write_text("".join(flat_sums), encoding="ascii")
+        # Single system allows flat folder
+        assert len(pkg.own_tools(flat_dir, "linux-x86_64", "", allow_flat=True)) > 0
+        # Multi-system CLI run refuses flat folder
+        multi = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(Path(__file__).resolve().parent / "package.py"),
+                str(public),
+                "linux-x86_64",
+                "macos-arm64",
+                "--own-tools",
+                str(flat_dir),
+                "--verify-only",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert multi.returncode != 0, f"expected multi-system flat refusal: {multi.stdout} {multi.stderr}"
+        assert "flat --own-tools" in multi.stderr, multi.stderr
+
+        # 5. Finding #12: omitting --own-tools prints a warning to stderr
+        warn = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(Path(__file__).resolve().parent / "package.py"),
+                str(public),
+                "linux-x86_64",
+                "--verify-only",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert warn.returncode == 0, f"verify-only without --own-tools failed: {warn.stderr}"
+        assert "WARNING: --own-tools omitted" in warn.stderr, warn.stderr
 
     print("ok: scripts/package.py own-tools packaging, checksums, modes, notices, and exclusions")
     return 0

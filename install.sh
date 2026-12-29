@@ -24,7 +24,7 @@ install_brisk() {
     base=${HOME:?}/.local/share/brisk
     dest=$base/$version
     complete() {
-        for exe in brisk blood/bcsv blood/btoml blood/bsort blood/bjq blood/blood-browser; do
+        for exe in brisk blood/bcsv blood/btoml blood/bsort blood/bjq blood/blood-browser blood/brisk-memory blood/brisk-thinking blood/brisk-time; do
             [ -f "$1/$exe" ] && [ -s "$1/$exe" ] && [ -x "$1/$exe" ] || return 1
         done
     }
@@ -76,7 +76,7 @@ install_brisk() {
         fi
         echo "Brisk $version is already installed."
     fi
-    printf 'brisk is not on PATH. To run it in a terminal, use: "%s/brisk"\n' "$dest"
+    printf 'Brisk does not add itself to PATH. To run it in a terminal, use: "%s/brisk"\n' "$dest"
 
     if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
         "$dest/brisk" setup </dev/tty && return 0

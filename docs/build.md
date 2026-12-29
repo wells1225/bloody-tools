@@ -21,6 +21,16 @@ Builders can run a single target, such as `cargo test --test workspace --locked 
 
 For the integration tests that expect a standalone binary, copy just the packaged executable to a directory without a `blood` folder. Set `BRISK_TEST_BIN` to that copy's absolute path. Use the smoke test below for the complete archive. Keep the binary and the test host on the same operating system and architecture. The suite creates isolated files and a temporary Git repository.
 
+## Check bundled Memory, Sequential Thinking, and Time tools
+
+On a fresh clone without built Blood MCP programs in `target/`, `cargo test --locked -j 2 --test setup -- --test-threads=2` prints a `SKIPPED:` line for the bundled setup tests and passes the rest of the suite.
+
+To run the bundled setup tests (including real end-to-end persistence, idle close, and the 20-second lock-wait test), build `brisk-memory`, `brisk-thinking`, `brisk-time`, and `brisk-memory-lock-test` into `target/` (or another directory) and set `BRISK_OWN_TOOLS_DIR` to that directory's absolute path. When `BRISK_OWN_TOOLS_DIR` is set, the suite fails if any of those four binaries is missing (including `brisk-memory-lock-test` for the lock-wait test) so a verification run cannot skip by accident.
+
+```sh
+BRISK_OWN_TOOLS_DIR=/absolute/path/to/target cargo test --locked -j 2 --test setup -- --test-threads=2
+```
+
 ## Check real Blood data utilities
 
 Set `BRISK_TEST_BLOOD` to the absolute directory of the four [verified programs](blood.md). The optional test checks synthetic data through the CLI and both MCP modes.

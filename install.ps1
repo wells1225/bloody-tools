@@ -12,7 +12,7 @@
     }
 
     function Test-Bundle($Folder) {
-        foreach ($exe in 'brisk','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\blood-browser') {
+        foreach ($exe in 'brisk','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\blood-browser','blood\brisk-memory','blood\brisk-thinking','blood\brisk-time') {
             $file = [IO.FileInfo]::new("$Folder\$exe.exe")
             if (!$file.Exists -or !$file.Length) { return $false }
         }
@@ -70,7 +70,7 @@
 
     if ($installed) { Write-Output "Installed Brisk $version." }
     else { Write-Output "Brisk $version is already installed." }
-    Write-Output ('brisk is not on PATH. To run it in PowerShell, use: & "' + $dest + '\brisk.exe"')
+    Write-Output ('Brisk does not add itself to PATH. To run it in PowerShell, use: & "' + $dest + '\brisk.exe"')
     try {
         & "$dest\brisk.exe" setup
         if ($LASTEXITCODE -eq 0) { return }

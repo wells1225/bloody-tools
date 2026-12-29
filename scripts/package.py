@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 from pathlib import Path
+import sys
 import tarfile
 import tomllib
 import zipfile
@@ -93,7 +94,7 @@ def upstream(folder, suffix, ext):
     return files
 
 
-def own_tools(folder, system, ext):
+def own_tools(folder, system, ext, *, allow_flat=True):
     """Load and verify brisk-memory, brisk-thinking, and brisk-time from `folder`."""
     sums_path = folder / "SHA256SUMS"
     if not sums_path.is_file():
@@ -110,6 +111,10 @@ def own_tools(folder, system, ext):
             src = sys_path
             key = rel_sys if rel_sys in sums else filename
         elif flat_path.is_file():
+            if not allow_flat:
+                raise ValueError(
+                    f"Refusing flat --own-tools layout for multiple systems; place {filename} under {folder / system}"
+                )
             src = flat_path
             key = filename
         else:
@@ -186,13 +191,19 @@ def main():
     parser.add_argument("--verify-only", action="store_true", help="check inputs without local builds")
     parser.add_argument("--out", type=Path, default=ROOT / "dist" / VERSION)
     args = parser.parse_args()
+    if args.own_tools is None:
+        print(
+            "WARNING: --own-tools omitted; archive will not include brisk-memory, brisk-thinking, or brisk-time.",
+            file=sys.stderr,
+        )
+    allow_flat = len(args.systems) == 1
     sums = []
     for system in args.systems:
         ext = ".exe" if system == "windows-x64" else ""
         suffix = system + (".zip" if ext else ".tar.gz")
         files = upstream(args.public, suffix, ext)
         if args.own_tools is not None:
-            own = own_tools(args.own_tools, system, ext)
+            own = own_tools(args.own_tools, system, ext, allow_flat=allow_flat)
             for dest, data in own.items():
                 if dest in files:
                     raise ValueError(f"Duplicate archive member {dest}")

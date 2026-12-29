@@ -2,7 +2,7 @@
 
 The [Brisk package](https://github.com/wells1225/brisk/releases/latest) targets Apple Silicon and requires **macOS 15 or newer** (the included Blood programs declare macOS 15 as their minimum, and `install.sh` checks for macOS 15 before downloading).
 
-**Gatekeeper may block each executable.** Release binaries use ad hoc signatures without an Apple Developer ID or notarization, so macOS Gatekeeper can reject downloaded binaries until you explicitly allow them or build from source.
+**Gatekeeper may block each executable.** Prebuilt downloads are not signed with an Apple Developer ID or notarized (0.4.0 binaries carried ad hoc signatures; recheck each release's files), so macOS Gatekeeper can reject downloaded binaries until you explicitly allow them or build from source.
 
 ## Check the download
 
@@ -42,4 +42,4 @@ Run data commands directly. Agent sessions need `--allow-browser` to use the bun
 
 The sample data stream returns a mean of 17, port 8080, two groups and sorted logs. The browser example returns `Ready`. Use the browser only with trusted pages in an isolated, low-privilege environment. Even inline HTML can make network requests. It is outside the managed T3 profile.
 
-The Mac build reports available CPU count and disk space. Host memory statistics and process ranking are limited to Linux and Windows. File edits on macOS can lose ACLs or extended attributes. No Mac performance comparison was measured.
+The Mac build reports available CPU count and disk space. Host memory statistics and process ranking are limited to Linux and Windows. File edits on macOS can lose ACLs or extended attributes. No Mac performance comparison was measured for Brisk itself (the Memory, Sequential Thinking, Time, and Git tool guides list Mac measurements for those programs).

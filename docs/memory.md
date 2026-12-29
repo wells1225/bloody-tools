@@ -24,11 +24,13 @@ Run `brisk setup` in a terminal:
 ## Where your notes are, how to back them up, and how to go back
 
 - **Where notes are stored:**
-  - If your client entry names `MEMORY_FILE_PATH`, `brisk-memory` uses that variable (use a full path). Setup never reads or prints its value.
+  - If your client entry names `MEMORY_FILE_PATH`, `brisk-memory` uses that variable (use a full path). Setup never reads or prints its value. If `MEMORY_FILE_PATH` is set only in your client's settings (such as `.claude.json`), set `MEMORY_FILE_PATH` in the same terminal before running `brisk setup` so setup can start and index `brisk-memory`.
   - Otherwise, Brisk passes `--file` pointing to a folder outside Brisk's own directories so removing or upgrading Brisk never removes your notes:
     - Windows: `%LOCALAPPDATA%\brisk-memory\memory.jsonl`
     - Linux and macOS: `$XDG_DATA_HOME/brisk-memory/memory.jsonl` or `~/.local/share/brisk-memory/memory.jsonl`
-  - When switching an existing `npx` Memory entry without `MEMORY_FILE_PATH`, setup checks npm's default `_npx` cache. If it finds one `memory.jsonl` and the default destination does not exist yet, it copies that file after your final confirmation and leaves the original untouched. If it finds a legacy `memory.json`, multiple notes files, an existing file at both places, or a custom/unreadable npm cache, it keeps the official server and tells you how to choose with `MEMORY_FILE_PATH`.
+  - When switching an existing `npx` Memory entry without `MEMORY_FILE_PATH`, setup checks npm's default `_npx` cache. If it finds one `memory.jsonl` and the default destination does not exist yet, it copies that file after your final confirmation and leaves the original untouched. If both files already exist and are byte-for-byte identical, setup reuses the default file without copying. If it finds a legacy `memory.json`, multiple notes files, differing files at both places, or a custom/unreadable npm cache, it keeps the official server and tells you how to choose with `MEMORY_FILE_PATH`.
+  - Setup checks `npm_config_cache`, `npm_config_userconfig`, the user `.npmrc`, and the entry or workspace `.npmrc`; if you set a custom npm cache only in npm's global `npmrc`, set `MEMORY_FILE_PATH` explicitly.
+  - Remove the old official Memory entry from your client soon after switching: any notes written through the old entry later are not copied again.
 - **How to back up your notes:** Copy the `memory.jsonl` file (once no agent call is writing to it) to another folder or backup drive. It is plain newline-delimited JSON in the exact format used by `@modelcontextprotocol/server-memory` 2.2.4.
 - **How to go back to the official server:** Set `MEMORY_FILE_PATH` in your client's `@modelcontextprotocol/server-memory` entry to your `memory.jsonl` path (or copy `memory.jsonl` back), reconnect `@modelcontextprotocol/server-memory`, and remove or replace the `memory` entry in your Brisk manifest and re-index. Both servers use the same JSONL format and lock protocol, so they can read each other's files without conversion.
 
