@@ -6,11 +6,9 @@ Brisk can run [Context.dev's Blood Browser 0.1.12](https://github.com/context-do
 
 A page can run scripts, load subresources, follow redirects, and reach services available to that account. Inline HTML can make requests too. The workspace boundary and scratch directory do not sandbox the renderer. Disabling scripts still allows network access. Never put credentials or private content in a request. The engine receives the URL, HTML, and selectors in process arguments.
 
-## Choose the optional engine
+## Check the bundled engine
 
-1. Extract the Brisk package for your host. Keep the optional browser package separate from writable projects.
-2. Verify both packages against the release checksums. Extract the matching browser package into its own trusted directory. Keep the upstream license and notices with the executable.
-3. Check your CPU and C library. The standalone Brisk Linux binary works without glibc. The optional Blood program needs glibc.
+Verify the Brisk archive and keep its `blood` directory outside writable projects. Keep the browser license and notices in `blood/upstream/blood-browser`. Check your CPU and C library before use.
 
 | Host | Browser executable | Upstream requirement |
 | --- | --- | --- |
@@ -23,36 +21,34 @@ If you obtain the engine separately, check the release's `SHA256SUMS` against th
 
 ## Check a synthetic page
 
-Run these examples from the unpacked Brisk directory. Substitute the absolute engine path on your host.
+Run these examples from the unpacked Brisk directory.
 
 ```sh
-engine=/opt/blood-browser/blood-browser
-"$engine" version
-./brisk --browser "$engine" browse --html '<h1>Ready</h1>' --selector h1
-./brisk --browser "$engine" rpc < examples/page.jsonl
+./blood/blood-browser version
+./brisk browse --html '<h1>Ready</h1>' --selector h1
+./brisk --allow-browser rpc < examples/page.jsonl
 ```
 
 In Windows PowerShell, use the same page and stream.
 
 ```powershell
-$engine = 'C:\Tools\Blood Browser\blood-browser.exe'
-& $engine version
-.\brisk.exe --browser $engine browse --html '<h1>Ready</h1>' --selector h1
-Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --browser $engine rpc
+.\blood\blood-browser.exe version
+.\brisk.exe browse --html '<h1>Ready</h1>' --selector h1
+Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --allow-browser rpc
 ```
 
 Expect version 0.1.12 and the heading `Ready`. The [sample stream](../examples/page.jsonl) returns the JavaScript result `Rendered 9`, the link `Guide`, and a matching log line. The last request runs after the browser exits.
 
 ## Connect an agent
 
-Add `--browser` and the absolute program path to the Brisk startup arguments. Keep your existing root and catalog. Omit the browser option to disable the tool. For example, an MCP client can use the following entry.
+Run `brisk setup --allow-browser` or add `--allow-browser` to the `mcp`, `rpc`, or `call` startup arguments. Use `--browser FILE` instead to select a trusted absolute path. Omit both to keep the browser off for agents. Direct `brisk browse` uses the bundled engine. For example, an MCP client can use the following entry.
 
 ```json
 {
 	"mcpServers": {
 		"brisk": {
 			"command": "/opt/brisk/brisk",
-			"args": ["mcp", "--root", "/srv/project", "--browser", "/opt/blood-browser/blood-browser"]
+			"args": ["mcp", "--root", "/srv/project", "--allow-browser"]
 		}
 	}
 }

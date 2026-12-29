@@ -4,11 +4,11 @@ Use one process per trusted workspace. Launch that process as a low-privilege us
 
 ## Connect an MCP client
 
-If you already use local MCP servers, [run `brisk setup` in a terminal](setup.md) first. It prints client entries for the tools you choose. Agents can use the CLI with `--json`. Setup is unavailable in MCP, RPC, and `call`.
+[Run `brisk setup` in a terminal](setup.md) and paste the command for your client. It prints client entries for the tools you choose. Agents can use the CLI with `--json`. Setup is unavailable in MCP, RPC, and `call`.
 
 1. Choose `brisk` on Linux or macOS, or `brisk.exe` on Windows. Give the client an absolute executable path and an argument array.
-2. Set `--root` to your project. Keep the default read-only native tools for the first run.
-3. Start the session and run the client's tool discovery. A native compact session lists `brisk_help` and `brisk_run`.
+2. Omit `--root` to follow the client's working directory. Set it to pin one project. Keep the default read-only native tools for the first run.
+3. Start the session and run the client's tool discovery. A packaged compact session lists `brisk_help`, `brisk_run`, and four Blood data tools.
 
 The [JSON client example](../examples/mcp.json) uses this structure.
 
@@ -42,10 +42,10 @@ Set permissions in the launch arguments. An individual request cannot change the
 | `--allow-git` | `brisk_git` | Git status, log, and diff in a trusted checkout |
 | `--allow-system` | `brisk_health`, plus `brisk_top` on Linux and Windows | CPU count and disk space. Linux and Windows also report memory and process names. |
 | `--allow-write` | `brisk_edit`, `brisk_write` | File previews and applied changes inside the workspace |
-| `--blood DIR` | `brisk_csv`, `brisk_toml`, `brisk_sort`, `brisk_array` | [Blood data tools](blood.md) present in a trusted directory |
-| `--browser FILE` | `brisk_browse` | [Trusted pages](browser.md) with script execution and network access |
+| Bundled or `--blood DIR` | `brisk_csv`, `brisk_toml`, `brisk_sort`, `brisk_array` | [Blood data tools](blood.md) present in a trusted directory |
+| `--allow-browser` or `--browser FILE` | `brisk_browse` | [Trusted pages](browser.md) with script execution and network access |
 
-These names stay separate in compact mode so the client can ask for approval per tool. `brisk_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. Browsing and Blood data commands still require explicit absolute program paths at startup.
+These names stay separate in compact mode so the client can ask for approval per tool. `brisk_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
 
 Keep requests in one session. With the default `max_live` of 1, group calls to each specialist. Switching servers or running a page or Blood data command closes the current specialist. Native file commands leave it open.
 

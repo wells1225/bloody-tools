@@ -19,7 +19,7 @@ The output is `target/release/brisk` or `target/release/brisk.exe`. The reposito
 
 Builders can run a single target, such as `cargo test --test workspace --locked -j 2 -- --test-threads=2`. The parent runs the combined suite. The backend tests use a synthetic stdio peer and a temporary directory. They do not need live specialists.
 
-To check a packaged binary, set `BRISK_TEST_BIN` to its absolute path before the integration run. Keep the binary and the test host on the same operating system and architecture. The suite creates isolated files and a temporary Git repository.
+For the integration tests that expect a standalone binary, copy just the packaged executable to a directory without a `blood` folder. Set `BRISK_TEST_BIN` to that copy's absolute path. Use the smoke test below for the complete archive. Keep the binary and the test host on the same operating system and architecture. The suite creates isolated files and a temporary Git repository.
 
 ## Check real Blood data utilities
 
@@ -66,6 +66,43 @@ cargo build --locked --release -j 2 --target x86_64-pc-windows-msvc --bin brisk
 For Linux cross-builds on this host, the equivalent variables are `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS` and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS`. Set each to `$map` with the appropriate target standard library available. The build used Rust's bundled `rust-lld` linker. If using a separate local sysroot, include `--sysroot=PATH` in the corresponding flags.
 
 Two builds of the Windows executable from different extraction paths on the test PC produced identical SHA-256 digests with these settings. Compiler, linker, target or dependency changes can produce a different digest. Archive timestamps and compression can also vary.
+
+## Assemble and test a release
+
+Use Python 3.11 or later. Run these commands from the source root. Put the trusted 0.4.0 core, data and browser archives for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies all three before reading them. It takes the dependency notices from the old core because the dependencies and Rust version are unchanged. Recheck those notices when either changes.
+
+Build for the explicit target so the executable lands in `target/TARGET/release`. For Linux, use the static musl command above. For Mac, run this on Apple Silicon.
+
+```sh
+cargo build --release --locked -j 2 --target aarch64-apple-darwin --bin brisk
+```
+
+On Windows, use the MSVC build above. Replace `py -3.11` with your Python 3.11 interpreter if needed.
+
+```powershell
+py -3.11 scripts/package.py inputs windows-x64
+py -3.11 scripts/smoke.py dist/0.5.0/brisk-0.5.0-windows-x64.zip
+```
+
+On Linux, run these commands.
+
+```sh
+python3 scripts/package.py inputs linux-x86_64
+python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-linux-x86_64.tar.gz
+```
+
+On a Mac, run these commands.
+
+```sh
+python3 scripts/package.py inputs macos-arm64
+python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-macos-arm64.tar.gz
+```
+
+Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
+
+The smoke test needs Claude Code or Codex on PATH. It uses every installed client by default. Choose one with `--client claude` or `--client codex`. Use only a trusted build. The test executes the printed registration command in a temporary home. It checks a bad checksum, installation, CLI output, MCP access to a second project, browser consent and process exit. No model request or login is needed.
+
+For a manual local install, keep the archive beside its checksum list. Run `.\install.ps1 -Source .\dist\0.5.0` or `sh install.sh dist/0.5.0`. The scripts refuse to replace an existing installation. For remote installs, include both installer scripts as release assets alongside the archives and checksum list.
 
 ## Check a package
 

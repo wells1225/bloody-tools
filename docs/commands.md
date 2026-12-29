@@ -9,11 +9,11 @@ Run `brisk help NAME` for parameters and an example. Add `--json` for the machin
 | `rg`, `ripgrep`, `bgrep`, `Select-String` | `grep` | Find matching lines. Use `--regex` for regular expressions. |
 | `fd`, `tree`, `Get-ChildItem` | `find`, `ls` | List workspace files and directories. |
 | `cat`, `head`, `tail`, `Get-Content` | `read` | Read a line range or the end of a file. |
-| `jq`, `bjq` | `json`, `jsonl`, `array` | Select fields with JSON Pointers or transform arrays with the optional Blood program. |
+| `jq`, `bjq` | `json`, `jsonl`, `array` | Select fields with JSON Pointers or transform arrays with the bundled Blood program. |
 | `bcsv`, `tsv`, `btoml`, `bsort` | `csv`, `toml`, `sort` | Read tables and configuration or sort lines. |
 | `wc`, `sha256sum` | `count`, `hash` | Count text or calculate a digest. |
 | `df`, `free` | `health` | Inspect disk space and CPU count. Linux and Windows also report memory. |
-| `headless`, `browser`, `blood-browser`, `screenshot` | `browse` | Render a trusted page with an explicitly selected engine. |
+| `headless`, `browser`, `blood-browser`, `screenshot` | `browse` | Render a trusted page with Blood Browser. |
 | `ps`, `htop`, `Get-Process` | `top` | Rank processes by resident memory on Linux and Windows. |
 
 ## Workspace reads
@@ -73,7 +73,7 @@ A JSON Pointer such as `/users/0/name` supports `~1` for a slash and `~0` for a 
 
 ## Blood data commands
 
-Add `--blood DIR` with the absolute path to trusted utilities. Use `csv PATH stats --column NAME`, `toml PATH GET`, `sort PATH --unique`, or `array PATH group --field NAME`. See the [complete command reference and examples](blood.md#command-reference).
+The packaged commands use the bundled utilities. Override them with `--blood DIR` and an absolute path. Use `csv PATH stats --column NAME`, `toml PATH GET`, `sort PATH --unique`, or `array PATH group --field NAME`. See the [complete command reference and examples](blood.md#command-reference).
 
 ## Changes
 
@@ -124,7 +124,7 @@ brisk top worker --limit 3
 
 ## Headless browser
 
-Use `brisk --browser FILE browse URL` or supply literal HTML with `--html` or `--stdin`. The engine path must be absolute. See [Blood Browser setup and page options](browser.md) for the trust boundary, supported output formats, and MCP examples.
+Use `brisk browse URL` or supply literal HTML with `--html` or `--stdin`. For agent sessions, opt in with `--allow-browser` or select an absolute path with `--browser FILE`. See [Blood Browser setup and page options](browser.md) for the trust boundary, supported output formats, and MCP examples.
 
 ## Limits and exit codes
 

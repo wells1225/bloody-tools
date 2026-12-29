@@ -45,7 +45,7 @@ On Windows, use the same three arguments.
 ./target/release/brisk mcp --root /srv/project --catalog /var/lib/brisk/profile-03/catalog.json
 ```
 
-Keep the original catalog available for rollback. To add data commands to the same process, append `--blood /opt/brisk/blood-data`. See [the data guide](blood.md) for required files.
+Keep the original catalog available for rollback. Packaged builds include data commands. For a source build, append `--blood /opt/brisk/blood-data` to select an existing directory. See [the data guide](blood.md) for required files.
 
 ## Update a prepared profile
 

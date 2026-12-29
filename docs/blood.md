@@ -1,30 +1,28 @@
 # Read data with Blood utilities
 
-The optional data package adds four commands to the same Brisk process. Each command starts one native Blood utility and closes it after the reply. You can keep just the programs you use.
+Brisk includes four native Blood utilities. Each command starts one program and closes it after the reply.
 
 ## Enable the commands
 
-1. Check the SHA-256 digest of the data archive for your host against the release checksum list. Extract it into a separate trusted directory outside writable workspaces.
-2. Keep `LICENSE` and `UNICODE-LICENSE.txt` under each program's `upstream` directory. `sources.json` records the version, original archive, and digest of each executable.
-3. Start Brisk with `--blood` and the absolute directory path. Use the examples from the extracted Brisk core package.
+Keep the `blood` directory beside the real Brisk executable. Brisk checks only that location. It ignores links in the bundle and never searches the project or PATH. An explicit `--blood DIR` replaces the bundle for data commands only. Use an absolute path to a trusted directory.
+
+Keep Brisk and the utilities outside any workspace where you grant write access. Brisk skips a bundle inside a writable workspace so other commands still work. Explicit unsafe paths fail at startup. Keep `blood/upstream` and `blood/sources.json` with the programs.
 
 On Linux, the data tools require glibc 2.34 or later. The x86-64 archive uses the upstream baseline build. Brisk itself is a static musl executable on Linux. The Windows x64 package uses the upstream Windows releases. The Mac package uses the upstream Apple Silicon releases, which declare macOS 15 as their minimum.
 
 ```sh
-tools=/opt/brisk/blood-data
-./brisk --blood "$tools" csv examples/latency.csv stats --column ms
-./brisk --blood "$tools" toml examples/service.toml server.port
-./brisk --blood "$tools" array examples/jobs.json group --field state
-./brisk --blood "$tools" sort examples/events.jsonl --unique
-./brisk --blood "$tools" rpc < examples/blood.jsonl
+./brisk csv examples/latency.csv stats --column ms
+./brisk toml examples/service.toml server.port
+./brisk array examples/jobs.json group --field state
+./brisk sort examples/events.jsonl --unique
+./brisk rpc < examples/blood.jsonl
 ```
 
-On Windows, use the corresponding directory of `.exe` files.
+On Windows, use PowerShell.
 
 ```powershell
-$tools = 'C:\Tools\Brisk\Blood Data'
-.\brisk.exe --blood $tools csv examples/latency.csv stats --column ms
-Get-Content -Encoding UTF8 examples/blood.jsonl | .\brisk.exe --blood $tools rpc
+.\brisk.exe csv examples/latency.csv stats --column ms
+Get-Content -Encoding UTF8 examples/blood.jsonl | .\brisk.exe rpc
 ```
 
 The three latency values have a mean of 17. The TOML query returns `8080`. The array operation groups the three jobs by state.
@@ -44,7 +42,7 @@ The first CSV row supplies headers. The count excludes that row. Column numbers 
 
 ## Agent calls
 
-Append `"--blood", "/opt/brisk/blood-data"` to the [MCP launch arguments](agents.md#connect-an-mcp-client). Keep any `--root`, `--catalog` and `--browser` options already in use. Brisk advertises `brisk_csv`, `brisk_toml`, `brisk_sort` and `brisk_array` individually in both MCP modes. Only installed programs in the chosen directory appear. Each tool requires its own MCP name. For example, call `brisk_csv` with these arguments.
+The standard [MCP launch arguments](agents.md#connect-an-mcp-client) enable the bundled data tools. Brisk advertises `brisk_csv`, `brisk_toml`, `brisk_sort` and `brisk_array` individually in both MCP modes. Only installed programs in the chosen directory appear. Each tool requires its own MCP name. For example, call `brisk_csv` with these arguments.
 
 ```json
 {"path":"examples/latency.csv","action":"stats","column":"ms"}
