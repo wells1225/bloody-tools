@@ -1,0 +1,591 @@
+/// Cross-process lock file protocol compatible with @modelcontextprotocol/server-memory 2.2.4.
+/// Uses <file>.lock (exclusive O_EXCL create) and <file>.lock.break (guard) with real PID liveness
+/// checks and 30-second staleness timeout.
+namespace brisk_memory
+
+@target(os: "windows")
+priv extern service WinProc {
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn last_error() -> u32 = "GetLastError";
+    fn own_pid() -> u32 = "GetCurrentProcessId";
+}
+
+@target(os: "linux", os: "macos")
+priv extern service PosixProc {
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+    fn getpid() -> i32 = "getpid";
+}
+
+pub struct LockError {
+    message: str,
+}
+
+pub struct LockOptions {
+    stale_ms: u64 = 30000u64,
+    timeout_ms: u64 = 60000u64,
+    retry_ms: u64 = 10u64,
+}
+
+pub struct HeldLock {
+    lock_path: str,
+    token: str,
+    stale_ms: u64,
+    retry_ms: u64,
+    hostname: str,
+}
+
+@derive(std.Json)
+priv struct LockPayload {
+    pid: u64,
+    hostname: str,
+    token: str,
+}
+
+priv struct JudgedLock {
+    stale: bool,
+    file_id: Option<std.sys.FileId>,
+}
+
+pub service Proc {
+    fn current_pid() -> u64;
+    fn is_pid_alive(pid: u64) -> bool;
+}
+
+pub layer WinProcLayer: Proc needs { WinProc } {
+    fn current_pid() -> u64 {
+        WinProc.own_pid().to_u64()
+    }
+    fn is_pid_alive(pid: u64) -> bool {
+        if pid == 0u64 || pid > 4294967295u64 {
+            return false
+        }
+        let h = WinProc.open_process(0x100000u32, 0i32, pid.to_u32())
+        if h == 0u64 {
+            // ERROR_INVALID_PARAMETER (87) means no such process.
+            // ERROR_ACCESS_DENIED (5) means it exists (another user or system process).
+            return WinProc.last_error() != 87u32
+        }
+        let state = WinProc.wait(h, 0u32)
+        let _ = WinProc.close(h)
+        // WAIT_TIMEOUT (258) means the process is still running.
+        state == 258u32
+    }
+}
+
+pub layer PosixProcLayer: Proc needs { PosixProc } {
+    fn current_pid() -> u64 {
+        let p = PosixProc.getpid()
+        if p > 0i32 { p.to_u64() } else { 0u64 }
+    }
+    fn is_pid_alive(pid: u64) -> bool {
+        if pid == 0u64 || pid > 2147483647u64 {
+            return false
+        }
+        try {
+            let _ = PosixProc.kill(pid.to_i32(), 0i32)?
+            true
+        } catch {
+            std.os.Errno { code } => code != std.os.ESRCH,
+        }
+    }
+}
+
+pub fn current_pid() -> u64 needs { Proc } {
+    Proc.current_pid()
+}
+
+pub fn is_pid_alive(pid: u64) -> bool needs { Proc } {
+    Proc.is_pid_alive(pid)
+}
+
+pub fn random_hex(n_bytes: u64) -> str needs { std.sys.Random } fails { LockError } {
+    let raw = try {
+        std.sys.Random.bytes(n_bytes)?
+    } catch {
+        std.os.Errno { code } => fail LockError { message: "Could not read random bytes (errno ${code})" },
+    }
+    let hex = "0123456789abcdef"
+    let out = ""
+    for b in raw {
+        let hi = (b >> 4u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_byte(hex.byte(hi))
+        out.push_byte(hex.byte(lo))
+    }
+    out
+}
+
+priv fn guard_path_of(lock_path: str) -> str {
+    "${lock_path}.break"
+}
+
+pub fn is_lock_busy(err: std.sys.IoError) -> bool {
+    if err.kind is .Exists {
+        return true
+    }
+    if std.os.windows() && (err.kind is .Denied) {
+        return true
+    }
+    false
+}
+
+pub fn is_replace_busy(err: std.sys.IoError) -> bool {
+    if !std.os.windows() {
+        return false
+    }
+    match err.kind {
+        .Denied => true,
+        .Other { code } => code == std.os.EBUSY || code == std.os.EPERM || code == std.os.EACCES,
+        _ => false,
+    }
+}
+
+priv fn pause_jitter(retry_ms: u64) needs { std.sys.Clock, std.sys.Random } {
+    let extra: u64 = if retry_ms == 0u64 {
+        0u64
+    } else {
+        try {
+            let r = std.sys.Random.bytes(2u64)?
+            let v: u64 = (r[0u64].to_u64() << 8u64) | r[1u64].to_u64()
+            v % (retry_ms + 1u64)
+        } catch {
+            std.os.Errno { .. } => 0u64,
+        }
+    }
+    std.time.sleep(std.time.millis((retry_ms + extra).to_i64()))
+}
+
+priv fn read_all_fd(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(4096u64)
+    loop {
+        chunk.clear()
+        let n = std.sys.Fs.read_some(fd, mut chunk)?
+        if n == 0u64 {
+            break
+        }
+        buf.push_bytes(chunk.view_of())
+    }
+    buf
+}
+
+priv fn read_text_ignore(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn remove_ignore(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn close_ignore(move fd: std.os.Fd) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Whether the process that wrote `contents` into a lock file is known to be dead.
+/// Only a process on this host can be checked; for any other host or unreadable lock,
+/// returns false so the lock's mtime decides instead.
+pub fn is_lock_owner_dead(contents: str, my_hostname: str) -> bool needs { Proc } {
+    let val = try {
+        std.json.decode<std.json.Value>(contents)?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    let .Some(pid_v) = val.get_view("pid") else { return false }
+    let .Some(host_v) = val.get_view("hostname") else { return false }
+    let host = match host_v {
+        .Str { value } => value,
+        _ => return false,
+    }
+    if host != my_hostname {
+        return false
+    }
+    let pid: u64 = match pid_v {
+        .Number { value } => {
+            try {
+                let p = std.num.parse_u64(value.text)?
+                if p == 0u64 { return false }
+                p
+            } catch {
+                std.Malformed { .. } => return false,
+                std.Overflow { .. } => return false,
+            }
+        }
+        _ => return false,
+    }
+    !is_pid_alive(pid)
+}
+
+priv fn judge_lock(fd: std.os.Fd, stale_ms: u64, my_hostname: str) -> JudgedLock needs { std.sys.Fs, std.sys.Clock, Proc } fails { std.sys.IoError } {
+    let raw = read_all_fd(fd)?
+    let st = std.sys.Fs.stat_fd(fd)?
+    let dead = try {
+        let txt = raw.to_str()?
+        is_lock_owner_dead(txt, my_hostname)
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    let now_ns = std.time.wall_ns()
+    let mtime_ns = st.modified.ns
+    let age_ms: i64 = if now_ns > mtime_ns { (now_ns - mtime_ns) / 1000000i64 } else { 0i64 }
+    let stale = dead || (age_ms > stale_ms.to_i64())
+    JudgedLock { stale: stale, file_id: st.file_id() }
+}
+
+priv fn is_lock_stale(lock_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, Proc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(lock_path, .Read)?
+    defer close_ignore(move fd)
+    let j = judge_lock(fd, stale_ms, my_hostname)?
+    j.stale
+}
+
+priv fn file_ids_equal(a: Option<std.sys.FileId>, b: Option<std.sys.FileId>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+priv fn clear_crash_left_guard(guard_path: str, judged: JudgedLock) needs { std.sys.Fs, std.sys.Random } {
+    let suffix = try {
+        random_hex(8u64)?
+    } catch {
+        LockError { .. } => return,
+    }
+    let aside_path = "${guard_path}.${suffix}.stale"
+    let renamed = try {
+        std.sys.Fs.rename(guard_path, aside_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !renamed {
+        return
+    }
+    defer remove_ignore(aside_path)
+    let taken_id = try {
+        std.sys.Fs.stat(aside_path)?.file_id()
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    if !file_ids_equal(taken_id, judged.file_id) {
+        // Not the guard that was judged: one taken since. Put it back exclusively.
+        try {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(aside_path), std.path.OsPath.from_str(guard_path))?
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+}
+
+pub fn is_guard_held(guard_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+    let fd = try {
+        std.sys.Fs.open(guard_path, .Read)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let err = std.sys.IoError { kind: kind, path: path }
+            if err.kind is .NotFound {
+                return false
+            }
+            if is_lock_busy(err) {
+                return true
+            }
+            fail err
+        }
+    }
+    defer close_ignore(move fd)
+    let judged = judge_lock(fd, stale_ms, my_hostname)?
+    if judged.stale {
+        clear_crash_left_guard(guard_path, judged)
+    }
+    true
+}
+
+priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+    let fd_res: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Fs.open(guard_path, .ReadWriteCreateNew)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let err = std.sys.IoError { kind: kind, path: path }
+            if !is_lock_busy(err) {
+                fail err
+            }
+            Option.None
+        }
+    }
+    match move fd_res {
+        .Some(fd) => {
+            close_ignore(move fd)
+            true
+        }
+        .None => {
+            let _ = is_guard_held(guard_path, stale_ms, my_hostname)?
+            false
+        }
+    }
+}
+
+priv fn drop_guard(guard_path: str) needs { std.sys.Fs } {
+    remove_ignore(guard_path)
+}
+
+priv fn restore_lock(aside_path: str, lock_path: str, guard_taken_ns: i64, stale_ms: u64, retry_ms: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { LockError } {
+    let deadline_ns = guard_taken_ns + ((stale_ms / 2u64).to_i64() * 1000000i64)
+    loop {
+        let done = try {
+            std.sys.Fs.rename(aside_path, lock_path)?
+            true
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let err = std.sys.IoError { kind: kind, path: path }
+                if !is_replace_busy(err) {
+                    fail LockError { message: "Could not restore lock ${lock_path}: ${err.kind.message()}" }
+                }
+                false
+            }
+        }
+        if done {
+            return
+        }
+        pause_jitter(retry_ms)
+        if std.time.wall_ns() >= deadline_ns {
+            fail LockError { message: "Could not put back the live memory file lock ${lock_path}, left at ${aside_path}" }
+        }
+    }
+}
+
+priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
+    let guard_path = guard_path_of(lock_path)
+    let guard_taken_ns = std.time.wall_ns()
+    if !try_take_guard(guard_path, stale_ms, my_hostname)? {
+        return false
+    }
+    defer drop_guard(guard_path)
+
+    let judged_fd = std.sys.Fs.open(lock_path, .Read)?
+    defer close_ignore(move judged_fd)
+
+    let judged = judge_lock(judged_fd, stale_ms, my_hostname)?
+    if !judged.stale {
+        return false
+    }
+
+    let suffix = random_hex(8u64)?
+    let aside_path = "${lock_path}.${suffix}.stale"
+    std.sys.Fs.rename(lock_path, aside_path)?
+    let taken = std.sys.Fs.stat(aside_path)?
+    if !file_ids_equal(taken.file_id(), judged.file_id) {
+        // Not the lock that was judged: a successor's live one. Put it back.
+        restore_lock(aside_path, lock_path, guard_taken_ns, stale_ms, retry_ms)?
+        return false
+    }
+    std.sys.Stdio.eprintln("Breaking stale memory file lock ${lock_path}")
+    std.sys.Fs.remove(aside_path)?
+    true
+}
+
+/// Refresh the lock's mtime if it still holds our token. Returns false if the lock changed hands.
+pub fn refresh_lock(lock_path: str, token: str) -> bool needs { std.sys.Fs } {
+    if !std.os.windows() {
+        let fd = try {
+            std.sys.Fs.open(lock_path, .ReadNonBlockNoFollow)?
+        } catch {
+            std.sys.IoError { .. } => return false,
+        }
+        defer close_ignore(move fd)
+        let ok_file = try {
+            std.sys.Fs.stat_fd(fd)?.kind is .File
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !ok_file {
+            return false
+        }
+        let matches = try {
+            let txt = read_all_fd(fd)?.to_str()?
+            txt == token
+        } catch {
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        if !matches {
+            return false
+        }
+        try {
+            std.sys.Fs.set_times_fd(fd, .Now, .Now)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    } else {
+        let .Some(cur) = read_text_ignore(lock_path) else { return false }
+        if cur != token {
+            return false
+        }
+        try {
+            std.sys.Fs.set_times(lock_path, .Now, .Now)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+}
+
+priv fn confirm_lock(lock_path: str, token: str, stale_ms: u64, retry_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+    let guard_path = guard_path_of(lock_path)
+    while is_guard_held(guard_path, stale_ms, my_hostname)? {
+        let _ = refresh_lock(lock_path, token)
+        pause_jitter(retry_ms)
+    }
+    try {
+        let cur = std.sys.Fs.read_text(lock_path)?
+        cur == token
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                return false
+            }
+            fail std.sys.IoError { kind: kind, path: path }
+        }
+        std.Malformed { .. } => false,
+    }
+}
+
+priv fn release_lock_inner(lock_path: str, token: str, stale_ms: u64, retry_ms: u64, my_hostname: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+    let guard_path = guard_path_of(lock_path)
+    let guarded = try {
+        while !try_take_guard(guard_path, stale_ms, my_hostname)? {
+            pause_jitter(retry_ms)
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if read_text_ignore(lock_path) is .Some(cur) {
+        if cur == token {
+            remove_ignore(lock_path)
+        }
+    }
+    if guarded {
+        drop_guard(guard_path)
+    }
+}
+
+pub fn release_held_lock(held: HeldLock) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+    release_lock_inner(held.lock_path, held.token, held.stale_ms, held.retry_ms, held.hostname)
+}
+
+pub fn refresh_held_lock(held: HeldLock) -> bool needs { std.sys.Fs } {
+    refresh_lock(held.lock_path, held.token)
+}
+
+/// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
+pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+    let my_hostname = try {
+        std.sys.Env.hostname()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
+    }
+    let rand_tok = random_hex(16u64)?
+    let token = std.json.encode(LockPayload {
+        pid: current_pid(),
+        hostname: my_hostname.clone(),
+        token: move rand_tok,
+    })
+    let deadline_ns = std.time.wall_ns() + (opts.timeout_ms.to_i64() * 1000000i64)
+
+    loop {
+        let opened: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Fs.open(lock_path, .ReadWriteCreateNew)?)
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let err = std.sys.IoError { kind: kind, path: path }
+                if !is_lock_busy(err) {
+                    fail LockError { message: "Could not create lock ${lock_path}: ${err.kind.message()}" }
+                }
+                Option.None
+            }
+        }
+        if move opened is .Some(fd) {
+            let written = false
+            let confirmed = try {
+                let write_ok = try {
+                    std.sys.Fs.write_all(fd, std.bytes.of_str(token).view_of())?
+                    true
+                } catch {
+                    std.sys.IoError { kind, path } => {
+                        close_ignore(move fd)
+                        remove_ignore(lock_path)
+                        fail LockError { message: "Could not write lock ${lock_path}: ${kind.message()}" }
+                    }
+                }
+                written = write_ok
+                close_ignore(move fd)
+                confirm_lock(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)?
+            } catch {
+                LockError { message } => fail LockError { message: message },
+                std.sys.IoError { kind, .. } => {
+                    if written {
+                        release_lock_inner(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)
+                    } else {
+                        remove_ignore(lock_path)
+                    }
+                    fail LockError { message: "Could not confirm lock ${lock_path}: ${kind.message()}" }
+                }
+            }
+            if confirmed {
+                return HeldLock {
+                    lock_path: lock_path.clone(),
+                    token: move token,
+                    stale_ms: opts.stale_ms,
+                    retry_ms: opts.retry_ms,
+                    hostname: move my_hostname,
+                }
+            }
+            continue
+        }
+
+        // Someone else holds the lock. Break it if abandoned.
+        let broke = try {
+            if is_lock_stale(lock_path, opts.stale_ms, my_hostname)? {
+                break_stale_lock(lock_path, opts.stale_ms, opts.retry_ms, my_hostname)?
+            } else {
+                false
+            }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let err = std.sys.IoError { kind: kind, path: path }
+                if err.kind is .NotFound {
+                    continue
+                }
+                if !is_lock_busy(err) {
+                    fail LockError { message: "Could not inspect lock ${lock_path}: ${err.kind.message()}" }
+                }
+                false
+            }
+            LockError { message } => fail LockError { message: message },
+        }
+        if broke {
+            continue
+        }
+
+        if std.time.wall_ns() >= deadline_ns {
+            fail LockError { message: "Timed out after ${opts.timeout_ms} ms waiting for the memory file lock ${lock_path}" }
+        }
+        pause_jitter(opts.retry_ms)
+    }
+}

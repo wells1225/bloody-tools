@@ -1,0 +1,16 @@
+Package {
+    name: "brisk_memory"
+    version: "0.1.0"
+    entry: "brisk_memory.main"
+    ffi: Ffi {
+        symbols: [
+            "OpenProcess",
+            "WaitForSingleObject",
+            "CloseHandle",
+            "GetLastError",
+            "GetCurrentProcessId",
+            "kill",
+            "getpid"
+        ]
+    }
+}
