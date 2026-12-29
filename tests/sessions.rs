@@ -413,7 +413,10 @@ fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
         ("bsort", vec!["sort"]),
         ("wc", vec!["count"]),
         ("df", vec!["health"]),
+        #[cfg(any(target_os = "linux", windows))]
         ("Get-Process", vec!["top"]),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        ("Get-Process", vec![]),
         ("sha256sum", vec!["hash"]),
     ] {
         let o = f.run(&["--json", "tools", q], b"");
@@ -464,8 +467,22 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
     f.file("examples/mcp.json", include_bytes!("../examples/mcp.json"));
     let flags = ["--allow-write", "--allow-system"];
     let names = [
-        "grep", "find", "ls", "du", "read", "stat", "count", "hash", "json", "jsonl", "diff",
-        "write", "edit", "health", "top",
+        "grep",
+        "find",
+        "ls",
+        "du",
+        "read",
+        "stat",
+        "count",
+        "hash",
+        "json",
+        "jsonl",
+        "diff",
+        "write",
+        "edit",
+        "health",
+        #[cfg(any(target_os = "linux", windows))]
+        "top",
     ];
     let asks: Vec<Value> = names
         .iter()
@@ -479,6 +496,19 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
         })
         .collect();
     let help = mcp(&f, &flags, &asks);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let reply = mcp(
+            &f,
+            &flags,
+            &[message(
+                1,
+                "tools/call",
+                json!({"name":"brisk_help","arguments":{"name":"top"}}),
+            )],
+        );
+        assert_eq!(reply[1]["error"]["code"], -32602);
+    }
     let calls: Vec<Value> = help
         .iter()
         .skip(1)

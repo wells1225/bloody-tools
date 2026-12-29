@@ -157,6 +157,13 @@ fn failures(f: &Fixture) {
             expected_calls
         );
     }
+    f.file("mode", "exit-with-helper");
+    f.file("events", "");
+    let r = f.value(&["--catalog", "catalog.json", "demo__echo"]);
+    assert_eq!(r["ok"], true, "{r} events: {}", trace(f));
+    assert_eq!(r["data"]["content"][0]["text"], "leaving");
+    assert_eq!(trace(f), "start\necho\nparent exit\n");
+    assert_helper_stopped(f);
     f.file("mode", "");
     f.file("events", "");
     let start = Instant::now();
@@ -181,10 +188,7 @@ fn assert_helper_stopped(f: &Fixture) {
     let lock = fs::File::open(f.0.path().join("helper.lock")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while lock.try_lock().is_err() {
-        assert!(
-            Instant::now() < deadline,
-            "Timed out backend left a helper alive"
-        );
+        assert!(Instant::now() < deadline, "Backend left a helper alive");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -495,6 +499,7 @@ fn main() {
         ));
         let lock = fs::File::create("helper.lock").unwrap();
         lock.try_lock().unwrap();
+        println!("locked");
         std::thread::sleep(Duration::from_secs(8));
         return;
     }

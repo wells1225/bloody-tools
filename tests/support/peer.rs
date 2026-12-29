@@ -118,11 +118,11 @@ pub fn peer() {
                     }
                     _ => {}
                 }
-                if name == "hang" {
+                if name == "hang" || mode == "exit-with-helper" {
                     let mut cmd = Command::new(std::env::current_exe().unwrap());
                     cmd.arg("--helper")
                         .stdin(Stdio::null())
-                        .stdout(Stdio::null())
+                        .stdout(Stdio::piped())
                         .stderr(Stdio::null());
                     #[cfg(windows)]
                     {
@@ -134,6 +134,16 @@ pub fn peer() {
                         cmd.arg(pid.to_string());
                     }
                     let mut helper = cmd.spawn().unwrap();
+                    let mut ready = io::BufReader::new(helper.stdout.take().unwrap());
+                    let mut line = String::new();
+                    ready.read_line(&mut line).unwrap();
+                    assert_eq!(line, "locked\n");
+                    if mode == "exit-with-helper" {
+                        let reply = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"leaving"}]}});
+                        event("parent exit");
+                        println!("{reply}");
+                        std::process::exit(0);
+                    }
                     let _ = helper.wait();
                 }
                 let value = if name == "deny" {
