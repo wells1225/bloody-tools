@@ -1,0 +1,725 @@
+"""Safety tests for brisk-git: `--repository`, hidden credentials, the climb limit and `git_remote`.
+
+Every answer that can be compared is compared with the real mcp-server-git 2026.12.25, named by
+`OFFICIAL_GIT_PYTHON`; without it, or with another version, nothing runs. Many cases are ports of
+its test_root_identity, test_remote, test_error_redaction, test_entrypoints and test_protocol
+(MIT, see NOTICES.txt). Two workers. All credentials are made up. No other computer is contacted:
+git talks to a server this script runs on 127.0.0.1, and one path goes through this PC's own share.
+
+    test_safety.py [name ...]      run all tests, or only the named ones
+"""
+
+from __future__ import annotations
+
+import ctypes
+import http.server
+import json
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable
+
+from mcp_client import (
+    McpStdioClient,
+    assert_no_host_privacy_leak,
+    extract_tool_outcome,
+    git_run,
+    make_isolated_env,
+    resolve_brisk_git,
+)
+
+WINDOWS = os.name == "nt"
+OFFICIAL_VERSION = "2026.12.25"
+SECRET = "MADEUPTOKEN7f3a"
+ROOT_TEXT = "root content\n"
+OTHER_TEXT = "other content\n"
+HIDDEN = "<redacted>"
+CANNOT_READ = "git's message is not shown because the configured remote addresses could not be read"
+IN_PIECES = "git's message is not shown because it could repeat a configured remote address that may hold a credential"
+NEWLINE_REFUSAL = (
+    "A configured remote URL contains a newline, so the remotes cannot be listed without risking "
+    "a credential in it; git refuses such URLs as well"
+)
+TOOLS: dict[str, dict[str, Any]] = {
+    "git_status": {},
+    "git_diff_unstaged": {},
+    "git_diff_staged": {},
+    "git_diff": {"target": "HEAD"},
+    "git_diff_summary": {"scope": "staged"},
+    "git_log": {},
+    "git_show": {"revision": "HEAD"},
+    "git_branch": {"branch_type": "local"},
+    "git_remote": {},
+}
+NOT_RUN: list[str] = []
+
+
+class Server(McpStdioClient):
+    """A client that keeps every byte the server writes."""
+
+    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path | None = None) -> None:
+        super().__init__(argv, env, cwd)
+        self.seen = b""
+        self.initialize()
+
+    def recv(self) -> dict[str, Any]:
+        assert self.proc.stdout is not None
+        line = self.proc.stdout.readline()
+        self.seen += line
+        if not line:
+            raise EOFError(f"server ended, exit {self.proc.wait(timeout=5)}")
+        return json.loads(line)
+
+    def ask(self, tool: str, repo_path: Any, **arguments: Any) -> tuple[str, str]:
+        kind, text, _ = extract_tool_outcome(self.call_tool(tool, {"repo_path": str(repo_path), **arguments}))
+        return kind, str(text).removeprefix(f"Error executing tool {tool}: ")
+
+    def end(self) -> None:
+        rc, err = self.close()
+        self.seen += err
+        assert rc == 0, f"exit {rc}: {err[-300:]!r}"
+
+
+class Pair:
+    """brisk-git and the official server, started the same way."""
+
+    def __init__(self, box: "Box", *argv: Any, cwd: Path | None = None, **env: str) -> None:
+        full = {**box.env, **env}
+        args = [str(a) for a in argv]
+        self.box = box
+        self.brisk = Server([str(BRISK), *args], full, cwd)
+        self.official = Server([OFFICIAL, "-X", "utf8", "-m", "mcp_server_git", *args], full, cwd)
+
+    def __enter__(self) -> "Pair":
+        return self
+
+    def __exit__(self, kind: Any, *_: Any) -> None:
+        for server in (self.brisk, self.official):
+            if kind is None:
+                server.end()
+            else:
+                server.proc.kill()
+                server.close()
+        if kind is None:
+            seen = self.brisk.seen.decode("utf-8", "replace").replace("\\\\", "\\").replace("\\localhost\\C$", "C:")
+            assert_no_host_privacy_leak(seen, self.box.td, "brisk")
+
+    def same(self, tool: str, repo_path: Any, **arguments: Any) -> tuple[str, str]:
+        """Ask both; the answers must be the same. Returns the answer."""
+        b = self.brisk.ask(tool, repo_path, **arguments)
+        o = self.official.ask(tool, repo_path, **arguments)
+        assert b == o, f"{tool} {repo_path} {arguments}:\n  brisk    {b!r}\n  official {o!r}"
+        return b
+
+
+class Box:
+    """A temporary folder with its own git configuration."""
+
+    def __init__(self, td: Path) -> None:
+        self.td = td
+        self.env = make_isolated_env(td, {"GIT_TERMINAL_PROMPT": "0", "NO_PROXY": "*", "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def git(self, cwd: Path, *args: str, check: bool = True) -> str:
+        return git_run(list(args), cwd, self.env, check=check).stdout.decode("utf-8", "replace")
+
+    def repo(self, name: str, text: str = ROOT_TEXT) -> Path:
+        path = self.td / name
+        path.mkdir(parents=True)
+        self.git(path, "init", "-qb", "main")
+        (path / "f.txt").write_bytes(text.encode())
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", f"commit in {name}")
+        return path
+
+    def partial_clone(self) -> Path:
+        """A clone without file contents: reading one makes git contact the remote."""
+        source = self.repo("source")
+        (source / "f.txt").write_bytes(b"changed\n")
+        self.git(source, "commit", "-qam", "second")
+        self.git(source, "config", "uploadpack.allowfilter", "true")
+        self.git(self.td, "clone", "-q", "--filter=blob:none", "--no-checkout", source.as_uri(), "clone")
+        return self.td / "clone"
+
+
+def outside(path: Any, root: Path) -> tuple[str, str]:
+    return "tool_error", f"Repository path '{path}' is outside the allowed repository '{root}'"
+
+
+def link(at: Path, to: Path) -> None:
+    at.symlink_to(to, target_is_directory=True)
+
+
+def junction(at: Path, to: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(to), str(at))
+
+
+def short_name(path: Path) -> str | None:
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024)
+    return buf.value if n and buf.value.lower() != str(path).lower() else None
+
+
+def spellings(path: Path) -> dict[str, str]:
+    """Other ways to write `path` that name the same folder."""
+    out = {"plain": str(path), "dot": f"{path}{os.sep}.", "slash": f"{path}{os.sep}"}
+    if WINDOWS:
+        out["lowercase drive"] = str(path)[0].lower() + str(path)[1:]
+        out["capitals"] = str(path).upper()
+        out["forward slashes"] = path.as_posix()
+        short = short_name(path)
+        if short:
+            out["8.3 name"] = short
+            out["8.3 name, lowercase drive"] = short[0].lower() + short[1:]
+        elif "8.3 names (this disk makes none)" not in NOT_RUN:
+            NOT_RUN.append("8.3 names (this disk makes none)")
+    return out
+
+
+def start_refused(box: Box, *argv: Any, cwd: Path | None = None) -> str:
+    res = subprocess.run(
+        [str(BRISK), *map(str, argv)], env=box.env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=20
+    )
+    err = res.stderr.decode()
+    assert res.returncode == 1 and res.stdout == b"", f"{argv}: exit {res.returncode}, {res.stdout!r}"
+    assert err.endswith("\n") and len(err.splitlines()) == 1, f"{argv}: {err!r}"
+    assert SECRET not in err, err
+    return err
+
+
+# --- `--repository` at the start ---
+
+
+def test_start_refusals(box: Box) -> None:
+    root = box.repo("root")
+    plain = box.td / "plain"
+    plain.mkdir()
+    for argv, want in [
+        (["--repository"], "--repository needs a path"),
+        (["-r"], "--repository needs a path"),
+        (["--repository="], "--repository needs a path"),
+        (["--repository", ""], "--repository needs a path"),
+        (["--repository", root, "--repository", root], "Repeated option '--repository'"),
+        (["-r", root, f"--repository={root}"], "Repeated option '--repository'"),
+        (["--repository", root, "--version"], "cannot be combined"),
+        ([f"-r{root}"], "-r"),
+        (["--repository", box.td / "missing"], "missing does not exist"),
+        (["--repository", plain], "plain is not a valid Git repository"),
+        (["--repository", root / "f.txt" / "x"], "does not exist"),
+        (["--repository", root / ".git"], "is inside the Git directory"),
+        (["--repository", root / ".git" / "refs"], "is inside the Git directory"),
+        (["--repository", f"https://u:{SECRET}@host/r"], "does not exist"),
+        (["--repository", f"https://u:a\n{SECRET}@host/r"], "does not exist"),
+        (["--repository", "missing\nfolder"], "missing folder does not exist"),
+        ([f"--{SECRET[:3]}=https://u:{SECRET}@host/r"], ""),
+    ]:
+        err = start_refused(box, *argv)
+        assert want in err, f"{argv}: {err!r}"
+
+    # A tracked folder laid out as a git directory may name any folder as its work tree.
+    other = box.repo("other")
+    for n, worktree in enumerate([Path(box.td.anchor), other]):
+        fake = root / f"fake{n}"
+        (fake / "objects").mkdir(parents=True)
+        (fake / "refs").mkdir()
+        (fake / "HEAD").write_text("ref: refs/heads/main\n")
+        (fake / "config").write_text(f"[core]\n\tbare = false\n\tworktree = {worktree.as_posix()}\n")
+        assert "is inside the Git directory" in start_refused(box, "--repository", fake)
+
+    # `.git` leads nowhere: git stops here, so the repository above is not meant.
+    (root / "broken").mkdir()
+    (root / "broken" / ".git").write_text("gitdir: nowhere\n")
+    assert "is not a valid Git repository" in start_refused(box, "--repository", root / "broken")
+
+    # `.git` leads to a bare repository, which has no working tree.
+    (root / "to bare").mkdir()
+    box.git(box.td, "init", "-q", "--bare", "bare.git")
+    (root / "to bare" / ".git").write_text(f"gitdir: {(box.td / 'bare.git').as_posix()}\n")
+    assert "is outside the working tree" in start_refused(box, "--repository", root / "to bare")
+
+    # git could not be kept inside this one: its list of folders cannot name the parent.
+    listed = box.repo(f"a{os.pathsep}b/root")
+    assert "list separator" in start_refused(box, "--repository", listed)
+    with Pair(box) as pair:
+        assert pair.same("git_status", listed)[0] == "ok"
+
+    if WINDOWS:
+        for path in (f"\\\\?\\{root}", f"\\\\.\\{root}"):
+            start_refused(box, "--repository", path)
+
+
+def test_start_finds_the_root(box: Box) -> None:
+    root = box.repo("root folder")
+    sub = root / "sub" / "deeper"
+    sub.mkdir(parents=True)
+    link(box.td / "link", root)
+    bare = box.td / "bare.git"
+    box.git(box.td, "init", "-q", "--bare", str(bare))
+    box.git(root, "worktree", "add", "-q", str(box.td / "worktree"))
+    starts: list[tuple[list[Any], Path | None, Path]] = [
+        (["--repository", sub], None, root),
+        (["--repository", "."], sub, root),
+        (["-r", box.td / "link"], None, root),
+        ([f"--repository={root}", "--transport", "stdio"], None, root),
+        (["--repository", bare], None, bare),
+        (["--repository", box.td / "worktree"], None, box.td / "worktree"),
+    ]
+    starts += [(["--repository", s], None, root) for s in spellings(root).values()]
+    for argv, cwd, want in starts:
+        server = Server([str(BRISK), *map(str, argv)], box.env, cwd)
+        assert server.ask("git_branch", want, branch_type="local")[0] == "ok", argv
+        kind, text = server.ask("git_status", box.td)
+        assert kind == "tool_error" and " is outside the allowed repository " in text, (argv, text)
+        server.end()
+
+
+# --- `--repository` on each call ---
+
+
+def test_paths_match_official(box: Box) -> None:
+    td, root = box.td, box.repo("root folder")
+    other = box.repo("other", OTHER_TEXT)
+    box.repo("root folder-evil", OTHER_TEXT)
+    nested = box.repo("root folder/vendor/nested")
+    box.git(td, "init", "-q", "--bare", str(root / "bare.git"))
+    (root / "sub").mkdir()
+    link(td / "to root", root)
+    link(root / "escape", other)
+    link(root / "up", td)
+    link(root / "inside", nested)
+    link(root / "loop", root / "loop")
+    escapes = [root / "escape", root / "up" / "other", root / "up" / "missing"]
+    if WINDOWS:
+        junction(root / "junction", other)
+        junction(root / "junction up", td)
+        escapes += [root / "junction", root / "junction up" / "other"]
+
+    with Pair(box, "--repository", root, cwd=root) as pair:
+        show = {"revision": "HEAD:f.txt"}
+        for path in [root, nested, root / "inside", td / "to root", *spellings(root).values(), "."]:
+            assert pair.same("git_show", path, **show) == ("ok", ROOT_TEXT), path
+        assert pair.same("git_branch", root / "bare.git", branch_type="local")[0] == "ok"
+        for path in [
+            other,
+            td / "missing",
+            td / "root folder-evil",
+            td / "root folder-missing",
+            td,
+            Path(td.anchor),
+            root / ".." / "other",
+            root / ".." / "missing",
+            *escapes,
+        ]:
+            assert pair.same("git_show", path, **show) == outside(path, root)
+
+        # Inside, but no repository.
+        for path in (root / "sub", root / "missing", root / "f.txt"):
+            b, o = pair.brisk.ask("git_status", path), pair.official.ask("git_status", path)
+            assert b[0] == o[0] == "tool_error" and "outside" not in b[1] + o[1], (b, o)
+            assert str(path) in b[1] and str(path) in o[1], (b, o)
+
+        # The path after the link and `..` must be the path that was checked.
+        for path in (root / "escape" / ".." / "x", root / "escape" / ".." / "other"):
+            for server in (pair.brisk, pair.official):
+                kind, text = server.ask("git_show", f"{path}", **show)
+                assert kind == "tool_error" and OTHER_TEXT not in text, (path, text)
+        assert pair.brisk.ask("git_status", root / "loop") == outside(root / "loop", root)
+
+        # The one check covers each tool and comes before every other answer.
+        for tool, arguments in TOOLS.items():
+            for path in (other, td / "missing"):
+                assert pair.same(tool, path, **arguments) == outside(path, root)
+        assert pair.brisk.ask("git_show", other, revision="-x") == outside(other, root)
+
+        kind, text = pair.brisk.ask("git_status", f"https://u:{SECRET}@host/r")
+        assert kind == "tool_error" and "outside" in text and SECRET not in text, text
+
+        if WINDOWS:
+            # Windows opens these under another name than the one that would be compared.
+            for path in (f"\\\\?\\{root}", f"\\\\.\\{root}", f"{root}.", f"{root} ", f"{root}::$INDEX_ALLOCATION"):
+                assert pair.brisk.ask("git_show", path, **show) == outside(path, root)
+            own = f"\\\\localhost\\{root.drive[0]}$\\{root.relative_to(root.anchor)}"
+            if os.path.isdir(own):
+                assert pair.brisk.ask("git_show", own, **show) == outside(own, root)
+            else:
+                NOT_RUN.append("the root through this PC's own network share (not reachable)")
+
+    # A relative path is read from the server's folder, not from the root.
+    with Pair(box, "--repository", root, cwd=td) as pair:
+        assert pair.same("git_status", ".") == outside(".", root)
+
+
+def test_link_then_dotdot(box: Box) -> None:
+    # `<root>/link/../../sub` is `<root>/sub` when the link is followed first, and the repository
+    # `<td>/sub` outside the root when `..` is applied to the text first, as GitPython does.
+    root = box.repo("root")
+    (root / "a" / "b").mkdir(parents=True)
+    link(root / "link", root / "a" / "b")
+    box.repo("root/sub")
+    box.repo("sub", OTHER_TEXT)
+    path = f"{root}{os.sep}link{os.sep}..{os.sep}..{os.sep}sub"
+    with Pair(box, "--repository", root) as pair:
+        assert pair.brisk.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        want = outside(path, root) if WINDOWS else ("ok", ROOT_TEXT)
+        assert pair.official.ask("git_show", path, revision="HEAD:f.txt") == want
+
+
+def test_root_swapped(box: Box) -> None:
+    def removed(at: Path, to: Path) -> None:
+        pass
+
+    def directory(at: Path, to: Path) -> None:
+        to.rename(at)
+
+    swaps: dict[str, Callable[[Path, Path], None]] = {"link": link, "directory": directory, "removed": removed}
+    if WINDOWS:
+        swaps["junction"] = junction
+    for name, swap in swaps.items():
+        root = box.repo(f"{name}/root")
+        other = box.repo(f"{name}/other", OTHER_TEXT)
+        held = root.with_name("held")
+        with Pair(box, "--repository", root) as pair:
+            assert pair.same("git_show", root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+            root.rename(held)
+            swap(root, other)
+            want = (
+                f"The allowed repository '{root}' is no longer the directory the server started with; "
+                "restart the server to use the directory now at this path"
+            )
+            for tool, arguments in TOOLS.items():
+                assert pair.same(tool, root, **arguments) == ("tool_error", want), name
+            # The old folder under its new name is not the root either.
+            assert pair.same("git_status", held) == ("tool_error", want)
+            if name in ("link", "junction"):
+                os.rmdir(root) if WINDOWS else os.unlink(root)
+                held.rename(root)
+                assert pair.same("git_show", root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+
+
+def test_git_directories_are_gits_business(box: Box) -> None:
+    # As the official server: the limit is on the path a call names, not on where git keeps its data.
+    main = box.repo("main")
+    worktree = box.td / "worktree"
+    box.git(main, "worktree", "add", "-q", str(worktree))
+    box.git(box.td, "clone", "-q", "--shared", str(main), "shared")
+    box.git(main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(box.td / "shared"), "sm")
+    link(main / ".git" / "head-link", main / ".git" / "HEAD")
+    for root in (worktree, box.td / "shared", main, main / "sm"):
+        with Pair(box, "--repository", root) as pair:
+            assert pair.same("git_show", root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+            assert pair.same("git_status", root)[0] == "ok"
+    with Pair(box, "--repository", main) as pair:
+        assert pair.same("git_show", main / "sm", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        assert pair.same("git_status", worktree) == outside(worktree, main)
+
+
+# --- git never climbs into a parent repository ---
+
+
+def test_git_stays_in_the_named_folder(box: Box) -> None:
+    outer = box.repo("outer folder", OTHER_TEXT)
+    inner = box.repo("outer folder/inner folder")
+    # brisk-git accepts this HEAD and git does not, so git would go on to the repository above.
+    (inner / ".git" / "HEAD").write_bytes(b"ref:\x0crefs/heads/main\n")
+    assert box.git(inner, "show", "HEAD:f.txt") == OTHER_TEXT, "git no longer climbs: the test proves nothing"
+    starts: list[tuple[list[Any], dict[str, str]]] = [
+        ([], {}),
+        ([], {"GIT_CEILING_DIRECTORIES": str(inner)}),
+        (["--repository", outer], {"GIT_CEILING_DIRECTORIES": str(box.td)}),
+        (["--repository", inner], {}),
+    ]
+    for argv, extra in starts:
+        server = Server([str(BRISK), *map(str, argv)], {**box.env, **extra})
+        for name, path in spellings(inner).items():
+            for tool, arguments in TOOLS.items() if name == "plain" else [("git_show", TOOLS["git_show"])]:
+                kind, text = server.ask(tool, path, **arguments)
+                assert kind == "tool_error" and "failed (exit" in text, (argv, name, tool, text)
+        server.end()
+        assert b"commit in outer" not in server.seen and OTHER_TEXT.strip().encode() not in server.seen
+        assert b"not a git repository" in server.seen
+
+
+# --- Credentials in git's messages ---
+
+
+class FailingHost(http.server.BaseHTTPRequestHandler):
+    """Asks for a login under /401, fails elsewhere."""
+
+    def do_GET(self) -> None:
+        self.send_response(401 if "/401/" in self.path else 500)
+        self.send_header("WWW-Authenticate", 'Basic realm="git"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def test_errors_hide_credentials(box: Box) -> None:
+    clone = box.partial_clone()
+    config = clone / ".git" / "config"
+    base = config.read_bytes()
+    host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FailingHost)
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    at = f"127.0.0.1:{host.server_address[1]}"
+    s, url = SECRET, "remote.origin.url"
+    ext = ("protocol.ext.allow", "always")
+
+    # The same words as the official server, credential hidden.
+    same: dict[str, tuple[str, list[tuple[str, str]]]] = {
+        "user name": (f"'http://{HIDDEN}@{at}'", [(url, f"http://{s}@{at}/401/r.git")]),
+        "password": ("requested URL returned error: 500", [(url, f"http://alice:{s}@{at}/r.git")]),
+        "query": (f"http://{at}/r.git?{HIDDEN}", [(url, f"http://{at}/r.git?private_token={s}")]),
+        "query, no name": (f"http://{at}/r.git?{HIDDEN}", [(url, f"http://{at}/r.git?{s}")]),
+        "query, space": (f"http://{at}/r.git?{HIDDEN}", [(url, f"http://{at}/r.git?t=x {s}")]),
+        "query, line separator": (f"http://{at}/r.git?{HIDDEN}", [(url, f"http://{at}/r.git?t=x\u2028{s}")]),
+        "query, line break": (f"http://{HIDDEN}", [(url, f"http://{at}/r.git?t=x\n{s}")]),
+        "fragment": (f"http://{at}/r.git#{HIDDEN}", [(url, f"http://{at}/r.git#{s}")]),
+        "fragment, space": (f"http://{at}/r.git#{HIDDEN}", [(url, f"http://{at}/r.git#x {s}")]),
+        "http::": (HIDDEN, [(url, f"http::{s}@{at}/r.git")]),
+        "ssh": ("", [(url, f"ssh://alice:{s}@{at}/r.git")]),
+        "unknown transport": ("", [(url, f"zz://{s}@{at}/r.git")]),
+        "short address /": ("", [(url, f"http://{s}@{at}/401/r.git"), ("remote.other.url", "file::/")]),
+        "short address http": ("", [(url, f"http://{s}@{at}/401/r.git"), ("remote.other.url", "file::http")]),
+        "short address //": ("", [(url, f"http://{s}@{at}/401/r.git"), ("remote.other.url", "file:://")]),
+        "longer address first": (
+            f"url has no scheme: {HIDDEN}/\n",
+            [(url, f"http::{at}/{s}"), ("remote.other.url", f"http::{at}")],
+        ),
+    }
+    # git repeats these in pieces or in another form, so its message is left out. The official
+    # server returns the credential in the ones marked True.
+    withheld: dict[str, tuple[bool, list[tuple[str, str]]]] = {
+        "http::, control character": (True, [(url, f"http::{s}\x01b@{at}/r.git")]),
+        "http::, line break": (False, [(url, f"http::x\n{s}@{at}/r.git")]),
+        "http::, very long": (True, [(url, f"http::{s}{'b' * 5000}@{at}/r.git")]),
+        "http::, encoded": (False, [(url, f"http::%41{s}@{at}/r.git")]),
+        "ext::, not allowed": (False, [(url, f"ext::sh -c 'x {s}'")]),
+        "ext::, no such program": (True, [(url, f"ext::nosuch-{s} x"), ext]),
+        "ext::, repeated by the program": (True, [(url, f"ext::git --{s} x"), ext]),
+    }
+    with Pair(box) as pair:
+
+        def ask(settings: list[tuple[str, str]]) -> tuple[str, str]:
+            config.write_bytes(base)
+            for key, value in settings:
+                box.git(clone, "config", key, value)
+            (kb, b), (ko, o) = (x.ask("git_diff", clone, target="HEAD~1") for x in (pair.brisk, pair.official))
+            assert kb == ko == "tool_error", (settings, b, o)
+            assert SECRET not in b, (settings, b)
+            return b, o
+
+        for name, (shown, settings) in same.items():
+            b, o = ask(settings)
+            start = "git diff failed (exit 128): "
+            assert b.startswith(start) and shown in b, f"{name}: {b!r}"
+            assert SECRET not in o and b[len(start) :].strip() in o, f"{name}:\n  brisk    {b!r}\n  official {o!r}"
+        for name, (leaks, settings) in withheld.items():
+            b, o = ask(settings)
+            assert b == f"git diff failed (exit 128); {IN_PIECES}", f"{name}: {b!r}"
+            assert (SECRET in o) == leaks, f"{name}: official {o!r}"
+        # An address from a rewrite, hidden here with the part the remote's own URL adds.
+        b, o = ask([(url, "alias:r.git"), (f"url.http::{s}@{at}/.insteadOf", "alias:")])
+        assert f"no scheme: {HIDDEN}/" in b and f"no scheme: {HIDDEN}r.git/" in o and SECRET not in o, (b, o)
+        # An address put together from two settings: hidden here, shown by the official server.
+        b, o = ask([(url, f"al:{s}@{at}/r.git"), ("url.http::.insteadOf", "al:")])
+        assert HIDDEN in b and SECRET in o, (b, o)
+
+        # Bytes that are not UTF-8 do not stop the hiding.
+        for start, path, want in ((b"http://", b"/401/r.git", f"http://{HIDDEN}@{at}"), (b"http::", b"/r.git", IN_PIECES)):
+            value = start + b"\xff" + s.encode() + b"@" + at.encode() + path
+            config.write_bytes(base.replace(b"url = ", b"url = " + value + b" ;"))
+            kind, b = pair.brisk.ask("git_diff", clone, target="HEAD~1")
+            assert kind == "tool_error" and want in b, b
+    host.shutdown()
+    host.server_close()
+    assert SECRET.encode() not in pair.brisk.seen
+
+
+def test_error_text(box: Box) -> None:
+    root = box.repo("root")
+    config = root / ".git" / "config"
+    base = config.read_bytes()
+    server = Server([str(BRISK)], box.env)
+
+    def diff(target: str) -> str:
+        kind, text = server.ask("git_diff", root, target=target)
+        assert kind == "tool_error" and SECRET not in text, (target[:80], kind, text)
+        return text
+
+    # No remote is configured: that is no failure to read the remotes.
+    start = "git diff failed (exit 128): fatal: "
+    text = diff("nosuch")
+    assert text.startswith(start) and "'nosuch'" in text, text
+    # Hidden first, then cut: here the cut falls between the scheme and the `@`.
+    for pad in range(1800, 2000, 20):
+        text = diff(f"{'x' * pad} https://u:{SECRET}{'y' * 300}@host/r")
+        assert len(text) <= 2000, len(text)
+    text = diff("x" * 3000)
+    assert len(text) == 2000, (len(text), text[:200])
+    assert len(diff("\u00e9\U0001f600" * 700)) <= 2000
+    # The answer to a refused argument repeats it, credential hidden.
+    kind, text = server.ask("git_show", root, revision=f"-https://u:{SECRET}@host/r")
+    assert kind == "tool_error" and f"https://{HIDDEN}@host/r" in text, text
+
+    # The addresses cannot be read, or not all of them: nothing of git's message is shown.
+    config.write_bytes(base + b'[remote "x"]\n\turl = http::tok@h\n[bro\n')
+    assert diff("HEAD") == f"git diff failed (exit 128); {CANNOT_READ}"
+    kind, text = server.ask("git_remote", root)
+    assert kind == "tool_error" and text.endswith(CANNOT_READ), text
+    config.write_bytes(base + b'[remote "x"]\n\turl = http::' + b"a" * (11 << 20) + SECRET.encode() + b"\n")
+    assert diff("nosuch") == f"git diff failed (exit 128); {CANNOT_READ}"
+    kind, text = server.ask("git_remote", root)
+    assert kind == "tool_error" and len(text) < 300, text[:300]
+    server.end()
+    assert SECRET.encode() not in server.seen
+
+
+# --- git_remote ---
+
+
+def config_value(value: str) -> bytes:
+    for plain, written in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\t", "\\t")):
+        value = value.replace(plain, written)
+    return f'"{value}"'.encode()
+
+
+def random_url(rng: random.Random) -> str:
+    parts = ["https", "http", "ssh", "file", "ext", "foo", "", ":", "::", "://", "//", "/", "@", "@", "?", "#", "&"]
+    parts += ["=", "a", "tok", "9", "+", "-", ".", " ", "\t", "\u2028", "\u00a0", "\u3000", "\x1c", "\u00e9", "'", "%41"]
+    parts += ["git", "host/r", "SSH", "https://", "ssh://", "https::", "u:p@h", "x=1"]
+    return "".join(rng.choice(parts) for _ in range(rng.randint(1, 9)))
+
+
+def test_remote_matches_official(box: Box) -> None:
+    root = box.repo("root")
+    with Pair(box, "--repository", root) as pair:
+        assert pair.same("git_remote", root) == ("ok", "No remotes configured")
+
+        s, config = SECRET, root / ".git" / "config"
+        base = config.read_bytes()
+        rng = random.Random(20261229)
+        urls = [
+            f"https://alice:{s}@example.test/r.git",
+            f"https://alice:a\u2028{s}@example.test/r.git",
+            f"https::https://alice:{s}@example.test/r.git",
+            f"ext::sh -c 'git-upload-pack --token {s} %S'",
+            f"9ext::sh -c '{s}'",
+            f"::sh -c '{s}'",
+            f"foo::ext::sh -c '{s}'",
+            f"//user:{s}@example.test/r.git?t={s}",
+            f"https://example.test/r.git?private_token={s}&&flag",
+            f"https://example.test/r.git#{s}",
+            f"https://u:p?{s}@example.test",
+            f" https://bob:{s}@example.test/r.git",
+            f"ext::ssh://git:{s}@example.test/r.git",
+            f"https://alice:{s} (fetch)@example.test/r.git",
+            f"https://alice:{s} (fetch) [x]@example.test/r.git",
+            "git@example.test:org/r.git",
+            "C:\\some where\\r.git",
+        ]
+        plain = len(urls)
+        urls += [u for u in (random_url(rng) for _ in range(1500)) if u.strip()]
+        text = base
+        for n, url in enumerate(urls):
+            text += b'[remote "r%d"]\n\turl = %s\n' % (n, config_value(url))
+            if n % 5 == 0:
+                text += b"\tpushurl = %s\n" % config_value(rng.choice(urls))
+            if n % 7 == 0:
+                text += b"\tpromisor = true\n\tpartialclonefilter = blob:none\n"
+        # A name that starts like another and holds a tab, and a rewrite with a credential.
+        text += b'[remote "c"]\n\turl = https://srv.example.test/a\n[remote "c\td"]\n\turl = https://srv.example.test/b\n'
+        text += b'[url "https://alice:%s@srv.example.test/"]\n\tinsteadOf = https://srv.example.test/\n' % s.encode()
+        config.write_bytes(text)
+        kind, listing = pair.same("git_remote", root)
+        assert kind == "ok" and listing.count("\n") > 2 * plain, listing[:200]
+        assert f"c\td\thttps://{HIDDEN}@srv.example.test/b (fetch)" in listing
+        assert f"r0\thttps://{HIDDEN}@example.test/r.git (fetch) [blob:none]" in listing
+
+        # A URL with a line break could pass for two lines.
+        for key in ("remote.o.url", "remote.o.pushurl", "url.https://x/.insteadOf", "url.https://x/.pushInsteadOf"):
+            config.write_bytes(base)
+            box.git(root, "config", "remote.o.url", "https://example.test/r.git")
+            box.git(root, "config", key, f"https://alice:{s} (fetch)\nrest@example.test/r.git")
+            assert pair.same("git_remote", root) == ("tool_error", NEWLINE_REFUSAL)
+    assert SECRET.encode() not in pair.brisk.seen
+
+
+def test_random_texts_match_official(box: Box) -> None:
+    # A refused revision comes back in the answer, through the same function as git's messages.
+    rng = random.Random(4711)
+    texts = [" ".join(random_url(rng) for _ in range(rng.randint(1, 4))) for _ in range(4000)]
+    script = (
+        "import json, sys\nfrom mcp_server_git.server import redact_urls_in\n"
+        "print(json.dumps([redact_urls_in(t) for t in json.load(sys.stdin)]))"
+    )
+    messages = [f"Invalid revision: '-{t}' - cannot start with '-'" for t in texts]
+    res = subprocess.run(
+        [OFFICIAL, "-X", "utf8", "-c", script], input=json.dumps(messages).encode(), env=box.env, capture_output=True, check=True
+    )
+    root = box.repo("root")
+    server = Server([str(BRISK)], box.env)
+    hidden = 0
+    for text, want in zip(texts, json.loads(res.stdout), strict=True):
+        got = server.ask("git_show", root, revision=f"-{text}")
+        assert got == ("tool_error", want), f"{text!r}:\n  brisk    {got!r}\n  official {want!r}"
+        hidden += HIDDEN in want
+    server.end()
+    assert hidden > 500, hidden
+
+
+TESTS: dict[str, Callable[[Box], None]] = {
+    name.removeprefix("test_"): fn for name, fn in list(globals().items()) if name.startswith("test_")
+}
+
+
+def official_python() -> str:
+    """The Python with the reference server, or an end of the run."""
+    path = os.environ.get("OFFICIAL_GIT_PYTHON", "")
+    if not Path(path).is_file():
+        sys.exit("SAFETY cannot run: set OFFICIAL_GIT_PYTHON to the Python that has mcp-server-git " + OFFICIAL_VERSION)
+    code = "from importlib.metadata import version; print(version('mcp-server-git'))"
+    found = subprocess.run([path, "-c", code], capture_output=True, text=True).stdout.strip()
+    if found != OFFICIAL_VERSION:
+        sys.exit(f"SAFETY cannot run: mcp-server-git {OFFICIAL_VERSION} is needed, found {found or 'none'}")
+    return path
+
+
+def run_one(name: str) -> str | None:
+    start = time.monotonic()
+    try:
+        with tempfile.TemporaryDirectory(prefix="bgs_", ignore_cleanup_errors=True) as tmp:
+            TESTS[name](Box(Path(tmp).resolve()))
+    except Exception as e:
+        where = traceback.extract_tb(e.__traceback__)
+        line = next((f.lineno for f in reversed(where) if f.filename == __file__), 0)
+        return f"SAFETY FAIL {name} (line {line}): {type(e).__name__}: {str(e)[:900]}"
+    print(f"SAFETY PASS {name} ({time.monotonic() - start:.1f}s)", flush=True)
+    return None
+
+
+def main() -> int:
+    start = time.monotonic()
+    names = sys.argv[1:] or list(TESTS)
+    with ThreadPoolExecutor(2) as pool:
+        failures = [f for f in pool.map(run_one, names) if f]
+    for failure in failures:
+        print(failure)
+    for gap in dict.fromkeys(NOT_RUN):
+        print(f"SAFETY NOT RUN: {gap}")
+    print(f"SAFETY summary: passed={len(names) - len(failures)}/{len(names)} elapsed={time.monotonic() - start:.1f}s")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    OFFICIAL = official_python()
+    BRISK = resolve_brisk_git()
+    sys.exit(main())

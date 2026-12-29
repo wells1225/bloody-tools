@@ -5,21 +5,14 @@ pub const GIT_CAPTURE_LIMIT: u64 = 10_485_760u64
 
 pub struct GitErr {
     pub message: str,
+    /// What git wrote to stderr. It may hold a credential: only `git_error_text` may show it.
+    pub git_text: str = "",
 }
 
 pub struct RepoInfo {
     pub cwd: str,
     pub git_dir: str,
     pub is_bare: bool,
-}
-
-/// Central error-text filter for all brisk-git tool errors.
-/// Placeholder for part 1: credential redaction (redact_url, redact_urls_in,
-/// redact_error, _withheld_helper_addresses) is intentionally NOT implemented here;
-/// the real redactor will replace this function in a later part.
-/// Until then, git's stderr is never passed into any error text.
-pub fn filter_error_text(message: str) -> str {
-    message.clone()
 }
 
 priv fn is_windows() -> bool {
@@ -439,13 +432,12 @@ priv fn extract_win_drive_prefix(cwd: str) -> Option<str> {
     Option.None
 }
 
-/// Open a repository literally (no `~`/`$NAME` expansion, no parent-directory search),
-/// matching `_LiteralRepo(Path(repo_path).absolute(), expand_vars=False)`.
-pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+/// `repo_path` made absolute against the working directory, nothing else changed.
+priv fn absolute_path(repo_path: str) -> str needs { std.sys.Fs } fails { GitErr } {
     if path_has_nul(repo_path) {
         fail GitErr { message: "Invalid repository path: contains NUL byte" }
     }
-    let abs_path = if path_is_abs(repo_path) {
+    if path_is_abs(repo_path) {
         repo_path.clone()
     } else {
         let cwd = try {
@@ -464,6 +456,12 @@ pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } f
             path_join(cwd, repo_path)
         }
     }
+}
+
+/// Open a repository literally (no `~`/`$NAME` expansion, no parent-directory search),
+/// matching `_LiteralRepo(Path(repo_path).absolute(), expand_vars=False)`.
+pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    let abs_path = absolute_path(repo_path)?
 
     let .Some(st) = stat_follow(abs_path) else {
         fail GitErr { message: "Repository path does not exist: ${repo_path}" }
@@ -547,10 +545,12 @@ priv fn is_overwritten_config_key(k: str, base: u64) -> bool {
 ///   `Command.env` takes `Vec<str>`).
 /// - Strips `GIT_DIR` and `GIT_WORK_TREE` so an inherited `GIT_DIR` never redirects `git` away
 ///   from the opened repository (matching GitPython's `_LiteralRepo`).
+/// - Replaces `GIT_CEILING_DIRECTORIES` (see `ceiling_for`), so git never answers from a parent
+///   repository when it does not accept the one in `cwd`.
 /// - Sets `LANGUAGE=C` and `LC_ALL=C`.
 /// - Appends the 5 `OUTPUT_CONFIG` entries after any existing `GIT_CONFIG_COUNT` entries.
 /// - Fails cleanly if `GIT_CONFIG_COUNT` is set to a non-numeric or negative value.
-priv fn build_git_env() -> Vec<str> needs { std.sys.Env } fails { GitErr } {
+priv fn build_git_env(cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
     let entries = std.sys.Env.vars_bytes()
     let base = 0u64
 
@@ -608,6 +608,7 @@ priv fn build_git_env() -> Vec<str> needs { std.sys.Env } fails { GitErr } {
         }
         if env_key_matches(key, "GIT_DIR")
             || env_key_matches(key, "GIT_WORK_TREE")
+            || env_key_matches(key, "GIT_CEILING_DIRECTORIES")
             || env_key_matches(key, "LANGUAGE")
             || env_key_matches(key, "LC_ALL")
             || env_key_matches(key, "GIT_CONFIG_COUNT")
@@ -628,6 +629,9 @@ priv fn build_git_env() -> Vec<str> needs { std.sys.Env } fails { GitErr } {
         out.push("${key}=${val}")
     }
 
+    if ceiling_for(cwd)? is .Some(ceiling) {
+        out.push("GIT_CEILING_DIRECTORIES=${ceiling}")
+    }
     out.push("LANGUAGE=C")
     out.push("LC_ALL=C")
     out.push("GIT_CONFIG_COUNT=${base + 5u64}")
@@ -645,9 +649,9 @@ priv fn build_git_env() -> Vec<str> needs { std.sys.Env } fails { GitErr } {
 }
 
 /// Run `git` in `repo.cwd` with our safe environment and capture limit.
-/// Never passes `r.stderr` to the caller; fails on truncation or non-zero exit.
-pub fn run_git(repo: RepoInfo, display_cmd: str, args: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { GitErr } {
-    let env = build_git_env()?
+/// Fails on truncation or non-zero exit, with git's stderr in `git_text`.
+pub fn run_git(repo: RepoInfo, display_cmd: str, args: [str]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let env = build_git_env(repo.cwd)?
     let cmd = std.sys.command("git")
     cmd.cwd = repo.cwd.clone()
     cmd.timeout_ns = 0u64
@@ -668,17 +672,20 @@ pub fn run_git(repo: RepoInfo, display_cmd: str, args: [str]) -> Vec<u8> needs {
     if res.truncated {
         fail GitErr { message: "git ${display_cmd} output exceeded the ${GIT_CAPTURE_LIMIT}-byte capture limit" }
     }
+    let git_text = std.sys.decode_utf8_lossy(res.stderr).trim().clone()
     match res.status {
         .Code { code } => {
-            if code != 0u8 {
-                fail GitErr { message: "git ${display_cmd} failed (exit ${code})" }
+            // `git config --get-regexp` exits 1 without a word when nothing matches.
+            let no_match = display_cmd == "config" && code == 1u8 && git_text.is_empty()
+            if code != 0u8 && !no_match {
+                fail GitErr { message: "git ${display_cmd} failed (exit ${code})", git_text: move git_text }
             }
         }
         .Signal { number } => {
-            fail GitErr { message: "git ${display_cmd} failed (signal ${number})" }
+            fail GitErr { message: "git ${display_cmd} failed (signal ${number})", git_text: move git_text }
         }
         .Unknown => {
-            fail GitErr { message: "git ${display_cmd} failed" }
+            fail GitErr { message: "git ${display_cmd} failed", git_text: move git_text }
         }
     }
     move res.stdout

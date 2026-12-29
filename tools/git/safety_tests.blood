@@ -1,0 +1,211 @@
+/// Unit tests for the folder limit and for the hiding of credentials in brisk-git.
+/// Both redaction tables are those of mcp-server-git 2026.12.25 (see NOTICES.txt).
+namespace brisk_git
+
+priv struct Case {
+    given: str,
+    want: str,
+}
+
+test "redact_url gives the official results" {
+    let cases: Vec<Case> = [
+        Case { given: "https://user:token@example.com/r.git", want: "https://<redacted>@example.com/r.git" },
+        Case { given: "https://token@example.com/r.git", want: "https://<redacted>@example.com/r.git" },
+        Case { given: "http://u:p@example.com:8080/r", want: "http://<redacted>@example.com:8080/r" },
+        Case { given: "HTTPS://u:p@example.com/r", want: "HTTPS://<redacted>@example.com/r" },
+        Case { given: "ftps://u:p@example.com/r", want: "ftps://<redacted>@example.com/r" },
+        Case { given: "https://u:p@ss@example.com/r", want: "https://<redacted>@example.com/r" },
+        Case { given: "https://u:p@example.com", want: "https://<redacted>@example.com" },
+        Case { given: "ssh://git@example.com/r.git", want: "ssh://git@example.com/r.git" },
+        Case { given: "ssh://git:pw@example.com/r.git", want: "ssh://git:<redacted>@example.com/r.git" },
+        Case { given: "git+ssh://me:pw@example.com/r", want: "git+ssh://me:<redacted>@example.com/r" },
+        Case { given: "SSH+GIT://me@example.com/r", want: "SSH+GIT://me@example.com/r" },
+        Case { given: "https://example.com/r.git", want: "https://example.com/r.git" },
+        Case { given: "https://example.com/path@x/r.git", want: "https://example.com/path@x/r.git" },
+        Case { given: "git@github.com:org/r.git", want: "git@github.com:org/r.git" },
+        Case { given: "/srv/repos/r.git", want: "/srv/repos/r.git" },
+        Case { given: "file:///srv/repos/r.git", want: "file:///srv/repos/r.git" },
+        Case { given: "https::https://alice:token@example.com/r.git", want: "https::https://<redacted>@example.com/r.git" },
+        Case { given: "ext::ssh://git:pw@example.com/r", want: "ext::ssh://git:<redacted>@example.com/r" },
+        Case { given: "https::https://example.com/r.git", want: "https::https://example.com/r.git" },
+        Case { given: "https://git.example.com/g/r.git?private_token=SECRET", want: "https://git.example.com/g/r.git?private_token=<redacted>" },
+        Case { given: "https://example.com/r?a=1&token=SECRET&&flag", want: "https://example.com/r?a=<redacted>&token=<redacted>&&<redacted>" },
+        Case { given: "https://example.com/r?SECRET", want: "https://example.com/r?<redacted>" },
+        Case { given: "https://example.com/r?", want: "https://example.com/r?" },
+        Case { given: "https://git.example.com/g/r.git#SECRET", want: "https://git.example.com/g/r.git#<redacted>" },
+        Case { given: "https://example.com/r#", want: "https://example.com/r#" },
+        Case { given: "https://example.com/r#a?b=c", want: "https://example.com/r#<redacted>" },
+        Case { given: "https://example.com/r?a=b#c", want: "https://example.com/r?a=<redacted>#<redacted>" },
+        Case { given: "https://u:p@example.com/r?t=x#y", want: "https://<redacted>@example.com/r?t=<redacted>#<redacted>" },
+        Case { given: "https://example.com/r?e=a@b.com", want: "https://example.com/r?e=<redacted>" },
+        Case { given: "ssh://git@example.com/r?t=x", want: "ssh://git@example.com/r?t=<redacted>" },
+        Case { given: "https://user:p?ss@example.com", want: "https://<redacted>" },
+        Case { given: "https://user:p#ss@example.com", want: "https://<redacted>" },
+        Case { given: "https://example.com?token=left@SECRET", want: "https://<redacted>" },
+        Case { given: "https://example.com#left@SECRET", want: "https://<redacted>" },
+        Case { given: "ssh://example.com?token=left@SECRET", want: "ssh://<redacted>" },
+        Case { given: "https://example.com?t=a@SECRET/x", want: "https://<redacted>" },
+        Case { given: "https://u:p?ss@example.com/r", want: "https://<redacted>" },
+        Case { given: "https://example.com?t=SECRET", want: "https://example.com?t=<redacted>" },
+        Case { given: "https::https://example.com/r?t=SECRET", want: "https::https://example.com/r?t=<redacted>" },
+        Case { given: "https://git.example.com/token/SECRET/r.git", want: "https://git.example.com/token/SECRET/r.git" },
+        Case { given: "file:///srv/r?x#y.git", want: "file:///srv/r?x#y.git" },
+        Case { given: "file://u:p@host/srv/r?x", want: "file://<redacted>@host/srv/r?x" },
+        Case { given: "https://u:s3cret\u{2028}tok@example.com/r", want: "https://<redacted>@example.com/r" },
+        Case { given: " https://bob:token@example.com/r.git", want: "<redacted>" },
+        Case { given: "d\thttps://alice:token@example.com/r.git", want: "<redacted>" },
+        Case { given: "x https://example.com/r.git", want: "<redacted>" },
+        Case { given: "https:: https://alice:token@example.com/r", want: "https::<redacted>" },
+        Case { given: "ext::sh -c 'git-upload-pack --token ghp_SECRET %S'", want: "ext::<redacted>" },
+        Case { given: "ext::ssh -i /keys/SECRET example.com %S 'r.git'", want: "ext::<redacted>" },
+        Case { given: "fd::7,8", want: "fd::<redacted>" },
+        Case { given: "foo::/srv/SECRET/r.git", want: "foo::<redacted>" },
+        Case { given: "foo::git@example.com:SECRET.git", want: "foo::<redacted>" },
+        Case { given: "foo:://u:SECRET@example.com/r", want: "foo::<redacted>" },
+        Case { given: "ext::", want: "ext::" },
+        Case { given: "9ext::sh -c 'git-upload-pack --token SECRET %S'", want: "9ext::<redacted>" },
+        Case { given: "::sh -c 'git-upload-pack --token SECRET %S'", want: "::<redacted>" },
+        Case { given: "::", want: "::" },
+        Case { given: "9ext::https://u:SECRET@example.com/r", want: "9ext::https://<redacted>@example.com/r" },
+        Case { given: "ext::https://example.com/r --token SECRET", want: "ext::<redacted>" },
+        Case { given: "ext::https://example.com/r\tSECRET", want: "ext::<redacted>" },
+        Case { given: "foo::ext::sh -c 'git-upload-pack --token SECRET %S'", want: "foo::ext::<redacted>" },
+        Case { given: "foo::https::https://u:SECRET@example.com/r", want: "foo::https::https://<redacted>@example.com/r" },
+        Case { given: "//user:SECRET@example.com/r.git", want: "//<redacted>@example.com/r.git" },
+        Case { given: "//SECRET@example.com/r.git", want: "//<redacted>@example.com/r.git" },
+        Case { given: "//a@b:SECRET@example.com", want: "//<redacted>@example.com" },
+        Case { given: "//example.com/r.git", want: "//example.com/r.git" },
+        Case { given: "//example.com/path@x/r.git", want: "//example.com/path@x/r.git" },
+        Case { given: "//u:SECRET@example.com/r?t=SECRET#SECRET", want: "//<redacted>@example.com/r?t=<redacted>#<redacted>" },
+        Case { given: "//example.com/r?private_token=SECRET", want: "//example.com/r?private_token=<redacted>" },
+        Case { given: "//example.com/r#SECRET", want: "//example.com/r#<redacted>" },
+        Case { given: "//example.com?t=a@SECRET/r.git", want: "//<redacted>" },
+        Case { given: "//u:p#SECRET@example.com/r", want: "//<redacted>" },
+        Case { given: "//u@example.com/r https://a:SECRET@example.com", want: "<redacted>" },
+    ]
+    for c in cases {
+        assert redact_url(c.given) == c.want
+    }
+}
+
+test "redact_urls_in gives the official results" {
+    let cases: Vec<Case> = [
+        Case { given: "fatal: could not read Password for 'https://tok@host': no prompt", want: "fatal: could not read Password for 'https://<redacted>@host': no prompt" },
+        Case { given: "fatal: unable to access 'https://host/r.git?t=tok/': refused", want: "fatal: unable to access 'https://host/r.git?<redacted>" },
+        Case { given: "unable to access 'https://host/r.git?tok/': a=b", want: "unable to access 'https://host/r.git?<redacted>" },
+        Case { given: "unable to access 'https://host/r.git#tok/': a=b", want: "unable to access 'https://host/r.git#<redacted>" },
+        Case { given: "a 'https://u:to k@host/r': b", want: "a 'https://<redacted>@host/r': b" },
+        Case { given: "a 'https://u:to\tk@host/r': b", want: "a 'https://<redacted>@host/r': b" },
+        Case { given: "a 'https://u:to\nk@host/r': b", want: "a 'https://<redacted>@host/r': b" },
+        Case { given: "a 'https://u:to\u{2028}k@host/r': b", want: "a 'https://<redacted>@host/r': b" },
+        Case { given: "unable to access 'https://host/r.git/': refused\nfatal: no fetch", want: "unable to access 'https://host/r.git/': refused\nfatal: no fetch" },
+        Case { given: "a https://one/x b https://two/y", want: "a https://one/x b https://two/y" },
+        Case { given: "a https://one/x b https://tok@two/y", want: "a https://<redacted>" },
+        Case { given: "a https://to k://en@one/x", want: "a https://<redacted>" },
+        Case { given: "a https://one/x\nb https://two/y?t=tok", want: "a https://<redacted>" },
+        Case { given: "a https://to 9://en@one/x", want: "a https://<redacted>" },
+        Case { given: "'//u:tok@host/r' is no repo", want: "'//<redacted>@host/r' is no repo" },
+        Case { given: "/srv//r@x: not found", want: "/srv//r@x: not found" },
+        Case { given: "a https::https://tok@two/y", want: "a https::https://<redacted>@two/y" },
+        Case { given: "a https::https://to k@two/y b", want: "a https::<redacted>" },
+        Case { given: "ssh://git@host/r.git", want: "ssh://git@host/r.git" },
+        Case { given: "git@host:org/r.git and /srv/r.git: not found", want: "git@host:org/r.git and /srv/r.git: not found" },
+        Case { given: "", want: "" },
+    ]
+    for c in cases {
+        assert redact_urls_in(c.given) == c.want
+    }
+}
+
+priv fn remote_url(value: str) -> ConfigEntry {
+    ConfigEntry { value: value.clone(), base: Option.None }
+}
+
+test "only addresses git_remote withholds are collected, longest first" {
+    let entries = [
+        remote_url("https::https://tok@host/r.git"),
+        remote_url("http::tok@h"),
+        remote_url("http::tok@host/r.git"),
+        remote_url("https://host/r.git"),
+        remote_url("ext::"),
+    ]
+    assert withheld_helper_addresses(entries) == ["tok@host/r.git", "tok@h"]
+}
+
+test "an address behind two transports or split by a rewrite is collected" {
+    assert withheld_helper_addresses([remote_url("foo::http::tok@h")]) == ["tok@h"]
+    // The base alone, when no remote uses the rewrite.
+    let base = [ConfigEntry { value: "al:", base: rewrite_base("url.http::tok@h/.pushinsteadof") }]
+    assert withheld_helper_addresses(base) == ["tok@h/"]
+    let split = [
+        remote_url("al:tok@h"),
+        ConfigEntry { value: "al:", base: rewrite_base("url.http::.insteadof") },
+    ]
+    assert withheld_helper_addresses(split) == ["tok@h"]
+}
+
+test "an address git can repeat in pieces is recognized" {
+    assert !can_be_repeated_in_pieces("tok@host/r.git")
+    for address in ["sh -c tok", "a\tb", "a\nb", "a\u{1}b", "a\u{7f}b", "a%41", "a\u{fffd}b", "x".repeat(1_001u64)] {
+        assert can_be_repeated_in_pieces(address)
+    }
+}
+
+test "URLs are hidden before short addresses can split them" {
+    assert redact_error("at 'http://tok@h/r'", ["http", "/"]) == "at '<redacted>:<redacted><redacted><redacted>@h<redacted>r'"
+}
+
+test "a remote line that cannot be read is withheld, and the longest name wins" {
+    let names = ["c", "c\td"]
+    assert redact_remote_line(names, "c\td\thttps://u:p@h/r (fetch)") == "c\td\thttps://<redacted>@h/r (fetch)"
+    assert redact_remote_line(names, "c\thttps://u:p@h/r (fetch) [blob:none]") == "c\thttps://<redacted>@h/r (fetch) [blob:none]"
+    assert redact_remote_line(names, "c\tno-direction") == REDACTED
+    assert redact_remote_line(names, "unknown\thttps://u:p@h/r (fetch)") == REDACTED
+    assert redact_remote_line(names, "ss@h/r (fetch)") == REDACTED
+}
+
+test "a text is cut on a character boundary" {
+    assert first_chars("a\u{e9}\u{1f600}b", 3u64) == "a\u{e9}\u{1f600}"
+    assert first_chars("a\u{e9}", 3u64) == "a\u{e9}"
+}
+
+priv fn stat_of(kind: std.sys.FileKind, dev: u64, inode: u64, inode_hi: u64) -> std.sys.Stat {
+    std.sys.Stat { kind: kind, len: 0u64, modified: std.time.Timestamp { ns: 0 }, inode: inode, inode_hi: inode_hi, dev: dev }
+}
+
+test "a folder without an identity, or a link, is no root" {
+    assert folder_id(stat_of(.Dir, 0u64, 0u64, 0u64)) is .None
+    assert folder_id(stat_of(.Dir, 7u64, 0u64, 0u64)) is .None
+    assert folder_id(stat_of(.Symlink, 7u64, 5u64, 0u64)) is .None
+    assert folder_id(stat_of(.File, 7u64, 5u64, 0u64)) is .None
+    assert folder_id(stat_of(.Dir, 7u64, 5u64, 0u64)) is .Some(_)
+}
+
+test "folders are the same only when every part of the identity is" {
+    let id = std.sys.FileId { dev: 1u64, low: 2u64, high: 3u64 }
+    assert same_id(id, std.sys.FileId { dev: 1u64, low: 2u64, high: 3u64 })
+    assert !same_id(id, std.sys.FileId { dev: 9u64, low: 2u64, high: 3u64 })
+    assert !same_id(id, std.sys.FileId { dev: 1u64, low: 9u64, high: 3u64 })
+    assert !same_id(id, std.sys.FileId { dev: 1u64, low: 2u64, high: 9u64 })
+}
+
+test "names that Windows opens under another name are recognized" {
+    if is_windows() {
+        for path in ["C:\\r.", "C:\\r ", "C:\\r.\\x", "C:\\r:s", "\\\\?\\C:\\r", "\\\\.\\C:\\r"] {
+            assert windows_rewrites_name(path)
+        }
+        for path in ["C:\\", "C:\\r", "C:\\.git\\a.b", "\\\\nas\\share\\r"] {
+            assert !windows_rewrites_name(path)
+        }
+    }
+}
+
+test "only the root's own computer is asked about a network path" {
+    if is_windows() {
+        assert may_ask_about("C:\\r", "D:\\x")
+        assert !may_ask_about("C:\\r", "\\\\nas\\share")
+        assert !may_ask_about("C:\\r", "//nas/share")
+        assert !may_ask_about("\\\\nas\\share", "\\\\other\\share")
+        assert may_ask_about("\\\\nas\\share", "//NAS/share/r")
+    }
+}
