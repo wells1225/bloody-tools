@@ -1659,53 +1659,9 @@ pub fn unicode_lower(s: str) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
 }
 
-priv fn ascii_tail_matches_lower(fb: [u8], at: u64, q_bytes: [u8]) -> bool {
-    let i = 1u64
-    let n = q_bytes.len()
-    while i < n {
-        let b = fb[at + i - 1u64]
-        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-        if lb != q_bytes[i] {
-            return false
-        }
-        i = i + 1u64
-    }
-    true
-}
-
-/// Zero-allocation case-insensitive substring check for an all-ASCII field against an already
-/// lowered non-empty ASCII query. Only ASCII `A`..`Z` (65..90) are folded; `@`, `[`, `` ` ``, `{`,
-/// digits, and NUL bytes are never folded.
-priv fn ascii_contains_lower(fb: [u8], q_bytes: [u8]) -> bool {
-    let q_len = q_bytes.len()
-    if fb.len() < q_len {
-        return false
-    }
-    let q0 = q_bytes[0u64]
-    let is_alpha = q0 >= 97u8 && q0 <= 122u8
-    let q0_upper = if is_alpha { q0 - 32u8 } else { q0 }
-    let search_end = fb.len() - q_len + 1u64
-    let pos = 0u64
-    while pos < search_end {
-        let hit = if is_alpha {
-            std.bytes.find_byte2(fb, pos, search_end, q0, q0_upper)
-        } else {
-            std.bytes.find_byte(fb, pos, search_end, q0)
-        }
-        if hit >= search_end {
-            return false
-        }
-        if q_len == 1u64 || ascii_tail_matches_lower(fb, hit + 1u64, q_bytes) {
-            return true
-        }
-        pos = hit + 1u64
-    }
-    false
-}
-
-/// Match one field against an already-lowered query (`q_bytes`, `q_is_ascii`), with zero heap
-/// allocations per field: all-ASCII fields scan in place with SIMD `find_byte`/`find_byte2`, and
-/// non-ASCII fields lower into the single caller-owned `scratch` buffer.
+/// Match one field against an already-lowered query (`q_bytes`, `q_is_ascii`), reusing the
+/// single caller-owned `scratch` buffer and linear-time `std.bytes.find` for both ASCII and
+/// non-ASCII fields (zero allocations per field and no quadratic backtracking on repeats).
 priv fn field_matches_lower_query(field: str, q_bytes: [u8], q_is_ascii: bool, mut scratch: std.bytes.Bytes) -> bool {
     let q_len = q_bytes.len()
     if q_len == 0u64 {
@@ -1713,12 +1669,24 @@ priv fn field_matches_lower_query(field: str, q_bytes: [u8], q_is_ascii: bool, m
     }
     let fb = std.bytes.of_str(field)
     if std.bytes.is_ascii(fb) {
-        if !q_is_ascii {
+        if !q_is_ascii || fb.len() < q_len {
             return false
         }
-        return ascii_contains_lower(fb, q_bytes)
+        scratch.clear()
+        scratch.push_bytes(fb)
+        let n = scratch.len()
+        let buf = scratch.slice_mut(0u64, n)
+        let i = 0u64
+        while i < n {
+            let b = buf[i]
+            if b >= 65u8 && b <= 90u8 {
+                buf[i] = b + 32u8
+            }
+            i = i + 1u64
+        }
+    } else {
+        unicode_lower_into(field, mut scratch)
     }
-    unicode_lower_into(field, mut scratch)
     let sv = scratch.view_of()
     let slen = sv.len()
     if slen < q_len {

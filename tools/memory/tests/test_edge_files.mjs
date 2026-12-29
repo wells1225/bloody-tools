@@ -931,6 +931,60 @@ try {
     }
   }
 
+  // 10. Repeated-character search must stay linear (no quadratic backtracking):
+  //     (a) one 5 MiB field of 'a' with query 1000*'a'+'b'
+  //     (b) 13,000 rows of 400*'-' with query 80*'-'+'x'
+  //     Each must stay within 10x a plain no-match search on the same file in the same run.
+  {
+    const medOf = (arr) => [...arr].sort((a, b) => a - b)[arr.length >> 1];
+    const checkRepeatLinear = async (tag, content, repeatQuery, expectHitQuery, expectHitCount) => {
+      const f = path.join(tmpDir, `repeat-${tag}.jsonl`);
+      fs.writeFileSync(f, content, "utf8");
+      const srv = startServer(`blood-repeat-${tag}`, binPath, [], f);
+      await srv.init();
+      // Prove the file actually loaded with the expected entities before timing misses.
+      const hitRes = await srv.call("search_nodes", { query: expectHitQuery, observationLimit: 0 });
+      assert.equal(
+        hitRes.result?.structuredContent?.entities?.length,
+        expectHitCount,
+        `${tag}: expected ${expectHitCount} entities for ${expectHitQuery}`
+      );
+      const plainTimes = [];
+      const repeatTimes = [];
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        const rPlain = await srv.call("search_nodes", { query: "zzzz" });
+        plainTimes.push(performance.now() - t0);
+        assert.equal(rPlain.result?.structuredContent?.entities?.length, 0, `${tag}: plain miss expected 0 hits`);
+
+        const t1 = performance.now();
+        const rRep = await srv.call("search_nodes", { query: repeatQuery });
+        repeatTimes.push(performance.now() - t1);
+        assert.equal(rRep.result?.structuredContent?.entities?.length, 0, `${tag}: repeat miss expected 0 hits`);
+      }
+      await srv.close();
+      const plainMs = medOf(plainTimes);
+      const repeatMs = medOf(repeatTimes);
+      const limitMs = Math.max(plainMs * 10, 20);
+      assert(
+        repeatMs <= limitMs,
+        `${tag}: repeat search too slow (${repeatMs.toFixed(1)} ms vs plain ${plainMs.toFixed(1)} ms, limit ${limitMs.toFixed(1)} ms)`
+      );
+      return { plainMs, repeatMs };
+    };
+
+    const bigA = JSON.stringify({ type: "entity", name: "BigA", entityType: "T", observations: ["a".repeat(5 * 1024 * 1024)] }) + "\n";
+    const rA = await checkRepeatLinear("5mb-a", bigA, "a".repeat(1000) + "b", "BigA", 1);
+
+    const dashRow = JSON.stringify({ type: "entity", name: "Dash", entityType: "T", observations: ["-".repeat(400)] }) + "\n";
+    const rDash = await checkRepeatLinear("13k-dash", dashRow.repeat(13000), "-".repeat(80) + "x", "Dash", 13000);
+
+    console.log(
+      `PASS 10: Repeated-character search stayed linear (5MB 'a': ${rA.repeatMs.toFixed(1)} vs plain ${rA.plainMs.toFixed(1)} ms; 13k dashes: ${rDash.repeatMs.toFixed(1)} vs plain ${rDash.plainMs.toFixed(1)} ms)`
+    );
+    passed++;
+  }
+
   console.log(`EDGE FILE TESTS PASSED (${passed} passed)`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
