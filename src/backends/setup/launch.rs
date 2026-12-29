@@ -90,23 +90,32 @@ fn sensitive(arg: &str) -> bool {
         return true;
     }
     lower.split(['?', '&', ';', ' ']).any(|part| {
-        let name = part.split(['=', ':']).next().unwrap_or_default();
-        (part.starts_with(['-', '/']) || part.contains(['=', ':']))
-            && [
-                "key",
-                "token",
-                "password",
-                "passwd",
-                "secret",
-                "auth",
-                "header",
-                "credential",
-                "cookie",
-                "bearer",
-                "pwd",
-            ]
-            .iter()
-            .any(|word| name.contains(word))
+        let name = match part.split_once(['=', ':']) {
+            Some((name, _)) => name,
+            None if part.starts_with('-') => part,
+            None => return false,
+        };
+        if name
+            .strip_prefix('/')
+            .is_some_and(|s| s.contains(['/', '\\']))
+        {
+            return false;
+        }
+        [
+            "key",
+            "token",
+            "password",
+            "passwd",
+            "secret",
+            "auth",
+            "header",
+            "credential",
+            "cookie",
+            "bearer",
+            "pwd",
+        ]
+        .iter()
+        .any(|word| name.contains(word))
     })
 }
 

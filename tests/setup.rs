@@ -80,6 +80,34 @@ fn row<'a>(report: &'a Value, alias: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing {alias} in {report}"))
 }
 
+fn argument_screening() {
+    let sandbox = Sandbox::new();
+    let exe = env::current_exe().unwrap();
+    let servers = json!({
+        "paths":{"command":exe,"args":[
+            "/Users/mickey/server.js", "/home/author/x.js", "/opt/keyboard-mcp/index.js",
+            "/home/author/config=v2", "/opt/keyboard:dev/script", r"/home\author\script=v2"
+        ]},
+        "switch":{"command":exe,"args":["/token:SENTINEL-token"]},
+        "assignment":{"command":exe,"args":["/password=SENTINEL-password"]},
+        "flag":{"command":exe,"args":["--auth","SENTINEL-auth"]},
+        "query":{"command":exe,"args":["https://example.invalid/?api_key=SENTINEL-query"]}
+    });
+    fs::write(
+        sandbox.path("claude/.claude.json"),
+        json!({"mcpServers":servers}).to_string(),
+    )
+    .unwrap();
+    let report = sandbox.setup(&[]);
+    assert_eq!(row(&report, "paths")["status"], "ready");
+    for name in ["switch", "assignment", "flag", "query"] {
+        assert_eq!(
+            row(&report, name)["reason"],
+            "arguments may contain a secret"
+        );
+    }
+}
+
 fn setup_and_use() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
@@ -407,6 +435,7 @@ fn main() {
         }
         _ => {}
     }
+    argument_screening();
     setup_and_use();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");
