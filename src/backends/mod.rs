@@ -538,22 +538,26 @@ impl Backends {
         }
         Some(info)
     }
-    pub fn summaries<'a>(&'a self, query: &'a str) -> impl Iterator<Item = Value> + 'a {
-        let commands = self.entries().filter_map(move |(name, v)| {
-            let about = v.text("description").unwrap_or("");
-            if !crate::cli::matches_query(&name, about, query) {
-                return None;
+    pub fn index_tools(&self, index: &mut crate::discovery::Index) {
+        for (name, schema) in self.entries() {
+            let about = schema.text("description").unwrap_or("");
+            let short = &about[..about.floor_char_boundary(220.min(about.len()))];
+            index.add(
+                json!({"name":name,"description":short}),
+                about,
+                schema.parameters(),
+                &[],
+                "",
+            );
+        }
+        for (alias, server) in &self.servers {
+            for (id, schema) in &server.actions {
+                let summary = schema.text("summary").unwrap_or("");
+                let risk = schema.text("risk").unwrap_or("unknown");
+                let row = json!({"name":format!("{alias}__{id}"),"description":format!("[{risk}] {summary}"),"via":format!("{alias}__tool_call"),"toolId":id});
+                index.add(row, summary, schema.parameters(), &[], "");
             }
-            let about = &about[..about.floor_char_boundary(220.min(about.len()))];
-            Some(json!({"name":name,"description":about}))
-        });
-        let actions=self.servers.iter().flat_map(move |(alias,s)|s.actions.iter().filter_map(move |(id,v)|{
-            let name=format!("{alias}__{id}");
-            let summary=v.text("summary").unwrap_or("");
-            if !crate::cli::matches_query(&name,summary,query){return None}
-            Some(json!({"name":name,"description":format!("[{}] {summary}",v.text("risk").unwrap_or("unknown")),"via":format!("{alias}__tool_call"),"toolId":id}))
-        }));
-        commands.chain(actions)
+        }
     }
     pub fn call(&self, root: &Path, name: &str, mut args: Map<String, Value>) -> Result<Value> {
         let (alias, tool) = name

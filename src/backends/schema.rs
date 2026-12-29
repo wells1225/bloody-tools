@@ -32,9 +32,27 @@ impl Schema {
         }
     }
 
+    fn fields(&self) -> &[(String, Self)] {
+        match self {
+            Self::Object(fields) => fields,
+            _ => &[],
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Self> {
+        self.fields().iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = &str> {
+        self.get("inputSchema")
+            .and_then(|schema| schema.get("properties"))
+            .into_iter()
+            .flat_map(Self::fields)
+            .map(|(name, _)| name.as_str())
+    }
+
     pub fn text(&self, key: &str) -> Option<&str> {
-        let Self::Object(m) = self else { return None };
-        let (_, Self::Scalar(v)) = m.iter().find(|(k, _)| k == key)? else {
+        let Self::Scalar(v) = self.get(key)? else {
             return None;
         };
         v.as_str()

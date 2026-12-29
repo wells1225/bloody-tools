@@ -1,4 +1,4 @@
-use crate::catalog::{self, Access, Args, Kind, TOOLS, Tool};
+use crate::catalog::{self, Access, Args, Kind, Tool};
 use crate::workspace::{Permissions, Workspace, limited, text};
 use crate::{
     Error, Reply, Result, VERSION,
@@ -244,25 +244,21 @@ fn help(
             writeln!(w, "\nExample: {}", example(t))?;
         }
     } else {
-        let q = query.trim().to_lowercase();
-        let tools = TOOLS.iter().filter(|t| matches_query(t.name, t.about, &q));
+        let rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
         if o.json {
-            let mut rows: Vec<_> = tools
-                .map(|t| json!({"name":t.name,"description":t.about,"usage":t.usage()}))
-                .collect();
-            rows.extend(backends.summaries(&q));
             writeln!(w, "{}", Value::Array(rows))?;
         } else {
             if query.is_empty() {
                 writeln!(w, "brisk {VERSION}\n{GUIDE}\n")?
             }
-            for t in tools {
-                writeln!(w, "  {:10} {}", t.name, t.about)?
+            if rows.is_empty() {
+                writeln!(w, "No matching tools. Run brisk tools to list all tools.")?;
             }
-            for row in backends.summaries(&q) {
+            for row in rows {
+                let width = if row.get("usage").is_some() { 10 } else { 28 };
                 writeln!(
                     w,
-                    "  {:28} {}",
+                    "  {:width$} {}",
                     row["name"].as_str().unwrap(),
                     row["description"].as_str().unwrap()
                 )?;
@@ -270,18 +266,6 @@ fn help(
         }
     }
     Ok(())
-}
-
-pub(crate) fn matches_query(name: &str, description: &str, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    let related = catalog::equivalents(q);
-    if !related.is_empty() {
-        return related.contains(&name);
-    }
-    let text = format!("{name} {description}").to_lowercase();
-    q.split_whitespace().all(|s| text.contains(s))
 }
 
 fn render_hit(w: &mut impl Write, v: &Value) -> Result<()> {
@@ -422,7 +406,10 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             _ => Some(name),
         };
         let query = if name == "tools" {
-            words.join(" ")
+            match words {
+                [first, rest @ ..] if first == "--" => rest.join(" "),
+                _ => words.join(" "),
+            }
         } else {
             String::new()
         };
