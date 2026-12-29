@@ -1,0 +1,867 @@
+/// Implementations of brisk-git's 8 read-only Git tools.
+namespace brisk_git
+
+priv fn run_guard_target(target: str) fails { GitErr } {
+    try {
+        check_diff_target_flags(target)?
+    } catch {
+        GuardError { message } => fail GitErr { message: move message },
+    }
+}
+
+priv fn run_guard_log_ts(param_name: str, val: str) fails { GitErr } {
+    try {
+        check_log_timestamp_flag(param_name, val)?
+    } catch {
+        GuardError { message } => fail GitErr { message: move message },
+    }
+}
+
+priv fn run_guard_show_rev(revision: str) fails { GitErr } {
+    try {
+        check_show_revision_flag(revision)?
+    } catch {
+        GuardError { message } => fail GitErr { message: move message },
+    }
+}
+
+priv fn run_guard_branch_filter(param_name: str, val: str) fails { GitErr } {
+    try {
+        check_branch_filter_flag(param_name, val)?
+    } catch {
+        GuardError { message } => fail GitErr { message: move message },
+    }
+}
+
+priv fn check_context_lines(context_lines: i64) -> str fails { GitErr } {
+    if context_lines < 0i64 {
+        fail GitErr { message: "Invalid context_lines: ${context_lines} - must be at least 0" }
+    }
+    "--unified=${context_lines}"
+}
+
+// --- 1. git_status (1 git start) ---
+
+pub fn cmd_git_status(repo_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    let raw = run_git(repo, "status", ["-c", "core.quotepath=false", "status", "--ignore-submodules=dirty"])?
+    let out = decode_git_text(raw)
+    "Repository status:\n${out}"
+}
+
+// --- 2. git_diff_unstaged (1 git start) ---
+
+pub fn cmd_git_diff_unstaged(repo_path: str, context_lines: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    let unified = check_context_lines(context_lines)?
+    let raw = run_git(
+        repo,
+        "diff",
+        ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", unified],
+    )?
+    let out = decode_git_text(raw)
+    "Unstaged changes:\n${out}"
+}
+
+// --- 3. git_diff_staged (1 git start) ---
+
+pub fn cmd_git_diff_staged(repo_path: str, context_lines: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    let unified = check_context_lines(context_lines)?
+    let raw = run_git(
+        repo,
+        "diff",
+        ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", unified, "--cached"],
+    )?
+    let out = decode_git_text(raw)
+    "Staged changes:\n${out}"
+}
+
+// --- 4. git_diff (1 git start) ---
+
+pub fn cmd_git_diff(repo_path: str, target: str, context_lines: i64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    run_guard_target(target)?
+    if target.is_empty() || target == ".." || target == "..." {
+        fail GitErr { message: "Invalid target: '${target}'" }
+    }
+    let unified = check_context_lines(context_lines)?
+    let raw = run_git(
+        repo,
+        "diff",
+        ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", unified, target.clone(), "--"],
+    )?
+    let out = decode_git_text(raw)
+    "Diff with ${target}:\n${out}"
+}
+
+// --- 5. git_diff_summary (1 git start) ---
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let b = std.bytes.of_str(s)
+    let i = 0u64
+    let n = b.len()
+    while i < n {
+        let c = b[i]
+        if c == 34u8 {
+            out.push_bytes(std.bytes.of_str("\\\""))
+        } else if c == 92u8 {
+            out.push_bytes(std.bytes.of_str("\\\\"))
+        } else if c == 8u8 {
+            out.push_bytes(std.bytes.of_str("\\b"))
+        } else if c == 12u8 {
+            out.push_bytes(std.bytes.of_str("\\f"))
+        } else if c == 10u8 {
+            out.push_bytes(std.bytes.of_str("\\n"))
+        } else if c == 13u8 {
+            out.push_bytes(std.bytes.of_str("\\r"))
+        } else if c == 9u8 {
+            out.push_bytes(std.bytes.of_str("\\t"))
+        } else if c < 32u8 {
+            let hex = std.bytes.of_str("0123456789abcdef")
+            out.push_bytes(std.bytes.of_str("\\u00"))
+            out.push_byte(hex[(c >> 4u8).to_u64()])
+            out.push_byte(hex[(c & 15u8).to_u64()])
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    out.push_byte(34u8)
+}
+
+priv fn push_numstat_count(mut out: std.bytes.Bytes, field: str) fails { GitErr } {
+    if field == "-" {
+        out.push_bytes(std.bytes.of_str("null"))
+        return
+    }
+    let val = try {
+        std.num.parse_u64(field)?
+    } catch {
+        std.Malformed { .. } => fail GitErr { message: "Unexpected non-integer count in git diff --numstat output" },
+        std.Overflow { .. } => fail GitErr { message: "Count overflow in git diff --numstat output" },
+    }
+    out.push_bytes(std.bytes.of_str("${val}"))
+}
+
+priv fn parse_numstat_to_json(raw_text: str) -> str fails { GitErr } {
+    let b = std.bytes.of_str(raw_text)
+    let n = b.len()
+    let fields: Vec<str> = []
+    let pos = 0u64
+    while pos < n {
+        let nul = std.bytes.find_byte(b, pos, n, 0u8)
+        if nul >= n {
+            break
+        }
+        fields.push(raw_text[pos..nul].clone())
+        pos = nul + 1u64
+    }
+
+    let out = std.bytes.Bytes.with_capacity(64u64 + n)
+    out.push_bytes(std.bytes.of_str("{\"files\":["))
+    let fi = 0u64
+    let count = 0u64
+    while fi < fields.len() {
+        let rec = fields[fi]
+        fi = fi + 1u64
+        let rb = std.bytes.of_str(rec)
+        let rn = rb.len()
+        let tab1 = std.bytes.find_byte(rb, 0u64, rn, 9u8)
+        if tab1 >= rn {
+            fail GitErr { message: "Malformed record in git diff --numstat -z output" }
+        }
+        let tab2 = std.bytes.find_byte(rb, tab1 + 1u64, rn, 9u8)
+        if tab2 >= rn {
+            fail GitErr { message: "Malformed record in git diff --numstat -z output" }
+        }
+        let added_s = rec[0u64..tab1]
+        let deleted_s = rec[(tab1 + 1u64)..tab2]
+        let path_part = rec[(tab2 + 1u64)..rn]
+
+        let old_path: Option<str> = .None
+        let path = if path_part.is_empty() {
+            if fi + 1u64 >= fields.len() {
+                fail GitErr { message: "Truncated rename record in git diff --numstat -z output" }
+            }
+            old_path = .Some(fields[fi].clone())
+            let new_p = fields[fi + 1u64].clone()
+            fi = fi + 2u64
+            new_p
+        } else {
+            path_part.clone()
+        }
+
+        if count > 0u64 {
+            out.push_byte(44u8)
+        }
+        count = count + 1u64
+        out.push_bytes(std.bytes.of_str("{\"path\":"))
+        push_json_str(mut out, path)
+        out.push_bytes(std.bytes.of_str(",\"added\":"))
+        push_numstat_count(mut out, added_s)?
+        out.push_bytes(std.bytes.of_str(",\"deleted\":"))
+        push_numstat_count(mut out, deleted_s)?
+        if old_path is .Some(op) {
+            out.push_bytes(std.bytes.of_str(",\"old_path\":"))
+            push_json_str(mut out, op)
+        }
+        out.push_byte(125u8)
+    }
+    out.push_bytes(std.bytes.of_str("]}"))
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => fail GitErr { message: "Internal UTF-8 error encoding diff summary" },
+    }
+}
+
+pub fn cmd_git_diff_summary(repo_path: str, scope: str, target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    let args: Vec<str> = ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z"]
+    if scope == "revision" {
+        if target.is_empty() {
+            fail GitErr { message: "scope 'revision' needs a target: a revision or a range" }
+        }
+        run_guard_target(target)?
+        if target == ".." || target == "..." {
+            fail GitErr { message: "Invalid target: '${target}'" }
+        }
+        args.push("--ignore-submodules=dirty")
+        args.push(target.clone())
+        args.push("--")
+    } else if scope == "staged" || scope == "unstaged" {
+        if !target.is_empty() {
+            fail GitErr { message: "target '${target}' cannot be used with scope '${scope}': pass scope 'revision' to compare with it, or omit target" }
+        }
+        if scope == "staged" {
+            args.push("--cached")
+        } else {
+            args.push("--ignore-submodules=dirty")
+        }
+    } else {
+        fail GitErr { message: "Invalid scope: '${scope}' - must be 'unstaged', 'staged', or 'revision'" }
+    }
+    let raw = run_git(repo, "diff", args.view_of())?
+    let text = decode_git_raw(raw)
+    parse_numstat_to_json(text)?
+}
+
+// --- 6. git_log (1 git start) ---
+
+/// Convert git `%ai` ("YYYY-MM-DD HH:MM:SS +HHMM") to Python datetime str ("YYYY-MM-DD HH:MM:SS+HH:MM").
+priv fn format_ai_to_py_datetime(ai: str) -> str {
+    let b = std.bytes.of_str(ai)
+    let n = b.len()
+    // Expect "... +HHMM" or "... -HHMM" (length >= 6, space at n-6, +/- at n-5)
+    if n >= 6u64 && b[n - 6u64] == 32u8 && (b[n - 5u64] == 43u8 || b[n - 5u64] == 45u8) {
+        let dt = ai[0u64..(n - 6u64)]
+        let sign_hh = ai[(n - 5u64)..(n - 2u64)]
+        let mm = ai[(n - 2u64)..n]
+        "${dt}${sign_hh}:${mm}"
+    } else {
+        ai.clone()
+    }
+}
+
+pub fn cmd_git_log(
+    repo_path: str,
+    max_count: i64,
+    start_timestamp: Option<str>,
+    end_timestamp: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    if start_timestamp is .Some(s) {
+        if !s.is_empty() {
+            run_guard_log_ts("start_timestamp", s)?
+        }
+    }
+    if end_timestamp is .Some(e) {
+        if !e.is_empty() {
+            run_guard_log_ts("end_timestamp", e)?
+        }
+    }
+    if max_count < 1i64 {
+        fail GitErr { message: "Invalid max_count: ${max_count} - must be at least 1" }
+    }
+
+    let args: Vec<str> = [
+        "-c",
+        "i18n.logOutputEncoding=UTF-8",
+        "log",
+        "-z",
+        "--no-color",
+        "--no-show-signature",
+        "--max-count=${max_count}",
+        "--format=%H%x00%an%x00%ai%x00%B",
+    ]
+    let has_filter = false
+    if start_timestamp is .Some(s) {
+        if !s.is_empty() {
+            args.push("--since=${s}")
+            has_filter = true
+        }
+    }
+    if end_timestamp is .Some(e) {
+        if !e.is_empty() {
+            args.push("--until=${e}")
+            has_filter = true
+        }
+    }
+
+    let raw = run_git(repo, "log", args.view_of())?
+    let text = decode_git_raw(raw)
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    if n == 0u64 {
+        if has_filter {
+            return "Commit history:\nNo commits match the given start_timestamp/end_timestamp. Omit both to see the latest commits."
+        }
+        return "Commit history:\n"
+    }
+
+    // With `-z`, git emits `<sha>\0<an>\0<ai>\0<msg>` with `\0` between commits (none after the last).
+    let out = std.bytes.Bytes.with_capacity(64u64 + n)
+    out.push_bytes(std.bytes.of_str("Commit history:\n"))
+    let pos = 0u64
+    let entry_count = 0u64
+    while pos < n {
+        let z1 = std.bytes.find_byte(b, pos, n, 0u8)
+        if z1 >= n {
+            break
+        }
+        let sha = text[pos..z1]
+        let z2 = std.bytes.find_byte(b, z1 + 1u64, n, 0u8)
+        if z2 >= n {
+            break
+        }
+        let author = text[(z1 + 1u64)..z2]
+        let z3 = std.bytes.find_byte(b, z2 + 1u64, n, 0u8)
+        if z3 >= n {
+            break
+        }
+        let ai = text[(z2 + 1u64)..z3]
+        let z4 = std.bytes.find_byte(b, z3 + 1u64, n, 0u8)
+        let msg = if z4 < n { text[(z3 + 1u64)..z4] } else { text[(z3 + 1u64)..n] }
+        pos = if z4 < n { z4 + 1u64 } else { n }
+
+        if entry_count > 0u64 {
+            out.push_byte(10u8)
+        }
+        entry_count = entry_count + 1u64
+        let dt = format_ai_to_py_datetime(ai.clone())
+        out.push_bytes(std.bytes.of_str("Commit: ${sha}\nAuthor: ${author}\nDate: ${dt}\nMessage: ${msg}\n"))
+    }
+    if entry_count == 0u64 && has_filter {
+        return "Commit history:\nNo commits match the given start_timestamp/end_timestamp. Omit both to see the latest commits."
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => fail GitErr { message: "Internal UTF-8 error formatting git log" },
+    }
+}
+
+// --- 7. git_show (2 git starts) ---
+
+priv fn unquote_git_path(s: str) -> str from {} {
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    if n < 2u64 || b[0u64] != 34u8 || b[n - 1u64] != 34u8 {
+        return s.clone()
+    }
+    let out: Vec<u8> = []
+    let i = 1u64
+    let end = n - 1u64
+    while i < end {
+        let c = b[i]
+        if c == 92u8 && i + 1u64 < end {
+            i = i + 1u64
+            let esc = b[i]
+            if esc == 97u8 { out.push(7u8); i = i + 1u64 }
+            else if esc == 98u8 { out.push(8u8); i = i + 1u64 }
+            else if esc == 102u8 { out.push(12u8); i = i + 1u64 }
+            else if esc == 110u8 { out.push(10u8); i = i + 1u64 }
+            else if esc == 114u8 { out.push(13u8); i = i + 1u64 }
+            else if esc == 116u8 { out.push(9u8); i = i + 1u64 }
+            else if esc == 118u8 { out.push(11u8); i = i + 1u64 }
+            else if esc == 92u8 { out.push(92u8); i = i + 1u64 }
+            else if esc == 34u8 { out.push(34u8); i = i + 1u64 }
+            else if esc >= 48u8 && esc <= 55u8 && i + 2u64 < end
+                && b[i + 1u64] >= 48u8 && b[i + 1u64] <= 55u8
+                && b[i + 2u64] >= 48u8 && b[i + 2u64] <= 55u8
+            {
+                let v = ((esc - 48u8).to_u32() << 6u32)
+                    | ((b[i + 1u64] - 48u8).to_u32() << 3u32)
+                    | (b[i + 2u64] - 48u8).to_u32()
+                out.push((v & 255u32).to_u8())
+                i = i + 3u64
+            } else {
+                out.push(esc)
+                i = i + 1u64
+            }
+        } else {
+            out.push(c)
+            i = i + 1u64
+        }
+    }
+    std.sys.decode_utf8_lossy(out)
+}
+
+priv fn strip_ab_prefix(p: str, prefix_char: u8) -> str from {} {
+    let b = std.bytes.of_str(p)
+    if b.len() >= 2u64 && b[0u64] == prefix_char && b[1u64] == 47u8 {
+        p[2u64..b.len()].clone()
+    } else {
+        p.clone()
+    }
+}
+
+/// Parse one C-quoted or unquoted token starting at `pos` inside a `diff --git ...` header line.
+priv fn scan_quoted_token(s: str, mut pos: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    let start = pos
+    pos = pos + 1u64
+    while pos < n {
+        if b[pos] == 92u8 && pos + 1u64 < n {
+            pos = pos + 2u64
+        } else if b[pos] == 34u8 {
+            pos = pos + 1u64
+            break
+        } else {
+            pos = pos + 1u64
+        }
+    }
+    unquote_git_path(s[start..pos].clone())
+}
+
+/// Parse the fallback `(a_path, b_path)` from the part after `"diff --git "`.
+priv fn parse_diff_git_header_paths(rest: str) -> (str, str) from {} {
+    let b = std.bytes.of_str(rest)
+    let n = b.len()
+    if n == 0u64 {
+        return ("", "")
+    }
+    // Case 1: first token is C-quoted (`"a/..." ...`)
+    if b[0u64] == 34u8 {
+        let pos = 0u64
+        let raw_a = scan_quoted_token(rest, mut pos)
+        if pos < n && b[pos] == 32u8 {
+            pos = pos + 1u64
+        }
+        let raw_b = if pos < n && b[pos] == 34u8 {
+            scan_quoted_token(rest, mut pos)
+        } else if pos < n {
+            unquote_git_path(rest[pos..n].clone())
+        } else {
+            ""
+        }
+        return (strip_ab_prefix(raw_a, 97u8), strip_ab_prefix(raw_b, 98u8))
+    }
+    // Case 2: unquoted non-rename (`a/<p> b/<p>`) — exact midpoint check handles spaces in `<p>`!
+    if n >= 5u64 && (n % 2u64 == 1u64) {
+        let mid = (n - 1u64) / 2u64
+        if b[mid] == 32u8
+            && b[0u64] == 97u8 && b[1u64] == 47u8
+            && b[mid + 1u64] == 98u8 && b[mid + 2u64] == 47u8
+        {
+            let pa = rest[2u64..mid]
+            let pb = rest[(mid + 3u64)..n]
+            if pa == pb {
+                return (pa.clone(), pb.clone())
+            }
+        }
+    }
+    // Case 3: unquoted first token followed by space and `"b/..."` or `b/...`
+    let i = 2u64
+    while i + 2u64 < n {
+        if b[i] == 32u8 {
+            if b[i + 1u64] == 34u8 {
+                let p2 = i + 1u64
+                let raw_b = scan_quoted_token(rest, mut p2)
+                if p2 == n {
+                    return (strip_ab_prefix(rest[0u64..i].clone(), 97u8), strip_ab_prefix(raw_b, 98u8))
+                }
+            } else if i + 3u64 <= n && b[i + 1u64] == 98u8 && b[i + 2u64] == 47u8 {
+                return (strip_ab_prefix(rest[0u64..i].clone(), 97u8), rest[(i + 3u64)..n].clone())
+            }
+        }
+        i = i + 1u64
+    }
+    (strip_ab_prefix(rest, 97u8), strip_ab_prefix(rest, 98u8))
+}
+
+priv fn format_diff_block(mut out: std.bytes.Bytes, block: str) {
+    let b = std.bytes.of_str(block)
+    let n = b.len()
+    let pos = 0u64
+
+    // First line: `diff --git ...`
+    let eol = std.bytes.find_byte(b, pos, n, 10u8)
+    let first_line = block[pos..eol]
+    pos = if eol < n { eol + 1u64 } else { n }
+
+    let (a_path, b_path) = if first_line.starts_with("diff --git ") {
+        parse_diff_git_header_paths(first_line[11u64..first_line.len()].clone())
+    } else {
+        ("", "")
+    }
+    let new_file = false
+    let deleted_file = false
+    let rename_from: Option<str> = .None
+    let rename_to: Option<str> = .None
+    let hdr_a: Option<str> = .None
+    let hdr_b: Option<str> = .None
+
+    while pos < n {
+        let line_start = pos
+        let line_end = std.bytes.find_byte(b, pos, n, 10u8)
+        let line = block[line_start..line_end]
+        let next_pos = if line_end < n { line_end + 1u64 } else { n }
+
+        if line.starts_with("new file mode ") {
+            new_file = true
+            pos = next_pos
+        } else if line.starts_with("deleted file mode ") {
+            deleted_file = true
+            pos = next_pos
+        } else if line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+            || line.starts_with("similarity index ")
+            || line.starts_with("dissimilarity index ")
+            || line.starts_with("index ")
+        {
+            pos = next_pos
+        } else if line.starts_with("rename from ") {
+            rename_from = .Some(unquote_git_path(line[12u64..line.len()].clone()))
+            pos = next_pos
+        } else if line.starts_with("rename to ") {
+            rename_to = .Some(unquote_git_path(line[10u64..line.len()].clone()))
+            pos = next_pos
+        } else if line.starts_with("copy from ") {
+            rename_from = .Some(unquote_git_path(line[10u64..line.len()].clone()))
+            pos = next_pos
+        } else if line.starts_with("copy to ") {
+            rename_to = .Some(unquote_git_path(line[8u64..line.len()].clone()))
+            pos = next_pos
+        } else if line.starts_with("--- ") {
+            let p_raw = line[4u64..line.len()]
+            // Git appends a trailing tab when an unquoted path contains a space.
+            let pb = std.bytes.of_str(p_raw)
+            let p_clean = if pb.len() > 0u64 && pb[pb.len() - 1u64] == 9u8 {
+                p_raw[0u64..(pb.len() - 1u64)].clone()
+            } else {
+                p_raw.clone()
+            }
+            if p_clean != "/dev/null" {
+                hdr_a = .Some(strip_ab_prefix(unquote_git_path(p_clean), 97u8))
+            }
+            pos = next_pos
+        } else if line.starts_with("+++ ") {
+            let p_raw = line[4u64..line.len()]
+            let pb = std.bytes.of_str(p_raw)
+            let p_clean = if pb.len() > 0u64 && pb[pb.len() - 1u64] == 9u8 {
+                p_raw[0u64..(pb.len() - 1u64)].clone()
+            } else {
+                p_raw.clone()
+            }
+            if p_clean != "/dev/null" {
+                hdr_b = .Some(strip_ab_prefix(unquote_git_path(p_clean), 98u8))
+            }
+            pos = next_pos
+            // `+++` is always the final header line before `@@` hunks.
+            break
+        } else {
+            // Reached patch body (`@@ ...`, `Binary files ...`, etc.).
+            break
+        }
+    }
+
+    let final_a = if hdr_a is .Some(p) {
+        p
+    } else if rename_from is .Some(p) {
+        p
+    } else {
+        a_path
+    }
+    let final_b = if hdr_b is .Some(p) {
+        p
+    } else if rename_to is .Some(p) {
+        p
+    } else {
+        b_path
+    }
+
+    let a_hdr = if new_file { "/dev/null" } else { "a/${final_a}" }
+    let b_hdr = if deleted_file { "/dev/null" } else { "b/${final_b}" }
+    out.push_bytes(std.bytes.of_str("\n--- ${a_hdr}\n+++ ${b_hdr}\n"))
+    if pos < n {
+        out.push_bytes(std.bytes.of_str(block[pos..n]))
+    }
+}
+
+priv fn format_ls_tree_z(raw_text: str) -> str {
+    let b = std.bytes.of_str(raw_text)
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let pos = 0u64
+    let count = 0u64
+    while pos < n {
+        let nul = std.bytes.find_byte(b, pos, n, 0u8)
+        if nul >= n {
+            break
+        }
+        let rec = raw_text[pos..nul]
+        pos = nul + 1u64
+        let rb = std.bytes.of_str(rec)
+        let rn = rb.len()
+        let tab = std.bytes.find_byte(rb, 0u64, rn, 9u8)
+        if tab >= rn {
+            continue
+        }
+        let meta = rec[0u64..tab]
+        let name = rec[(tab + 1u64)..rn]
+        // meta is `<mode> <type> <sha>`
+        let mb = std.bytes.of_str(meta)
+        let sp1 = std.bytes.find_byte(mb, 0u64, mb.len(), 32u8)
+        let is_tree = if sp1 + 1u64 < mb.len() {
+            let sp2 = std.bytes.find_byte(mb, sp1 + 1u64, mb.len(), 32u8)
+            meta[(sp1 + 1u64)..sp2] == "tree"
+        } else {
+            false
+        }
+        if count > 0u64 {
+            out.push_byte(10u8)
+        }
+        count = count + 1u64
+        out.push_bytes(std.bytes.of_str(name))
+        if is_tree {
+            out.push_byte(47u8)
+        }
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => raw_text.clone(),
+    }
+}
+
+priv fn find_next_diff_git(b: [u8], from: u64) -> u64 {
+    let n = b.len()
+    let needle = std.bytes.of_str("\ndiff --git ")
+    let idx = std.bytes.find(b, from, n, needle)
+    if idx < n {
+        idx + 1u64
+    } else {
+        n
+    }
+}
+
+pub fn cmd_git_show(repo_path: str, revision: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    run_guard_show_rev(revision)?
+    if revision.is_empty() {
+        fail GitErr { message: "Invalid revision: ''" }
+    }
+
+    // Start 1: inspect object type (`blob`, `tree`, `commit`, or `tag`).
+    let type_raw = run_git(repo, "cat-file", ["cat-file", "-t", revision.clone()])?
+    let obj_type = decode_git_text(type_raw).trim().clone()
+
+    if obj_type == "blob" {
+        // Start 2: raw blob bytes decoded lossy UTF-8 (no newline stripped).
+        let raw = run_git(repo, "cat-file", ["cat-file", "blob", revision.clone()])?
+        return decode_git_raw(raw)
+    }
+
+    if obj_type == "tree" {
+        // Start 2: tree entries in Git's order (`name/` for subtrees).
+        let raw = run_git(repo, "ls-tree", ["ls-tree", "-z", revision.clone()])?
+        let text = decode_git_raw(raw)
+        return format_ls_tree_z(text)
+    }
+
+    // Commit or annotated tag (peeled to commit so tag-of-tree / tag-of-blob fails cleanly).
+    let commit_rev = if obj_type == "tag" {
+        "${revision}^{commit}"
+    } else {
+        revision.clone()
+    }
+
+    // Start 2: header + first-parent unified patch in one git log -1 call (handles root,
+    // 1-parent, merge against parent[0] only, and empty commits cleanly).
+    let raw = run_git(
+        repo,
+        "log",
+        [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+            "log",
+            "-1",
+            "--first-parent",
+            "-m",
+            "--abbrev=40",
+            "--full-index",
+            "-M",
+            "-p",
+            "--unified=3",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-show-signature",
+            "--format=%H%x00%an%x00%ae%x00%ai%x00%B%x00",
+            commit_rev,
+        ],
+    )?
+    let text = decode_git_raw(raw)
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+
+    let z1 = std.bytes.find_byte(b, 0u64, n, 0u8)
+    let z2 = if z1 < n { std.bytes.find_byte(b, z1 + 1u64, n, 0u8) } else { n }
+    let z3 = if z2 < n { std.bytes.find_byte(b, z2 + 1u64, n, 0u8) } else { n }
+    let z4 = if z3 < n { std.bytes.find_byte(b, z3 + 1u64, n, 0u8) } else { n }
+    let z5 = if z4 < n { std.bytes.find_byte(b, z4 + 1u64, n, 0u8) } else { n }
+    if z5 >= n {
+        fail GitErr { message: "Unexpected output from git diff-tree" }
+    }
+
+    let sha = text[0u64..z1]
+    let author_name = text[(z1 + 1u64)..z2]
+    let author_email = text[(z2 + 1u64)..z3]
+    let author_date = text[(z3 + 1u64)..z4]
+    let raw_msg = text[(z4 + 1u64)..z5]
+
+    let out = std.bytes.Bytes.with_capacity(128u64 + n)
+    out.push_bytes(std.bytes.of_str("commit ${sha}\nAuthor: ${author_name} <${author_email}>\nDate:   ${author_date}\n\n"))
+
+    // Match `"".join(f"    {line}\n" for line in message.rstrip("\n").split("\n"))`.
+    let mb = std.bytes.of_str(raw_msg)
+    let mend = mb.len()
+    while mend > 0u64 && mb[mend - 1u64] == 10u8 {
+        mend = mend - 1u64
+    }
+    let trimmed_msg = raw_msg[0u64..mend]
+    let tb = std.bytes.of_str(trimmed_msg)
+    let tn = tb.len()
+    let mpos = 0u64
+    loop {
+        let nl = std.bytes.find_byte(tb, mpos, tn, 10u8)
+        out.push_bytes(std.bytes.of_str("    "))
+        out.push_bytes(std.bytes.of_str(trimmed_msg[mpos..nl]))
+        out.push_byte(10u8)
+        if nl >= tn {
+            break
+        }
+        mpos = nl + 1u64
+    }
+
+    // Advance past separator newline(s) after the 5th NUL to the first `diff --git `.
+    let ppos = z5 + 1u64
+    while ppos < n && (b[ppos] == 10u8 || b[ppos] == 0u8) {
+        ppos = ppos + 1u64
+    }
+    if ppos < n && text[ppos..n].starts_with("diff --git ") {
+        while ppos < n {
+            let next_block = find_next_diff_git(b, ppos)
+            format_diff_block(mut out, text[ppos..next_block])
+            ppos = next_block
+        }
+    }
+
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => fail GitErr { message: "Internal UTF-8 error formatting git show" },
+    }
+}
+
+// --- 8. git_branch (1 git start) ---
+
+pub fn cmd_git_branch(
+    repo_path: str,
+    branch_type: str,
+    contains: Option<str>,
+    not_contains: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    if contains is .Some(c) {
+        if !c.is_empty() {
+            run_guard_branch_filter("contains", c)?
+        }
+    }
+    if not_contains is .Some(nc) {
+        if !nc.is_empty() {
+            run_guard_branch_filter("not_contains", nc)?
+        }
+    }
+
+    if branch_type != "local" && branch_type != "remote" && branch_type != "all" {
+        fail GitErr { message: "Invalid branch type: ${branch_type}" }
+    }
+
+    let args: Vec<str> = ["for-each-ref", "--format=%(refname)"]
+    if contains is .Some(c) {
+        args.push("--contains")
+        args.push(c.clone())
+    }
+    if not_contains is .Some(nc) {
+        args.push("--no-contains")
+        args.push(nc.clone())
+    }
+    if branch_type == "local" {
+        args.push("refs/heads/")
+    } else if branch_type == "remote" {
+        args.push("refs/remotes/")
+    } else {
+        args.push("refs/heads/")
+        args.push("refs/remotes/")
+    }
+
+    let raw = run_git(repo, "for-each-ref", args.view_of())?
+    let text = decode_git_text(raw)
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let pos = 0u64
+    let count = 0u64
+    while pos < n {
+        let nl = std.bytes.find_byte(b, pos, n, 10u8)
+        let line = text[pos..nl]
+        pos = if nl < n { nl + 1u64 } else { n }
+        if line.is_empty() {
+            continue
+        }
+        let short = if branch_type == "local" {
+            if line.starts_with("refs/heads/") { line[11u64..line.len()] } else { line }
+        } else if branch_type == "remote" {
+            if line.starts_with("refs/remotes/") { line[13u64..line.len()] } else { line }
+        } else {
+            if line.starts_with("refs/heads/") {
+                line[11u64..line.len()]
+            } else if line.starts_with("refs/remotes/") {
+                line[5u64..line.len()]
+            } else {
+                line
+            }
+        }
+        if count > 0u64 {
+            out.push_byte(10u8)
+        }
+        count = count + 1u64
+        out.push_bytes(std.bytes.of_str(short))
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => fail GitErr { message: "Internal UTF-8 error formatting git branch" },
+    }
+}

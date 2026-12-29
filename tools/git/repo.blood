@@ -1,0 +1,674 @@
+/// Repository validation, git process execution, environment setup, and centralized error filtering.
+namespace brisk_git
+
+pub const GIT_CAPTURE_LIMIT: u64 = 10_485_760u64
+
+pub struct GitErr {
+    pub message: str,
+}
+
+pub struct RepoInfo {
+    pub cwd: str,
+    pub git_dir: str,
+    pub is_bare: bool,
+}
+
+/// Central error-text filter for all brisk-git tool errors.
+/// Placeholder for part 1: credential redaction (redact_url, redact_urls_in,
+/// redact_error, _withheld_helper_addresses) is intentionally NOT implemented here;
+/// the real redactor will replace this function in a later part.
+/// Until then, git's stderr is never passed into any error text.
+pub fn filter_error_text(message: str) -> str {
+    message.clone()
+}
+
+priv fn is_windows() -> bool {
+    std.os.target() == .Windows
+}
+
+priv fn is_sep(c: u8) -> bool {
+    if is_windows() {
+        c == 47u8 || c == 92u8
+    } else {
+        c == 47u8
+    }
+}
+
+priv fn path_has_nul(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    std.bytes.find_byte(b, 0u64, b.len(), 0u8) < b.len()
+}
+
+priv fn is_ascii_alpha(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+}
+
+priv fn path_is_abs(p: str) -> bool {
+    let b = std.bytes.of_str(p)
+    if b.len() == 0u64 {
+        return false
+    }
+    if is_windows() {
+        if b.len() >= 2u64 && is_ascii_alpha(b[0u64]) && b[1u64] == 58u8 {
+            return b.len() >= 3u64 && is_sep(b[2u64])
+        }
+        if b.len() >= 2u64 && is_sep(b[0u64]) && is_sep(b[1u64]) {
+            return true
+        }
+        false
+    } else {
+        b[0u64] == 47u8
+    }
+}
+
+priv fn trim_trailing_seps(p: str) -> str {
+    let b = std.bytes.of_str(p)
+    let end = b.len()
+    let min_len = if is_windows() {
+        if b.len() >= 3u64 && is_ascii_alpha(b[0u64]) && b[1u64] == 58u8 && is_sep(b[2u64]) {
+            3u64
+        } else if b.len() >= 2u64 && is_sep(b[0u64]) && is_sep(b[1u64]) {
+            2u64
+        } else {
+            1u64
+        }
+    } else {
+        1u64
+    }
+    while end > min_len && is_sep(b[end - 1u64]) {
+        end = end - 1u64
+    }
+    p[0u64..end].clone()
+}
+
+priv fn path_join(base: str, child: str) -> str {
+    if child.is_empty() {
+        return base.clone()
+    }
+    if path_is_abs(child) {
+        return child.clone()
+    }
+    if base.is_empty() {
+        return child.clone()
+    }
+    let b = std.bytes.of_str(base)
+    if is_sep(b[b.len() - 1u64]) {
+        "${base}${child}"
+    } else if is_windows() {
+        "${base}\\${child}"
+    } else {
+        "${base}/${child}"
+    }
+}
+
+priv fn path_basename(p: str) -> str {
+    let t = trim_trailing_seps(p)
+    let b = std.bytes.of_str(t)
+    let i = b.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if is_sep(b[i]) {
+            return t[(i + 1u64)..b.len()].clone()
+        }
+    }
+    t
+}
+
+priv fn path_parent(p: str) -> str {
+    let t = trim_trailing_seps(p)
+    let b = std.bytes.of_str(t)
+    let i = b.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if is_sep(b[i]) {
+            if i == 0u64 {
+                return t[0u64..1u64].clone()
+            }
+            if is_windows() && i == 2u64 && is_ascii_alpha(b[0u64]) && b[1u64] == 58u8 {
+                return t[0u64..3u64].clone()
+            }
+            return t[0u64..i].clone()
+        }
+    }
+    t
+}
+
+priv fn stat_follow(p: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(p)?
+        if st.kind == .Symlink {
+            let resolved = std.sys.Fs.resolve(p)?
+            Option.Some(std.sys.Fs.stat(resolved)?)
+        } else {
+            Option.Some(st)
+        }
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn is_dir_follow(p: str) -> bool needs { std.sys.Fs } {
+    match stat_follow(p) {
+        .Some(st) => st.kind == .Dir,
+        .None => false,
+    }
+}
+
+priv fn is_file_follow(p: str) -> bool needs { std.sys.Fs } {
+    match stat_follow(p) {
+        .Some(st) => st.kind == .File,
+        .None => false,
+    }
+}
+
+priv fn lexists(p: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat(p)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_file_prefix(p: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(p)?
+        let real_p = if st.kind == .Symlink { std.sys.Fs.resolve(p)? } else { p.clone() }
+        let st2 = std.sys.Fs.stat(real_p)?
+        if st2.kind != .File || st2.len > max_bytes {
+            return Option.None
+        }
+        Option.Some(std.sys.Fs.read(real_p)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn read_head_bytes(p: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(p, .Read)?
+        let buf = std.bytes.Bytes.with_capacity(256u64)
+        let read_res: Option<Vec<u8>> = try {
+            let _ = std.sys.Fs.read_some(fd, mut buf)?
+            let out: Vec<u8> = []
+            let v = buf.view_of()
+            let limit = if v.len() > 256u64 { 256u64 } else { v.len() }
+            let i = 0u64
+            while i < limit {
+                out.push(v[i])
+                i = i + 1u64
+            }
+            Option.Some(move out)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => {}, }
+        read_res
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn is_hex_byte(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
+}
+
+priv fn is_valid_head_bytes(b: [u8]) -> bool {
+    // Starts with "ref:" followed by optional ASCII whitespace and "refs/"
+    if b.len() >= 4u64 && b[0u64] == 114u8 && b[1u64] == 101u8 && b[2u64] == 102u8 && b[3u64] == 58u8 {
+        let i = 4u64
+        while i < b.len() && (b[i] == 32u8 || b[i] == 9u8 || b[i] == 10u8 || b[i] == 13u8 || b[i] == 11u8 || b[i] == 12u8) {
+            i = i + 1u64
+        }
+        if i + 5u64 <= b.len()
+            && b[i] == 114u8
+            && b[i + 1u64] == 101u8
+            && b[i + 2u64] == 102u8
+            && b[i + 3u64] == 115u8
+            && b[i + 4u64] == 47u8
+        {
+            return true
+        }
+        return false
+    }
+    // Or starts with 40 (SHA-1) or 64 (SHA-256) hex chars
+    if b.len() >= 40u64 {
+        let i = 0u64
+        while i < 40u64 {
+            if !is_hex_byte(b[i]) {
+                return false
+            }
+            i = i + 1u64
+        }
+        return true
+    }
+    false
+}
+
+priv fn rstrip_crlf(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let end = b.len()
+    while end > 0u64 && (b[end - 1u64] == 10u8 || b[end - 1u64] == 13u8) {
+        end = end - 1u64
+    }
+    s[0u64..end].clone()
+}
+
+/// Match GitPython's `git.repo.fun.is_git_dir(d)`.
+priv fn is_git_dir(d: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !is_dir_follow(d) {
+        return false
+    }
+    let headref = path_join(d, "HEAD")
+    let valid_head = try {
+        let st = std.sys.Fs.stat(headref)?
+        if st.kind == .Symlink {
+            let link = std.sys.Fs.read_link(headref)?
+            link.starts_with("refs/")
+        } else {
+            match read_head_bytes(headref) {
+                .Some(hb) => is_valid_head_bytes(hb.view_of()),
+                .None => false,
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !valid_head {
+        return false
+    }
+
+    let common_dir = match std.sys.Env.var("GIT_COMMON_DIR") {
+        .Some(v) => {
+            if v.is_empty() {
+                return false
+            }
+            move v
+        }
+        .None => {
+            let cdf = path_join(d, "commondir")
+            match read_file_prefix(cdf, 1_048_576u64) {
+                .Some(raw) => {
+                    let text_opt: Option<str> = try {
+                        Option.Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?)
+                    } catch {
+                        std.Malformed { .. } => Option.None,
+                    }
+                    let .Some(text) = move text_opt else {
+                        return false
+                    }
+                    let rel = rstrip_crlf(text)
+                    if rel.is_empty() {
+                        return false
+                    }
+                    let joined = path_join(d, rel)
+                    try { std.sys.Fs.resolve(joined)? } catch { std.sys.IoError { .. } => joined, }
+                }
+                .None => {
+                    if lexists(cdf) {
+                        return false
+                    }
+                    d.clone()
+                }
+            }
+        }
+    }
+
+    let object_dir = match std.sys.Env.var("GIT_OBJECT_DIRECTORY") {
+        .Some(v) => move v,
+        .None => path_join(common_dir, "objects"),
+    }
+    is_dir_follow(object_dir) && is_dir_follow(path_join(common_dir, "refs"))
+}
+
+/// Match GitPython's `find_worktree_git_dir(dotgit)`.
+priv fn find_worktree_git_dir(dotgit: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(raw) = read_file_prefix(dotgit, 1_048_576u64) else {
+        return Option.None
+    }
+    let text_opt: Option<str> = try {
+        Option.Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    let .Some(text) = move text_opt else {
+        return Option.None
+    }
+    let content = rstrip_crlf(text)
+    if content.len() >= 9u64 && content.starts_with("gitdir: ") {
+        Option.Some(content[8u64..content.len()].clone())
+    } else {
+        Option.None
+    }
+}
+
+priv fn ascii_lower_byte(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    if ab.len() != bb.len() {
+        return false
+    }
+    let i = 0u64
+    while i < ab.len() {
+        if ascii_lower_byte(ab[i]) != ascii_lower_byte(bb[i]) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Minimal check of `[core] bare = true` in `<git_dir>/config` to distinguish `.git` dir of a
+/// non-bare repo from a bare repo named `.git`.
+priv fn config_says_bare(git_dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(raw) = read_file_prefix(path_join(git_dir, "config"), 1_048_576u64) else {
+        return false
+    }
+    let text = std.sys.decode_utf8_lossy(raw)
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let in_core = false
+    let bare = false
+    let pos = 0u64
+    while pos < n {
+        let start = pos
+        while pos < n && b[pos] != 10u8 {
+            pos = pos + 1u64
+        }
+        let end = pos
+        if end > start && b[end - 1u64] == 13u8 {
+            end = end - 1u64
+        }
+        if pos < n {
+            pos = pos + 1u64
+        }
+        let line = text[start..end].trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") {
+            let lb = std.bytes.of_str(line)
+            let close = std.bytes.find_byte(lb, 1u64, lb.len(), 93u8)
+            if close < lb.len() {
+                let sec = line[1u64..close].trim()
+                in_core = ascii_eq_ignore_case(sec, "core")
+            } else {
+                in_core = false
+            }
+            continue
+        }
+        if in_core {
+            let lb = std.bytes.of_str(line)
+            let eq = std.bytes.find_byte(lb, 0u64, lb.len(), 61u8)
+            if eq < lb.len() {
+                let k = line[0u64..eq].trim()
+                if ascii_eq_ignore_case(k, "bare") {
+                    let v = line[(eq + 1u64)..lb.len()].trim()
+                    bare = ascii_eq_ignore_case(v, "true") || v == "1" || ascii_eq_ignore_case(v, "yes") || ascii_eq_ignore_case(v, "on")
+                }
+            }
+        }
+    }
+    bare
+}
+
+/// Open a repository literally (no `~`/`$NAME` expansion, no parent-directory search),
+/// matching `_LiteralRepo(Path(repo_path).absolute(), expand_vars=False)`.
+pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    if path_has_nul(repo_path) {
+        fail GitErr { message: "Invalid repository path: contains NUL byte" }
+    }
+    let abs_path = if path_is_abs(repo_path) {
+        repo_path.clone()
+    } else {
+        let cwd = try {
+            std.sys.Fs.resolve(".")?
+        } catch {
+            std.sys.IoError { .. } => fail GitErr { message: "Cannot determine current working directory" },
+        }
+        if repo_path.is_empty() || repo_path == "." {
+            cwd
+        } else {
+            path_join(cwd, repo_path)
+        }
+    }
+
+    let .Some(st) = stat_follow(abs_path) else {
+        fail GitErr { message: "Repository path does not exist: ${repo_path}" }
+    }
+    if st.kind != .Dir {
+        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+    }
+
+    // 1. Check `<abs_path>/.git` (file gitlink or directory).
+    let dotgit = path_join(abs_path, ".git")
+    if find_worktree_git_dir(dotgit) is .Some(rel_gitdir) {
+        let resolved_gd = path_join(abs_path, rel_gitdir)
+        if is_git_dir(resolved_gd) {
+            return RepoInfo { cwd: abs_path, git_dir: resolved_gd, is_bare: false }
+        }
+        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+    }
+    if lexists(dotgit) && !is_dir_follow(dotgit) {
+        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+    }
+    if is_dir_follow(dotgit) && is_git_dir(dotgit) {
+        return RepoInfo { cwd: abs_path, git_dir: dotgit, is_bare: false }
+    }
+
+    // 2. Check `<abs_path>` itself as a git dir (bare repo, `.git` dir, or worktree admin dir).
+    if is_git_dir(abs_path) {
+        if is_file_follow(path_join(abs_path, "gitdir")) && is_file_follow(path_join(abs_path, "commondir")) {
+            let wt_cwd = match std.sys.Env.var("GIT_WORK_TREE") {
+                .Some(wt) => if !wt.is_empty() { wt } else { abs_path.clone() },
+                .None => {
+                    match read_file_prefix(path_join(abs_path, "gitdir"), 1_048_576u64) {
+                        .Some(raw) => {
+                            let s = std.sys.decode_utf8_lossy(raw).trim().clone()
+                            if s.is_empty() {
+                                abs_path.clone()
+                            } else {
+                                let full_gf = path_join(abs_path, s)
+                                path_parent(full_gf)
+                            }
+                        }
+                        .None => abs_path.clone(),
+                    }
+                }
+            }
+            return RepoInfo { cwd: wt_cwd, git_dir: abs_path, is_bare: false }
+        }
+        if !config_says_bare(abs_path) && path_basename(abs_path) == ".git" {
+            let parent = path_parent(abs_path)
+            if is_dir_follow(parent) {
+                return RepoInfo { cwd: parent, git_dir: abs_path, is_bare: false }
+            }
+        }
+        return RepoInfo { cwd: abs_path.clone(), git_dir: abs_path, is_bare: true }
+    }
+
+    fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+}
+
+priv fn env_key_matches(k: str, target: str) -> bool {
+    if is_windows() {
+        ascii_eq_ignore_case(k, target)
+    } else {
+        k == target
+    }
+}
+
+priv fn is_overwritten_config_key(k: str, base: u64) -> bool {
+    let i = 0u64
+    while i < 5u64 {
+        let idx = base + i
+        if env_key_matches(k, "GIT_CONFIG_KEY_${idx}") || env_key_matches(k, "GIT_CONFIG_VALUE_${idx}") {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Build the child `git` environment:
+/// - Copies UTF-8 entries from our environment (non-UTF-8 entries are skipped because Blood's
+///   `Command.env` takes `Vec<str>`).
+/// - Strips `GIT_DIR` and `GIT_WORK_TREE` so an inherited `GIT_DIR` never redirects `git` away
+///   from the opened repository (matching GitPython's `_LiteralRepo`).
+/// - Sets `LANGUAGE=C` and `LC_ALL=C`.
+/// - Appends the 5 `OUTPUT_CONFIG` entries after any existing `GIT_CONFIG_COUNT` entries.
+/// - Fails cleanly if `GIT_CONFIG_COUNT` is set to a non-numeric or negative value.
+priv fn build_git_env() -> Vec<str> needs { std.sys.Env } fails { GitErr } {
+    let entries = std.sys.Env.vars_bytes()
+    let base = 0u64
+
+    // Pass 1: locate and validate GIT_CONFIG_COUNT if present.
+    for e in entries {
+        let kb = std.bytes.Bytes.with_capacity(e.key.len())
+        kb.push_bytes(e.key.view_of())
+        let key_opt: Option<str> = try {
+            Option.Some(kb.to_str()?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        let .Some(key) = move key_opt else {
+            continue
+        }
+        if env_key_matches(key, "GIT_CONFIG_COUNT") {
+            let vb = std.bytes.Bytes.with_capacity(e.value.len())
+            vb.push_bytes(e.value.view_of())
+            let val_opt: Option<str> = try {
+                Option.Some(vb.to_str()?)
+            } catch {
+                std.Malformed { .. } => fail GitErr { message: "Invalid GIT_CONFIG_COUNT: not valid UTF-8" },
+            }
+            let .Some(raw_val) = move val_opt else {
+                fail GitErr { message: "Invalid GIT_CONFIG_COUNT: not valid UTF-8" }
+            }
+            let trimmed = raw_val.trim()
+            if trimmed.is_empty() {
+                fail GitErr { message: "Invalid GIT_CONFIG_COUNT: '${raw_val}' is not a valid non-negative integer" }
+            }
+            base = try {
+                std.num.parse_u64(trimmed)?
+            } catch {
+                std.Malformed { .. } => fail GitErr { message: "Invalid GIT_CONFIG_COUNT: '${raw_val}' is not a valid non-negative integer" },
+                std.Overflow { .. } => fail GitErr { message: "Invalid GIT_CONFIG_COUNT: '${raw_val}' is out of range" },
+            }
+        }
+    }
+
+    if base > 1_000_000_000u64 {
+        fail GitErr { message: "Invalid GIT_CONFIG_COUNT: out of range" }
+    }
+
+    let out: Vec<str> = []
+    for e in entries {
+        let kb = std.bytes.Bytes.with_capacity(e.key.len())
+        kb.push_bytes(e.key.view_of())
+        let key_opt: Option<str> = try {
+            Option.Some(kb.to_str()?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        let .Some(key) = move key_opt else {
+            continue
+        }
+        if env_key_matches(key, "GIT_DIR")
+            || env_key_matches(key, "GIT_WORK_TREE")
+            || env_key_matches(key, "LANGUAGE")
+            || env_key_matches(key, "LC_ALL")
+            || env_key_matches(key, "GIT_CONFIG_COUNT")
+            || is_overwritten_config_key(key, base)
+        {
+            continue
+        }
+        let vb = std.bytes.Bytes.with_capacity(e.value.len())
+        vb.push_bytes(e.value.view_of())
+        let val_opt: Option<str> = try {
+            Option.Some(vb.to_str()?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        let .Some(val) = move val_opt else {
+            continue
+        }
+        out.push("${key}=${val}")
+    }
+
+    out.push("LANGUAGE=C")
+    out.push("LC_ALL=C")
+    out.push("GIT_CONFIG_COUNT=${base + 5u64}")
+    out.push("GIT_CONFIG_KEY_${base}=core.pager")
+    out.push("GIT_CONFIG_VALUE_${base}=cat")
+    out.push("GIT_CONFIG_KEY_${base + 1u64}=submodule.recurse")
+    out.push("GIT_CONFIG_VALUE_${base + 1u64}=false")
+    out.push("GIT_CONFIG_KEY_${base + 2u64}=status.submoduleSummary")
+    out.push("GIT_CONFIG_VALUE_${base + 2u64}=false")
+    out.push("GIT_CONFIG_KEY_${base + 3u64}=merge.autoStash")
+    out.push("GIT_CONFIG_VALUE_${base + 3u64}=false")
+    out.push("GIT_CONFIG_KEY_${base + 4u64}=diff.submodule")
+    out.push("GIT_CONFIG_VALUE_${base + 4u64}=short")
+    out
+}
+
+/// Run `git` in `repo.cwd` with our safe environment and capture limit.
+/// Never passes `r.stderr` to the caller; fails on truncation or non-zero exit.
+pub fn run_git(repo: RepoInfo, display_cmd: str, args: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { GitErr } {
+    let env = build_git_env()?
+    let cmd = std.sys.command("git")
+    cmd.cwd = repo.cwd.clone()
+    cmd.timeout_ns = 0u64
+    cmd.env = Option.Some(move env)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let res = try {
+        std.sys.run_bytes(cmd, GIT_CAPTURE_LIMIT)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                fail GitErr { message: "git executable not found in PATH" }
+            }
+            fail GitErr { message: "Failed to run git ${display_cmd}" }
+        }
+    }
+    if res.truncated {
+        fail GitErr { message: "git ${display_cmd} output exceeded the ${GIT_CAPTURE_LIMIT}-byte capture limit" }
+    }
+    match res.status {
+        .Code { code } => {
+            if code != 0u8 {
+                fail GitErr { message: "git ${display_cmd} failed (exit ${code})" }
+            }
+        }
+        .Signal { number } => {
+            fail GitErr { message: "git ${display_cmd} failed (signal ${number})" }
+        }
+        .Unknown => {
+            fail GitErr { message: "git ${display_cmd} failed" }
+        }
+    }
+    move res.stdout
+}
+
+/// Decode git output as lossy UTF-8 (U+FFFD for invalid bytes) and strip one trailing LF,
+/// matching GitPython's `_git_text` and `for-each-ref`.
+pub fn decode_git_text(bytes: Vec<u8>) -> str {
+    let s = std.sys.decode_utf8_lossy(bytes)
+    let b = std.bytes.of_str(s)
+    if b.len() > 0u64 && b[b.len() - 1u64] == 10u8 {
+        s[0u64..(b.len() - 1u64)].clone()
+    } else {
+        s
+    }
+}
+
+/// Decode git output as lossy UTF-8 (U+FFFD for invalid bytes) without stripping trailing LF.
+pub fn decode_git_raw(bytes: Vec<u8>) -> str {
+    std.sys.decode_utf8_lossy(bytes)
+}

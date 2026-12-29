@@ -1,0 +1,611 @@
+/// Entrypoint, MCP catalog, strict argument decoding, CLI handling, and stdio loop for brisk-git.
+/// Part 1: 8 read-only Git tools on the shared brisk_mcp_stdio loop.
+namespace brisk_git
+
+pub const SERVER_NAME: str = "brisk-git"
+pub const SERVER_VERSION: str = "0.1.0"
+pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
+
+priv const USAGE: str = "Usage: brisk-git [--transport stdio] [--version]"
+
+priv const SCHEMA_STATUS: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"}},\"required\":[\"repo_path\"],\"type\":\"object\"}"
+
+priv const SCHEMA_DIFF_CTX: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"context_lines\":{\"default\":3,\"description\":\"Number of context lines to show around each change. Must be at least 0. Defaults to 3.\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"repo_path\"],\"type\":\"object\"}"
+
+priv const SCHEMA_DIFF: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"target\":{\"description\":\"A branch, tag, commit SHA or relative revision (HEAD~1) to diff the working tree against, or a revision range (main..feature, main...feature) to diff between\",\"type\":\"string\"},\"context_lines\":{\"default\":3,\"description\":\"Number of context lines to show around each change. Must be at least 0. Defaults to 3.\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"repo_path\",\"target\"],\"type\":\"object\"}"
+
+priv const SCHEMA_DIFF_SUMMARY_IN: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"scope\":{\"description\":\"What to summarize: 'unstaged' (what git_diff_unstaged shows), 'staged' (what git_diff_staged shows), or 'revision' (what git_diff shows for target)\",\"enum\":[\"unstaged\",\"staged\",\"revision\"],\"type\":\"string\"},\"target\":{\"default\":\"\",\"description\":\"Required with scope 'revision', and refused with any other: a branch, tag, commit SHA or relative revision (HEAD~1) to compare the working tree with, or a revision range (main..feature, main...feature)\",\"type\":\"string\"}},\"required\":[\"repo_path\",\"scope\"],\"type\":\"object\"}"
+
+priv const SCHEMA_DIFF_SUMMARY_OUT: str = "{\"$$defs\":{\"FileChange\":{\"description\":\"One changed file and its line counts.\",\"properties\":{\"added\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}],\"description\":\"Lines added; null for a binary file\"},\"deleted\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}],\"description\":\"Lines deleted; null for a binary file\"},\"old_path\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Present only for a file Git reports as renamed or copied: the path it came from\"},\"path\":{\"description\":\"The file's path, relative to the repository root. A byte that is not valid UTF-8 is shown as U+FFFD\",\"type\":\"string\"}},\"required\":[\"path\",\"added\",\"deleted\"],\"title\":\"FileChange\",\"type\":\"object\"}},\"description\":\"The files that changed.\",\"properties\":{\"files\":{\"description\":\"The changed files, in Git's order; empty when nothing changed\",\"items\":{\"$$ref\":\"#/$$defs/FileChange\"},\"type\":\"array\"}},\"required\":[\"files\"],\"title\":\"DiffSummary\",\"type\":\"object\"}"
+
+priv const SCHEMA_LOG: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"max_count\":{\"default\":10,\"description\":\"Maximum number of commits to show. Must be at least 1.\",\"minimum\":1,\"type\":\"integer\"},\"start_timestamp\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Optional: only show commits at or after this time. Omit for no lower bound. Accepts: ISO 8601 format (e.g., '2024-01-15T14:30:25'), relative dates (e.g., '2 weeks ago', 'yesterday'), or absolute dates (e.g., '2024-01-15', 'Jan 15 2024')\"},\"end_timestamp\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Optional: only show commits at or before this time. Omit for no upper bound. Accepts: ISO 8601 format (e.g., '2024-01-15T14:30:25'), relative dates (e.g., '2 weeks ago', 'yesterday'), or absolute dates (e.g., '2024-01-15', 'Jan 15 2024')\"}},\"required\":[\"repo_path\"],\"type\":\"object\"}"
+
+priv const SCHEMA_SHOW: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"revision\":{\"description\":\"The commit to show: a branch, tag, commit SHA or relative revision (HEAD~1). <revision>:<path> shows a file's contents or a directory's listing at that revision\",\"type\":\"string\"}},\"required\":[\"repo_path\",\"revision\"],\"type\":\"object\"}"
+
+priv const SCHEMA_BRANCH: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"},\"branch_type\":{\"description\":\"Whether to list local branches ('local'), remote branches ('remote') or all branches('all').\",\"type\":\"string\"},\"contains\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"The commit sha that branch should contain. Do not pass anything to this param if no commit sha is specified\"},\"not_contains\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"The commit sha that branch should NOT contain. Do not pass anything to this param if no commit sha is specified\"}},\"required\":[\"repo_path\",\"branch_type\"],\"type\":\"object\"}"
+
+priv fn read_only_annotations() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(true),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+}
+
+priv fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let t1 = mcp.Tool.new(
+        "git_status",
+        "Shows the working tree status",
+        mcp.Schema.parse(SCHEMA_STATUS)?,
+    ).with_annotations(read_only_annotations())
+
+    let t2 = mcp.Tool.new(
+        "git_diff_unstaged",
+        "Shows changes in the working directory that are not yet staged",
+        mcp.Schema.parse(SCHEMA_DIFF_CTX)?,
+    ).with_annotations(read_only_annotations())
+
+    let t3 = mcp.Tool.new(
+        "git_diff_staged",
+        "Shows changes that are staged for commit",
+        mcp.Schema.parse(SCHEMA_DIFF_CTX)?,
+    ).with_annotations(read_only_annotations())
+
+    let t4 = mcp.Tool.new(
+        "git_diff",
+        "Shows differences between branches or commits, or across a revision range (main..feature, main...feature)",
+        mcp.Schema.parse(SCHEMA_DIFF)?,
+    ).with_annotations(read_only_annotations())
+
+    let t5 = mcp.Tool.new(
+        "git_diff_summary",
+        "Lists the changed files with their added and deleted line counts, without any file content, for unstaged changes, staged changes, or a revision or revision range. Untracked files are not listed",
+        mcp.Schema.parse(SCHEMA_DIFF_SUMMARY_IN)?,
+    )
+        .with_output_schema(mcp.Schema.parse(SCHEMA_DIFF_SUMMARY_OUT)?)
+        .with_annotations(read_only_annotations())
+
+    let t6 = mcp.Tool.new(
+        "git_log",
+        "Shows the commit log, newest commit first. For the latest commits, pass only repo_path (and optionally max_count). start_timestamp and end_timestamp are optional filters for a date range: omit them unless a specific period is asked for, because a range that holds no commits returns none.",
+        mcp.Schema.parse(SCHEMA_LOG)?,
+    ).with_annotations(read_only_annotations())
+
+    let t7 = mcp.Tool.new(
+        "git_show",
+        "Shows the contents of a commit, or of a file or directory given as <revision>:<path>",
+        mcp.Schema.parse(SCHEMA_SHOW)?,
+    ).with_annotations(read_only_annotations())
+
+    let t8 = mcp.Tool.new(
+        "git_branch",
+        "List Git branches",
+        mcp.Schema.parse(SCHEMA_BRANCH)?,
+    ).with_annotations(read_only_annotations())
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: [move t1, move t2, move t3, move t4, move t5, move t6, move t7, move t8],
+        resources: .Disabled,
+    })?
+}
+
+// --- Strict JSON argument scanner ---
+
+priv struct BadArgs {
+    message: str,
+}
+
+priv fn skip_ws(b: [u8], mut at: u64) {
+    while at < b.len() {
+        let c = b[at]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            at = at + 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn parse_json_string(b: [u8], mut at: u64) -> str fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() || b[at] != 34u8 {
+        fail BadArgs { message: "Input should be a valid string" }
+    }
+    at = at + 1u64
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    while at < b.len() {
+        let c = b[at]
+        if c == 34u8 {
+            at = at + 1u64
+            return try {
+                std.bytes.Bytes.into_str(move out)?
+            } catch {
+                std.Malformed { .. } => fail BadArgs { message: "Invalid UTF-8 in string argument" },
+            }
+        }
+        if c == 92u8 {
+            at = at + 1u64
+            if at >= b.len() {
+                fail BadArgs { message: "Unterminated escape in JSON string" }
+            }
+            let esc = b[at]
+            if esc == 34u8 { out.push_byte(34u8); at = at + 1u64 }
+            else if esc == 92u8 { out.push_byte(92u8); at = at + 1u64 }
+            else if esc == 47u8 { out.push_byte(47u8); at = at + 1u64 }
+            else if esc == 98u8 { out.push_byte(8u8); at = at + 1u64 }
+            else if esc == 102u8 { out.push_byte(12u8); at = at + 1u64 }
+            else if esc == 110u8 { out.push_byte(10u8); at = at + 1u64 }
+            else if esc == 114u8 { out.push_byte(13u8); at = at + 1u64 }
+            else if esc == 116u8 { out.push_byte(9u8); at = at + 1u64 }
+            else if esc == 117u8 {
+                let .Some(cp) = brisk_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
+                    fail BadArgs { message: "Invalid unicode escape in JSON string" }
+                }
+                at = at + 5u64
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    if brisk_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
+                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                            let full = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+                            push_utf8_cp(mut out, full)
+                            at = at + 6u64
+                            continue
+                        }
+                    }
+                    push_utf8_cp(mut out, 0xFFFDu32)
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    push_utf8_cp(mut out, 0xFFFDu32)
+                } else {
+                    push_utf8_cp(mut out, cp)
+                }
+            } else {
+                fail BadArgs { message: "Invalid escape in JSON string" }
+            }
+        } else {
+            out.push_byte(c)
+            at = at + 1u64
+        }
+    }
+    fail BadArgs { message: "Unterminated JSON string" }
+}
+
+priv fn parse_json_opt_string(b: [u8], mut at: u64) -> Option<str> fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at + 4u64 <= b.len()
+        && b[at] == 110u8 && b[at + 1u64] == 117u8 && b[at + 2u64] == 108u8 && b[at + 3u64] == 108u8
+    {
+        at = at + 4u64
+        return .None
+    }
+    .Some(parse_json_string(b, mut at)?)
+}
+
+priv fn parse_json_int(b: [u8], mut at: u64) -> i64 fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+    let neg = false
+    if b[at] == 45u8 {
+        neg = true
+        at = at + 1u64
+    }
+    let start = at
+    let acc = 0u64
+    let overflow = false
+    while at < b.len() && b[at] >= 48u8 && b[at] <= 57u8 {
+        let d = (b[at] - 48u8).to_u64()
+        if acc > 9_223_372_036_854_775_80u64 {
+            overflow = true
+        } else {
+            let next = acc * 10u64 + d
+            if next > 9_223_372_036_854_775_807u64 {
+                overflow = true
+            } else {
+                acc = next
+            }
+        }
+        at = at + 1u64
+    }
+    if at == start {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+    if at < b.len() && (b[at] == 46u8 || b[at] == 101u8 || b[at] == 69u8) {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+    if overflow {
+        fail BadArgs { message: "Integer argument is out of range" }
+    }
+    if neg {
+        0i64 - acc.to_i64()
+    } else {
+        acc.to_i64()
+    }
+}
+
+priv fn skip_json_value(b: [u8], mut at: u64) fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() {
+        fail BadArgs { message: "Unexpected end of JSON arguments" }
+    }
+    let c = b[at]
+    if c == 34u8 {
+        let _ = parse_json_string(b, mut at)?
+    } else if c == 123u8 {
+        at = at + 1u64
+        skip_ws(b, mut at)
+        if at < b.len() && b[at] == 125u8 {
+            at = at + 1u64
+            return
+        }
+        loop {
+            skip_ws(b, mut at)
+            let _ = parse_json_string(b, mut at)?
+            skip_ws(b, mut at)
+            if at >= b.len() || b[at] != 58u8 {
+                fail BadArgs { message: "Malformed JSON object" }
+            }
+            at = at + 1u64
+            skip_json_value(b, mut at)?
+            skip_ws(b, mut at)
+            if at < b.len() && b[at] == 44u8 {
+                at = at + 1u64
+            } else if at < b.len() && b[at] == 125u8 {
+                at = at + 1u64
+                break
+            } else {
+                fail BadArgs { message: "Malformed JSON object" }
+            }
+        }
+    } else if c == 91u8 {
+        at = at + 1u64
+        skip_ws(b, mut at)
+        if at < b.len() && b[at] == 93u8 {
+            at = at + 1u64
+            return
+        }
+        loop {
+            skip_json_value(b, mut at)?
+            skip_ws(b, mut at)
+            if at < b.len() && b[at] == 44u8 {
+                at = at + 1u64
+            } else if at < b.len() && b[at] == 93u8 {
+                at = at + 1u64
+                break
+            } else {
+                fail BadArgs { message: "Malformed JSON array" }
+            }
+        }
+    } else if c == 116u8 {
+        if at + 4u64 > b.len() || b[at + 1u64] != 114u8 || b[at + 2u64] != 117u8 || b[at + 3u64] != 101u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 4u64
+    } else if c == 102u8 {
+        if at + 5u64 > b.len() || b[at + 1u64] != 97u8 || b[at + 2u64] != 108u8 || b[at + 3u64] != 115u8 || b[at + 4u64] != 101u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 5u64
+    } else if c == 110u8 {
+        if at + 4u64 > b.len() || b[at + 1u64] != 117u8 || b[at + 2u64] != 108u8 || b[at + 3u64] != 108u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 4u64
+    } else {
+        let start = at
+        while at < b.len() {
+            let d = b[at]
+            if (d >= 48u8 && d <= 57u8) || d == 45u8 || d == 43u8 || d == 46u8 || d == 101u8 || d == 69u8 {
+                at = at + 1u64
+            } else {
+                break
+            }
+        }
+        if at == start {
+            fail BadArgs { message: "Malformed JSON value" }
+        }
+    }
+}
+
+priv struct ParsedCallArgs {
+    repo_path: Option<str>,
+    context_lines: i64,
+    target: Option<str>,
+    scope: Option<str>,
+    max_count: i64,
+    start_timestamp: Option<str>,
+    end_timestamp: Option<str>,
+    revision: Option<str>,
+    branch_type: Option<str>,
+    contains: Option<str>,
+    not_contains: Option<str>,
+}
+
+priv fn parse_args_object(raw: str, tool_name: str) -> ParsedCallArgs fails { BadArgs } {
+    let b = std.bytes.of_str(raw)
+    let at = 0u64
+    skip_ws(b, mut at)
+    if at >= b.len() || b[at] != 123u8 {
+        fail BadArgs { message: "Arguments must be a JSON object" }
+    }
+    at = at + 1u64
+    let res = ParsedCallArgs {
+        repo_path: .None,
+        context_lines: 3i64,
+        target: .None,
+        scope: .None,
+        max_count: 10i64,
+        start_timestamp: .None,
+        end_timestamp: .None,
+        revision: .None,
+        branch_type: .None,
+        contains: .None,
+        not_contains: .None,
+    }
+    skip_ws(b, mut at)
+    if at < b.len() && b[at] == 125u8 {
+        return res
+    }
+    loop {
+        skip_ws(b, mut at)
+        let key = parse_json_string(b, mut at)?
+        skip_ws(b, mut at)
+        if at >= b.len() || b[at] != 58u8 {
+            fail BadArgs { message: "Expected ':' in arguments object" }
+        }
+        at = at + 1u64
+        if key == "repo_path" {
+            res.repo_path = .Some(parse_json_string(b, mut at)?)
+        } else if key == "context_lines" && (tool_name == "git_diff_unstaged" || tool_name == "git_diff_staged" || tool_name == "git_diff") {
+            res.context_lines = parse_json_int(b, mut at)?
+        } else if key == "target" && (tool_name == "git_diff" || tool_name == "git_diff_summary") {
+            res.target = .Some(parse_json_string(b, mut at)?)
+        } else if key == "scope" && tool_name == "git_diff_summary" {
+            res.scope = .Some(parse_json_string(b, mut at)?)
+        } else if key == "max_count" && tool_name == "git_log" {
+            res.max_count = parse_json_int(b, mut at)?
+        } else if key == "start_timestamp" && tool_name == "git_log" {
+            res.start_timestamp = parse_json_opt_string(b, mut at)?
+        } else if key == "end_timestamp" && tool_name == "git_log" {
+            res.end_timestamp = parse_json_opt_string(b, mut at)?
+        } else if key == "revision" && tool_name == "git_show" {
+            res.revision = .Some(parse_json_string(b, mut at)?)
+        } else if key == "branch_type" && tool_name == "git_branch" {
+            res.branch_type = .Some(parse_json_string(b, mut at)?)
+        } else if key == "contains" && tool_name == "git_branch" {
+            res.contains = parse_json_opt_string(b, mut at)?
+        } else if key == "not_contains" && tool_name == "git_branch" {
+            res.not_contains = parse_json_opt_string(b, mut at)?
+        } else {
+            skip_json_value(b, mut at)?
+        }
+        skip_ws(b, mut at)
+        if at < b.len() && b[at] == 44u8 {
+            at = at + 1u64
+        } else if at < b.len() && b[at] == 125u8 {
+            at = at + 1u64
+            break
+        } else {
+            fail BadArgs { message: "Expected ',' or '}' in arguments object" }
+        }
+    }
+    res
+}
+
+priv fn make_tool_error(message: str) -> mcp.Tool.Result {
+    mcp.Tool.Result.error(filter_error_text(message))
+}
+
+priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let parsed_opt: Option<ParsedCallArgs> = try {
+        Option.Some(parse_args_object(call.arguments_raw, call.name)?)
+    } catch {
+        BadArgs { message } => return make_tool_error("Invalid arguments: ${message}"),
+    }
+    let .Some(args) = move parsed_opt else {
+        return make_tool_error("Invalid arguments")
+    }
+    let .Some(repo_path) = move args.repo_path else {
+        return make_tool_error("Missing required argument: repo_path")
+    }
+
+    if call.name == "git_diff_summary" {
+        let .Some(scope) = move args.scope else {
+            return make_tool_error("Missing required argument: scope")
+        }
+        let target = match move args.target {
+            .Some(t) => move t,
+            .None => "",
+        }
+        let json_opt: Option<str> = try {
+            Option.Some(cmd_git_diff_summary(repo_path, scope, target)?)
+        } catch {
+            GitErr { message } => return make_tool_error(message),
+        }
+        let .Some(json_text) = move json_opt else {
+            return make_tool_error("Internal error")
+        }
+        let obj = try {
+            mcp.JsonObject.parse(json_text)?
+        } catch {
+            mcp.Error { message, .. } => return make_tool_error("Internal JSON error: ${message}"),
+        }
+        return mcp.Tool.Result {
+            content: [.Text(move json_text)],
+            structured: .Some(move obj),
+            status: .Ok,
+        }
+    }
+
+    let text_opt: Option<str> = try {
+        if call.name == "git_status" {
+            Option.Some(cmd_git_status(repo_path)?)
+        } else if call.name == "git_diff_unstaged" {
+            Option.Some(cmd_git_diff_unstaged(repo_path, args.context_lines)?)
+        } else if call.name == "git_diff_staged" {
+            Option.Some(cmd_git_diff_staged(repo_path, args.context_lines)?)
+        } else if call.name == "git_diff" {
+            let .Some(target) = move args.target else {
+                return make_tool_error("Missing required argument: target")
+            }
+            Option.Some(cmd_git_diff(repo_path, target, args.context_lines)?)
+        } else if call.name == "git_log" {
+            Option.Some(cmd_git_log(repo_path, args.max_count, args.start_timestamp, args.end_timestamp)?)
+        } else if call.name == "git_show" {
+            let .Some(revision) = move args.revision else {
+                return make_tool_error("Missing required argument: revision")
+            }
+            Option.Some(cmd_git_show(repo_path, revision)?)
+        } else if call.name == "git_branch" {
+            let .Some(branch_type) = move args.branch_type else {
+                return make_tool_error("Missing required argument: branch_type")
+            }
+            Option.Some(cmd_git_branch(repo_path, branch_type, args.contains, args.not_contains)?)
+        } else {
+            return make_tool_error("Unknown tool: ${call.name}")
+        }
+    } catch {
+        GitErr { message } => return make_tool_error(message),
+    }
+    let .Some(text) = move text_opt else {
+        return make_tool_error("Internal error")
+    }
+    mcp.Tool.Result {
+        content: [.Text(move text)],
+        structured: .None,
+        status: .Ok,
+    }
+}
+
+// --- CLI argument parsing ---
+
+priv enum CliAction {
+    Version,
+    Run,
+    Error { message: str },
+}
+
+priv fn validate_transport(val: str) -> Option<str> {
+    if val == "stdio" {
+        .None
+    } else if val == "streamable-http" {
+        .Some("HTTP transport (streamable-http) is not supported by brisk-git; use stdio.")
+    } else if val.trim().is_empty() {
+        .Some("--transport needs a value: stdio. ${USAGE}")
+    } else {
+        .Some("Unknown transport '${val}': only stdio is supported. ${USAGE}")
+    }
+}
+
+priv fn parse_cli_args(args: [str]) -> CliAction {
+    let show_version = false
+    let seen_transport = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        // Refuse --repository / -r immediately at start; never start and ignore confinement.
+        if arg == "--repository"
+            || arg.starts_with("--repository=")
+            || arg == "-r"
+            || arg.starts_with("-r=")
+            || (arg.starts_with("-r") && arg.len() > 2u64)
+        {
+            return .Error {
+                message: "--repository is not implemented yet in brisk-git; refusing to start without repository confinement.",
+            }
+        } else if arg == "--version" || arg == "-V" {
+            if show_version {
+                return .Error { message: "Repeated option '${arg}'. ${USAGE}" }
+            }
+            show_version = true
+            i = i + 1u64
+        } else if arg == "--transport" {
+            if i + 1u64 >= args.len() {
+                return .Error { message: "--transport needs a value: stdio. ${USAGE}" }
+            }
+            if validate_transport(args[i + 1u64]) is .Some(msg) {
+                return .Error { message: move msg }
+            }
+            seen_transport = true
+            i = i + 2u64
+        } else if arg.starts_with("--transport=") {
+            let val = arg[12u64..arg.len()]
+            if validate_transport(val) is .Some(msg) {
+                return .Error { message: move msg }
+            }
+            seen_transport = true
+            i = i + 1u64
+        } else {
+            return .Error { message: "Unknown option '${arg}'. ${USAGE}" }
+        }
+    }
+    if show_version {
+        if seen_transport {
+            return .Error { message: "'--version' cannot be combined with '--transport'. ${USAGE}" }
+        }
+        return .Version
+    }
+    .Run
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Threads, std.sys.Process, std.sys.Fs } {
+    let args = std.os.args()
+    match parse_cli_args(args.view_of()) {
+        .Version => {
+            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-git ${COMPAT_OFFICIAL_VERSION})")
+            return 0u8
+        }
+        .Error { message } => {
+            return brisk_mcp_stdio.fail_stderr(message, 1u8)
+        }
+        .Run => {}
+    }
+
+    let catalog_opt: Option<mcp.Catalog> = try {
+        Option.Some(build_catalog()?)
+    } catch {
+        mcp.Error { message, .. } => {
+            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
+        }
+    }
+    let .Some(catalog) = move catalog_opt else {
+        return 1u8
+    }
+    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
+        return 1u8
+    }
+
+    let exit_code: u8 = loop {
+        match lp.next_event() {
+            .Done { code } => break code,
+            .Event { event } => {
+                if event is .CallTool { call } {
+                    let result = handle_tool_call(call)
+                    let _ = lp.reply_tool(call.id, move result)
+                }
+                if lp.finish_event([]) is .Some(code) {
+                    break code
+                }
+            }
+        }
+    }
+    lp.finish(exit_code)
+}
