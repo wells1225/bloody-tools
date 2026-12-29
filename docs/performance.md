@@ -20,11 +20,28 @@ The memory, process and shutdown rows use the alternating workload. Job commit a
 
 With two seconds between calls, repeat switches fell from 46.55 to 2.23 ms across six pairs of four calls. With eight seconds between calls, both limits needed cold starts. The five-second idle timers had expired. Medians were 52.4 and 51.0 ms across five pairs.
 
-### Two servers launched with `npx`
+### One JSON lookup
+
+On Windows 11 x64 with a Ryzen 7 9800X3D and 32 GiB of RAM, reading `/build/name` from a small JSON file took a median **5.24 ms** with Brisk and **29.07 ms** with Node 24.20.0. Each program ran once before 45 checked trials that included startup, output and exit. A running `brisk rpc` session returned the same field in a median **165 µs** across 4,500 checked requests.
+
+## Two servers launched with `npx`
 
 On a Windows 11 x64 PC with a Ryzen 7 9800X3D and 32 GiB of RAM, [setup](setup.md) indexed `echo` from `@modelcontextprotocol/server-everything` 2.5.1 and `read_graph` from `@modelcontextprotocol/server-memory` 2.2.4. These tests used Node 24.20.0, npm 11.19.0 and a populated npm cache.
 
-After listing tools, two directly connected servers used **332.0 MiB** of private memory across eight processes (330.4 to 333.0 MiB). Brisk listed the selected tools without starting either server. Brisk and its console host used **2,172 KiB** together (2,160 to 2,172 KiB). These are medians from five alternating pairs. Each sample included the entire process tree three seconds after discovery. To save that memory, the client must stop launching the original servers separately.
+### Idle memory on 0.5.0
+
+Three sets of direct connections and three Brisk sessions ran side by side, each using the same two tools. After listing tools, nothing called them again. Each sample included the whole process tree. Figures are medians of the three sets, with the range in brackets.
+
+| Time after listing | Two direct servers, eight processes | Brisk and its console host |
+| --- | ---: | ---: |
+| 3 seconds | 332.1 MiB [331.2, 332.7] | 2.17 MiB [2.16, 2.19] |
+| 60 seconds | 259.6 MiB [259.6, 261.7] | 2.04 MiB [2.04, 2.05] |
+
+Direct servers release some memory after starting, so the one-minute figure describes servers left idle. Brisk listed the selected tools without starting either server. To save that memory, the client must stop launching the original servers separately.
+
+### Switching and memory on 0.4.0
+
+The results below were measured on 0.4.0. On that version, five alternating pairs sampled three seconds after listing tools gave 332.0 MiB for the direct connections and 2,172 KiB for Brisk and its console host.
 
 Setup set `max_live` to 2. Both servers stayed open after their first calls. Changing only that setting to 1 saved memory but required a fresh launch on every switch.
 
@@ -38,10 +55,6 @@ Setup set `max_live` to 2. Both servers stayed open after their first calls. Cha
 Four matched pairs rotated the profile order and starting server. Each session checked eight replies. Calls three through eight gave 24 repeat switches per setting. Memory includes Brisk, server processes and console hosts three seconds after the last call. With one server open, the total depended on which server ran last.
 
 In a separate session with both servers open, ten immediate repeats of the same tool took a median 0.52 ms. After 64 seconds without a request, both servers had closed. Their next calls took 971 ms and 915 ms. Closing the session left no helpers running.
-
-### One JSON lookup
-
-On the same PC, reading `/build/name` from a small JSON file took a median **5.24 ms** with Brisk and **29.07 ms** with Node 24.20.0. Each program ran once before 45 checked trials that included startup, output and exit. A running `brisk rpc` session returned the same field in a median **165 µs** across 4,500 checked requests.
 
 ## Brisk 0.3.0 results
 

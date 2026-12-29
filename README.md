@@ -4,7 +4,7 @@
 
 AI coding agents keep every connected tool server running. Brisk opens a server when your agent needs it and closes it when idle. You also get fast tools for finding files, searching text, and working with data.
 
-[On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory three seconds after listing tools was 332.0 MiB for the direct connections and 2,172 KiB for Brisk and its console host.
+[On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory one minute after listing tools was 259.6 MiB for the direct connections and 2.04 MiB for Brisk and its console host.
 
 ## Install
 

@@ -59,6 +59,8 @@ brisk --catalog /etc/brisk/catalog-v1.json help gateway__screen.record_status
 
 A catalog is executable configuration. Protect it as carefully as the programs it names. It includes absolute paths, allow lists, and cached schemas. Do not use a catalog supplied by an untrusted checkout. Do not copy a Windows catalog onto a Linux server.
 
+If a running server announces that its tools changed, Brisk returns the reply it was waiting for. Before the next call to that server, it lists the tools again. It refuses the call if an allowed tool no longer matches the catalog, or if the server announces another change during each of three listings.
+
 Indexing creates a new file. It refuses an existing destination. After an upgrade, index to a new path, inspect changed names, permissions, and schemas, then point the client at the new file and restart its session. Keep the previous path for rollback.
 
 ## Call a specialist

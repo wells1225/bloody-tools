@@ -6,6 +6,24 @@ If you have no other servers, paste the printed command for Claude Code or Codex
 
 By default, Brisk uses the working directory the client gives the server. Claude Code starts it in the project and Codex uses the thread directory. Every request stays relative to that one root. For a client with a different working directory, use `brisk setup --root DIR` to pin a project. That path then applies in every session using this entry.
 
+## Popular servers checked with Brisk on Windows
+
+On 29 December 2026, each of these answered a call, closed after about a minute without one, and answered again with Brisk 0.5.0.
+
+| Server | Package | Tool called |
+| --- | --- | --- |
+| Filesystem | `@modelcontextprotocol/server-filesystem` | `read_text_file` |
+| Context7 | `@upstash/context7-mcp` | `resolve-library-id` |
+| Memory | `@modelcontextprotocol/server-memory` | `create_entities`, `read_graph` |
+| Fetch | `mcp-server-fetch` | `fetch` |
+| Git | `mcp-server-git` | `git_log` |
+| Time | `mcp-server-time` | `get_current_time` |
+| Sequential Thinking | `@modelcontextprotocol/server-sequential-thinking` | `sequentialthinking` |
+| Chrome DevTools | `chrome-devtools-mcp` | `list_pages` |
+| Playwright | `@playwright/mcp` | `browser_navigate` |
+
+The two browser servers ran headless with a temporary profile on a PC with Google Chrome installed. Setup closes each `npx` or `uvx` server after about a minute without a call, so an open browser page is lost then. If you need a page to stay open between calls, keep that server connected directly.
+
 ## Choose tools in a terminal
 
 1. Check the numbered servers and the workspace. Setup lists unsupported servers separately with a reason. Listing starts no programs.
