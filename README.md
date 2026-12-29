@@ -1,6 +1,6 @@
 # Brisk
 
-Brisk runs your existing local MCP tools on demand. One Rust executable lists the tools you choose, starts a server on its first call, and closes it when you switch servers or leave it idle. Brisk also searches code, reads logs, edits files, and queries JSON without a server.
+Brisk runs your existing local MCP tools on demand. One Rust executable lists the tools you choose and starts each server on its first call. Brisk also searches code, reads logs, edits files, and queries JSON without a server.
 
 ## Connect your MCP servers
 
@@ -9,7 +9,9 @@ Brisk runs your existing local MCP tools on demand. One Rust executable lists th
 3. Choose trusted servers from Claude Code or Codex, select the tools you want, and confirm. A launcher such as `npx` can download and run code.
 4. Copy the printed entry into your client, restore any required environment variables, and test a tool. Back up the original entries before removing them to free memory.
 
-Setup leaves your client settings unchanged. See [setup options](docs/setup.md) for other clients, scripts, and updates. A server restart adds [latency](docs/performance.md) and can lose session state. Keep servers that need a persistent login or an open page connected directly.
+Setup leaves your client settings unchanged. See [setup options](docs/setup.md) for other clients, scripts, and updates.
+
+With these settings, Brisk keeps up to four chosen servers open for [faster switching](docs/performance.md). Each closes after its idle time. Keep servers that need a persistent login or an open page connected directly.
 
 ## Try the packaged executable
 
