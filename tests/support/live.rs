@@ -103,10 +103,11 @@ fn reuse_and_failure() {
 
     let mut s = Session::new(2, &[("a", "with-helper", 10000), ("b", "", 10000)]);
     let a = s.echo("a");
+    s.echo("b");
     let reply = s.call("b__hang");
     assert_eq!(reply["error"]["code"], "timeout", "{reply}");
     assert_eq!(reply["error"]["outcome_unknown"], true);
-    assert_eq!(s.events("b"), "start\nhang\n");
+    assert_eq!(s.events("b"), "start\necho\nhang\n");
     s.unlocked("b/helper.lock");
     assert_eq!(a, s.echo("a"));
     s.close();
@@ -138,8 +139,13 @@ fn eviction() {
     s.close();
 }
 
-fn ended_entry(mode: &str) {
-    let mut s = Session::new(2, &[("a", "", 10000), ("b", mode, 200), ("c", "", 10000)]);
+fn ended_entry(mode: &str, next: &str) {
+    let idle = if mode == "exit-with-helper" {
+        10000
+    } else {
+        200
+    };
+    let mut s = Session::new(2, &[("a", "", 10000), ("b", mode, idle), ("c", "", 10000)]);
     let a = s.echo("a");
     assert_eq!(s.call("b__echo")["ok"], true);
     if mode == "exit-with-helper" {
@@ -152,13 +158,15 @@ fn ended_entry(mode: &str) {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    s.echo("c");
+    s.dir.file("b/mode", "");
+    s.echo(next);
     assert_eq!(a, s.echo("a"));
     if mode == "exit-with-helper" {
         s.unlocked("b/helper.lock");
     }
-    s.dir.file("b/mode", "");
-    s.echo("b");
+    if next != "b" {
+        s.echo("b");
+    }
     assert_eq!(s.events("b").matches("start").count(), 2);
     s.close();
 }
@@ -183,8 +191,9 @@ fn shutdown(aliases: &[&str]) -> Duration {
 pub(super) fn test() {
     reuse_and_failure();
     eviction();
-    ended_entry("");
-    ended_entry("exit-with-helper");
+    ended_entry("", "c");
+    ended_entry("exit-with-helper", "c");
+    ended_entry("exit-with-helper", "b");
     let one = shutdown(&["a"]);
     let many = shutdown(&["a", "b", "c", "d", "e"]);
     assert!(

@@ -593,7 +593,10 @@ impl Backends {
         }
         let mut live = self.live.borrow_mut();
         let request = Request::Call(tool.into(), args);
-        let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
+        let (request, previous) = if let Some(i) = live
+            .iter()
+            .position(|(name, client)| name == alias && client.running())
+        {
             let entry = live.remove(i);
             match entry.1.request(request) {
                 Delivery::Delivered(value) => {
