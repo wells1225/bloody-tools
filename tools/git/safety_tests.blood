@@ -117,8 +117,12 @@ test "redact_urls_in gives the official results" {
     }
 }
 
+priv fn setting(key: str, value: str) -> ConfigEntry {
+    ConfigEntry { key: key.clone(), value: value.clone() }
+}
+
 priv fn remote_url(value: str) -> ConfigEntry {
-    ConfigEntry { value: value.clone(), base: Option.None }
+    setting("remote.o.url", value)
 }
 
 test "only addresses git_remote withholds are collected, longest first" {
@@ -135,18 +139,38 @@ test "only addresses git_remote withholds are collected, longest first" {
 test "an address behind two transports or split by a rewrite is collected" {
     assert withheld_helper_addresses([remote_url("foo::http::tok@h")]) == ["tok@h"]
     // The base alone, when no remote uses the rewrite.
-    let base = [ConfigEntry { value: "al:", base: rewrite_base("url.http::tok@h/.pushinsteadof") }]
+    let base = [setting("url.http::tok@h/.pushinsteadof", "al:")]
     assert withheld_helper_addresses(base) == ["tok@h/"]
     let split = [
         remote_url("al:tok@h"),
-        ConfigEntry { value: "al:", base: rewrite_base("url.http::.insteadof") },
+        setting("url.http::.insteadof", "al:"),
     ]
     assert withheld_helper_addresses(split) == ["tok@h"]
 }
 
+test "a remote's name is an address too, also through a rewrite" {
+    assert withheld_helper_addresses([setting("remote.http::tok@h/r.git.promisor", "true")]) == ["tok@h/r.git"]
+    assert withheld_helper_addresses([setting("extensions.partialclone", "http::tok@h")]) == ["tok@h"]
+    let split = [setting("remote.al:tok@h/r.git.promisor", "true"), setting("url.http::.insteadof", "al:")]
+    assert withheld_helper_addresses(split) == ["tok@h/r.git"]
+    // Settings that hold no address add none.
+    let others = [setting("remote.o.fetch", "+refs/heads/*:refs/remotes/o/*"), setting("remote.pushdefault", "x::y")]
+    assert withheld_helper_addresses(others).is_empty()
+}
+
+test "the parts of a remote setting's key are told apart" {
+    assert remote_name("remote.o.url") == Option.Some("o")
+    assert remote_name("remote.http::t@h/r.git.vcs") == Option.Some("http::t@h/r.git")
+    assert remote_name("remote.pushdefault") is .None
+    assert remote_name("remote..url") is .None
+    assert remote_name("url.x.insteadof") is .None
+    assert is_remote_url("remote.o.pushurl") && !is_remote_url("remote.url") && !is_remote_url("remote.o.vcs")
+    assert names_with_vcs([setting("remote.a.b.vcs", "http"), setting("remote.c.url", "x")]) == ["a.b"]
+}
+
 test "an address git can repeat in pieces is recognized" {
     assert !can_be_repeated_in_pieces("tok@host/r.git")
-    for address in ["sh -c tok", "a\tb", "a\nb", "a\u{1}b", "a\u{7f}b", "a%41", "a\u{fffd}b", "x".repeat(1_001u64)] {
+    for address in ["sh -c tok", "a\tb", "a\nb", "a\u{1}b", "a\u{7f}b", "a%41", "a\u{fffd}b", "a'b", "a!b", "x".repeat(1_001u64)] {
         assert can_be_repeated_in_pieces(address)
     }
 }
@@ -157,11 +181,29 @@ test "URLs are hidden before short addresses can split them" {
 
 test "a remote line that cannot be read is withheld, and the longest name wins" {
     let names = ["c", "c\td"]
-    assert redact_remote_line(names, "c\td\thttps://u:p@h/r (fetch)") == "c\td\thttps://<redacted>@h/r (fetch)"
-    assert redact_remote_line(names, "c\thttps://u:p@h/r (fetch) [blob:none]") == "c\thttps://<redacted>@h/r (fetch) [blob:none]"
-    assert redact_remote_line(names, "c\tno-direction") == REDACTED
-    assert redact_remote_line(names, "unknown\thttps://u:p@h/r (fetch)") == REDACTED
-    assert redact_remote_line(names, "ss@h/r (fetch)") == REDACTED
+    assert redact_remote_line(names, [], "c\td\thttps://u:p@h/r (fetch)") == "c\td\thttps://<redacted>@h/r (fetch)"
+    assert redact_remote_line(names, [], "c\thttps://u:p@h/r (fetch) [blob:none]") == "c\thttps://<redacted>@h/r (fetch) [blob:none]"
+    assert redact_remote_line(names, [], "c\tno-direction") == REDACTED
+    assert redact_remote_line(names, [], "unknown\thttps://u:p@h/r (fetch)") == REDACTED
+    assert redact_remote_line(names, [], "ss@h/r (fetch)") == REDACTED
+}
+
+test "a remote's name hides its credential, and a remote with vcs its whole URL" {
+    assert redact_remote_line(["http::tok@h/r"], [], "http::tok@h/r\thttps://h/r (fetch)") == "http::<redacted>\thttps://h/r (fetch)"
+    assert redact_remote_line(["a\thttps://u:p@h"], [], "a\thttps://u:p@h\thttps://h/r (push)") == "a\thttps://<redacted>@h\thttps://h/r (push)"
+    assert redact_remote_line(["c", "c\td"], ["c"], "c\ttok@h/r (fetch) [blob:none]") == "c\t<redacted> (fetch) [blob:none]"
+    assert redact_remote_line(["c", "c\td"], ["c"], "c\td\ttok@h/r (fetch)") == "c\td\t<redacted> (fetch)"
+    assert redact_remote_line(["c", "cc"], ["c"], "cc\tx@h/r (fetch)") == "cc\tx@h/r (fetch)"
+}
+
+test "git's trace switches are recognized" {
+    for key in ["GIT_TRACE", "GIT_TRACE2_EVENT", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"] {
+        assert is_trace_switch(key)
+    }
+    for key in ["GIT_TRAC", "GIT_DIR", "XGIT_TRACE", "GIT_CURL_VERBOSE2"] {
+        assert !is_trace_switch(key)
+    }
+    assert is_trace_switch("git_trace") == is_windows()
 }
 
 test "a text is cut on a character boundary" {
@@ -200,12 +242,33 @@ test "names that Windows opens under another name are recognized" {
     }
 }
 
+test "a path with a part `.` or `..` left in it is recognized" {
+    for path in [".", "..", "/r/.", "/r/..", "/r/./x", "/r/missing/../../other", "../x", "r/missing/.."] {
+        assert has_dot_part(path)
+    }
+    for path in ["/", "/r", "/r/", "/r//x", "/r/.git/..x", "/r/x..", "/r/.../x", "/r/a.b"] {
+        assert !has_dot_part(path)
+    }
+    // Elsewhere a backslash is a letter like any other.
+    for path in ["C:\\r\\.", "C:\\r\\..", "C:\\r\\.\\x", "C:\\r\\missing\\..\\..\\other", "C:\\r/..\\x", "\\\\.\\C:\\r"] {
+        assert has_dot_part(path) == is_windows()
+    }
+    for path in ["C:\\r\\.git", "C:\\r\\..x\\y..", "\\\\nas\\share\\r", "\\\\?\\C:\\r"] {
+        assert !has_dot_part(path)
+    }
+}
+
 test "only the root's own computer is asked about a network path" {
     if is_windows() {
         assert may_ask_about("C:\\r", "D:\\x")
+        assert may_ask_about("C:\\r", "C:\\??\\x")
         assert !may_ask_about("C:\\r", "\\\\nas\\share")
         assert !may_ask_about("C:\\r", "//nas/share")
         assert !may_ask_about("\\\\nas\\share", "\\\\other\\share")
         assert may_ask_about("\\\\nas\\share", "//NAS/share/r")
+        for path in ["\\??\\UNC\\nas\\share", "/??/UNC/nas/share", "\\??/C:\\r", "/??\\"] {
+            assert !may_ask_about("C:\\r", path)
+            assert !may_ask_about("\\\\nas\\share", path)
+        }
     }
 }

@@ -247,6 +247,38 @@ priv fn rstrip_crlf(s: str) -> str {
     s[0u64..end].clone()
 }
 
+/// The folder git keeps the shared data of the git directory `d` in, read from `commondir` as git
+/// reads it but not looked up yet. None when git cannot use what is written there.
+priv fn common_dir_of(d: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("GIT_COMMON_DIR") is .Some(v) {
+        return if v.is_empty() { Option.None } else { Option.Some(move v) }
+    }
+    let cdf = path_join(d, "commondir")
+    let .Some(raw) = read_file_prefix(cdf, 1_048_576u64) else {
+        return if lexists(cdf) { Option.None } else { Option.Some(d.clone()) }
+    }
+    let text_opt: Option<str> = try {
+        Option.Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    let .Some(text) = move text_opt else {
+        return Option.None
+    }
+    let rel = rstrip_crlf(text)
+    if rel.is_empty() || path_has_nul(rel) {
+        return Option.None
+    }
+    if is_win_rooted_without_drive(rel) {
+        // Git starts such a path at the top of the drive, not in `d`.
+        return match extract_win_drive_prefix(d) {
+            .Some(drive) => Option.Some("${drive}${rel}"),
+            .None => Option.None,
+        }
+    }
+    Option.Some(path_join(d, rel))
+}
+
 /// Match GitPython's `git.repo.fun.is_git_dir(d)`.
 priv fn is_git_dir(d: str) -> bool needs { std.sys.Fs, std.sys.Env } {
     if !is_dir_follow(d) {
@@ -271,41 +303,10 @@ priv fn is_git_dir(d: str) -> bool needs { std.sys.Fs, std.sys.Env } {
         return false
     }
 
-    let common_dir = match std.sys.Env.var("GIT_COMMON_DIR") {
-        .Some(v) => {
-            if v.is_empty() {
-                return false
-            }
-            move v
-        }
-        .None => {
-            let cdf = path_join(d, "commondir")
-            match read_file_prefix(cdf, 1_048_576u64) {
-                .Some(raw) => {
-                    let text_opt: Option<str> = try {
-                        Option.Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?)
-                    } catch {
-                        std.Malformed { .. } => Option.None,
-                    }
-                    let .Some(text) = move text_opt else {
-                        return false
-                    }
-                    let rel = rstrip_crlf(text)
-                    if rel.is_empty() {
-                        return false
-                    }
-                    let joined = path_join(d, rel)
-                    try { std.sys.Fs.resolve(joined)? } catch { std.sys.IoError { .. } => joined, }
-                }
-                .None => {
-                    if lexists(cdf) {
-                        return false
-                    }
-                    d.clone()
-                }
-            }
-        }
+    let .Some(named) = common_dir_of(d) else {
+        return false
     }
+    let common_dir = try { std.sys.Fs.resolve(named)? } catch { std.sys.IoError { .. } => named, }
 
     let object_dir = match std.sys.Env.var("GIT_OBJECT_DIRECTORY") {
         .Some(v) => move v,
@@ -458,6 +459,42 @@ priv fn absolute_path(repo_path: str) -> str needs { std.sys.Fs } fails { GitErr
     }
 }
 
+/// What `<abs_path>/.git` (a file or a folder) opens, or None when git goes on to `abs_path` itself.
+priv fn open_dot_git(abs_path: str, repo_path: str) -> Option<RepoInfo> needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    let dotgit = path_join(abs_path, ".git")
+    if find_worktree_git_dir(dotgit) is .Some(rel_gitdir) {
+        let resolved_gd = path_join(abs_path, rel_gitdir)
+        if is_git_dir(resolved_gd) {
+            return Option.Some(RepoInfo { cwd: abs_path.clone(), git_dir: resolved_gd, is_bare: false })
+        }
+        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+    }
+    if lexists(dotgit) && !is_dir_follow(dotgit) {
+        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+    }
+    if is_dir_follow(dotgit) && is_git_dir(dotgit) {
+        return Option.Some(RepoInfo { cwd: abs_path.clone(), git_dir: dotgit, is_bare: false })
+    }
+    Option.None
+}
+
+/// The working folder that the git directory of a linked worktree names, as written there. None
+/// when `git_dir` is no such directory.
+priv fn linked_worktree_of(git_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let gitdir_file = path_join(git_dir, "gitdir")
+    if !is_file_follow(gitdir_file) || !is_file_follow(path_join(git_dir, "commondir")) {
+        return Option.None
+    }
+    if std.sys.Env.var("GIT_WORK_TREE") is .Some(wt) {
+        return Option.Some(if wt.is_empty() { git_dir.clone() } else { wt })
+    }
+    let .Some(raw) = read_file_prefix(gitdir_file, 1_048_576u64) else {
+        return Option.Some(git_dir.clone())
+    }
+    let named = std.sys.decode_utf8_lossy(raw).trim().clone()
+    Option.Some(if named.is_empty() { git_dir.clone() } else { path_parent(path_join(git_dir, named)) })
+}
+
 /// Open a repository literally (no `~`/`$NAME` expansion, no parent-directory search),
 /// matching `_LiteralRepo(Path(repo_path).absolute(), expand_vars=False)`.
 pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
@@ -471,40 +508,17 @@ pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } f
     }
 
     // 1. Check `<abs_path>/.git` (file gitlink or directory).
-    let dotgit = path_join(abs_path, ".git")
-    if find_worktree_git_dir(dotgit) is .Some(rel_gitdir) {
-        let resolved_gd = path_join(abs_path, rel_gitdir)
-        if is_git_dir(resolved_gd) {
-            return RepoInfo { cwd: abs_path, git_dir: resolved_gd, is_bare: false }
-        }
-        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
-    }
-    if lexists(dotgit) && !is_dir_follow(dotgit) {
-        fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
-    }
-    if is_dir_follow(dotgit) && is_git_dir(dotgit) {
-        return RepoInfo { cwd: abs_path, git_dir: dotgit, is_bare: false }
+    if open_dot_git(abs_path, repo_path)? is .Some(repo) {
+        return repo
     }
 
     // 2. Check `<abs_path>` itself as a git dir (bare repo, `.git` dir, or worktree admin dir).
+    // `check_repo_path` limits where this step leads.
     if is_git_dir(abs_path) {
-        if is_file_follow(path_join(abs_path, "gitdir")) && is_file_follow(path_join(abs_path, "commondir")) {
-            let wt_cwd = match std.sys.Env.var("GIT_WORK_TREE") {
-                .Some(wt) => if !wt.is_empty() { wt } else { abs_path.clone() },
-                .None => {
-                    match read_file_prefix(path_join(abs_path, "gitdir"), 1_048_576u64) {
-                        .Some(raw) => {
-                            let s = std.sys.decode_utf8_lossy(raw).trim().clone()
-                            if s.is_empty() {
-                                abs_path.clone()
-                            } else {
-                                let full_gf = path_join(abs_path, s)
-                                path_parent(full_gf)
-                            }
-                        }
-                        .None => abs_path.clone(),
-                    }
-                }
+        if linked_worktree_of(abs_path) is .Some(named) {
+            let wt_cwd = match resolve_path(named) {
+                .Some(resolved) => resolved,
+                .None => named,
             }
             return RepoInfo { cwd: wt_cwd, git_dir: abs_path, is_bare: false }
         }
@@ -518,6 +532,11 @@ pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } f
     }
 
     fail GitErr { message: "Not a valid Git repository: ${repo_path}" }
+}
+
+/// Git's own trace switches. They write settings, addresses included, to stderr in shell quotes.
+priv fn is_trace_switch(key: str) -> bool {
+    env_key_matches(first_chars(key, 9u64), "GIT_TRACE") || env_key_matches(key, "GIT_CURL_VERBOSE")
 }
 
 priv fn env_key_matches(k: str, target: str) -> bool {
@@ -547,6 +566,7 @@ priv fn is_overwritten_config_key(k: str, base: u64) -> bool {
 ///   from the opened repository (matching GitPython's `_LiteralRepo`).
 /// - Replaces `GIT_CEILING_DIRECTORIES` (see `ceiling_for`), so git never answers from a parent
 ///   repository when it does not accept the one in `cwd`.
+/// - Strips git's trace switches (see `is_trace_switch`).
 /// - Sets `LANGUAGE=C` and `LC_ALL=C`.
 /// - Appends the 5 `OUTPUT_CONFIG` entries after any existing `GIT_CONFIG_COUNT` entries.
 /// - Fails cleanly if `GIT_CONFIG_COUNT` is set to a non-numeric or negative value.
@@ -612,6 +632,7 @@ priv fn build_git_env(cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fa
             || env_key_matches(key, "LANGUAGE")
             || env_key_matches(key, "LC_ALL")
             || env_key_matches(key, "GIT_CONFIG_COUNT")
+            || is_trace_switch(key)
             || is_overwritten_config_key(key, base)
         {
             continue

@@ -51,21 +51,24 @@ At the start:
 
 - A subfolder is accepted and means the repository it belongs to. A link is followed once, at the start.
 - `brisk-git` remembers the resolved path and the identity the file system gives that folder.
-- It does not start (one line on stderr, exit `1`) if the path does not exist, is not in a repository, is inside a `.git` folder, has no folder identity, or has a parent path with a list separator (`;` on Windows, `:` elsewhere).
+- It does not start (one line on stderr, exit `1`) if the path does not exist, is not in a repository, is inside a `.git` folder, has no folder identity, or has a list separator (`;` on Windows, `:` elsewhere) in its own path.
 
 Before each tool call:
 
 - The folder at the remembered path must still be the same folder. If it was removed, replaced, or swapped for a link or junction, every call is refused until you restart the server.
 - Links and `..` in `repo_path` are resolved first. The result must be the root or lie below it. Folders are compared by identity, so letter case and Windows short names do not matter, and `repo-evil` does not pass for `repo`.
-- `git` runs in exactly the path that was checked.
+- `git` starts in the path that was checked, with one exception. When the call names a git directory itself, `git` starts where that directory says its files are: the folder above a `.git` folder, or the worktree of a `.git/worktrees/<name>` folder.
+- A folder that is itself a git directory (it holds `HEAD`, `objects`, and `refs`) can be made of ordinary tracked files, so it can arrive with a clone. The folder its `gitdir` file names, the folder its `commondir` file names, and what `git` finds in the folder it starts in must all be inside the root. If not, the call gets the refusal for an outside path, before any `git` starts. `<root>/.git`, `<root>/.git/modules/<name>`, and `<root>/bare.git` work. `<root>/.git/worktrees/<name>` works only when that worktree is inside the root.
+- A folder is refused when the path of the folder above it holds a list separator, because `git` could climb there (see below).
 - Anything that cannot be resolved, read, or compared is refused.
 - A path outside gets the same refusal whether it exists or not.
-- A missing path inside the root is not refused as outside: it answers `Repository path does not exist: ...`, on every system. (`brisk-git` resolves a path the same way everywhere: the part that exists is resolved, and the rest is added as written.)
-- On Windows, a network path on another computer is refused without asking that computer, because asking can send it your login. This covers the path as the call writes it. A link inside the root that leads to another computer is followed, as in the official server. Paths that Windows opens under another name (`\\?\` and `\\.\` forms, a part ending in a dot or a space, `name:stream`) are refused too.
+- A missing path inside the root is not refused as outside: it answers `Repository path does not exist: ...`. The part that exists is resolved, and the rest is added as written. If that rest still holds a `.` or `..` part, as in `<root>/missing/../sub`, the path is refused as outside, on every system.
+- On Windows, a network path on another computer is refused without asking that computer, because asking can send it your login. This covers the path as the call writes it. A link inside the root that leads to another computer is followed, as in the official server. Paths that Windows opens under another name (`\\?\`, `\\.\`, and `\??\` forms, a part ending in a dot or a space, `name:stream`) are refused too.
 
 What it does not do:
 
-- **It limits the path a call names, not what `git` reads.** Linked worktrees, submodules, `core.worktree`, and shared object stores (alternates) can lead `git` outside the folder, as in the official server.
+- **It limits the path a call names, not what `git` reads.** A `.git` file, a submodule, `core.worktree`, and shared object stores (alternates) can lead `git` outside the folder.
+- **Tracked files alone can still lead `git` outside.** A folder laid out as a git directory is checked for `gitdir` and `commondir` only. Its tracked `config` can set `core.worktree`, its `objects/info/alternates` can name another store, and tracked symbolic links in it (`objects`, `refs`, or anything below them) can point anywhere. A call that names such a folder can then read from outside the root. The official server gives different answers for some of these. Setting `safe.bareRepository=explicit` in your own `git` configuration makes `git` refuse such folders, and every bare repository with them.
 - **It is not a sandbox.** `git` still obeys the repository's own configuration, which can start programs. See the trust warning above.
 - Other repositories inside the root can be read.
 - Someone who can change folders while a call runs could swap one between the check and the start of `git`. The official server has the same gap.
@@ -73,9 +76,11 @@ What it does not do:
 - `--repository` has been tested on Windows only so far. The Linux build compiles but has not been run.
 - On Windows only symbolic links and junctions count as links.
 
-## `git` never climbs to a parent repository
+## `git` does not climb to a parent repository, with one exception
 
-`git` normally looks in the folders above when it does not accept the repository it is started in. A damaged repository inside another one would then answer with the outer one's data. `brisk-git` sets `GIT_CEILING_DIRECTORIES` to the parent of the folder `git` runs in, with and without `--repository`, and replaces an inherited value. If the parent's path holds a list separator, the nearest folder above without one is used.
+`git` normally looks in the folders above when it does not accept the repository it is started in. A damaged repository inside another one would then answer with the outer one's data. `brisk-git` sets `GIT_CEILING_DIRECTORIES` to the parent of the folder `git` runs in, with and without `--repository`, and replaces an inherited value.
+
+**The exception:** `git` has no way to name a folder whose path holds a list separator (`;` on Windows, `:` elsewhere). If the parent's path holds one, the nearest folder above without one is used, and `git` can climb as far as that. A damaged repository in `a;b/outer/inner` can then answer with the data of `outer`. With `--repository`, such a root and such a call are refused, so this happens only without a limit.
 
 ## What is hidden in URLs
 
@@ -93,15 +98,19 @@ What it does not do:
 
 - **Path parts.** A token in `https://host/token/r.git` cannot be told apart from a folder name.
 - **A password with `/` in it**, as in `https://user:pa/ss@host/r`. The `/` ends the host part, so the rest reads as a path. Write it as `%2F`.
-- **SSH addresses without a scheme**, such as `git@host:org/r.git`. They hold no password.
+- **Addresses without `scheme://`.** `git@host:org/r.git` is shown whole, and so is `user:password@host:path`. SSH does not take a password from such an address, so do not write one there. An address with a single slash (`https:/user:password@host/r`), and one that `insteadOf` turns into `token@host/r`, are shown whole too.
+- **Text from other programs.** Credential helpers, hooks, and SSH commands can write anything to stderr, and `git` can repeat such a setting (`core.sshCommand`, for example). `brisk-git` hides only what looks like a URL and the configured remote addresses. It removes `git`'s trace switches from the environment (see "Runtime behavior"), but trace settings in your system or user `git` configuration (`trace2.*`) stay on.
 - **Content from the repository.** Files, diffs, commit messages, and branch names are shown as they are.
 
-`git_remote` refuses to list anything when a configured URL holds a line break, and shows a line it cannot read as `<redacted>`.
+`git_remote` refuses to list anything when a configured URL holds a line break, and shows a line it cannot read as `<redacted>`. A credential in a remote's name is hidden like one in a URL. If a remote has a `vcs` setting, its URL is shown as `<redacted>`.
 
 A failed command answers `git <command> failed (exit N): <git's message>`. Credentials are hidden first, then the text is cut to 2,000 characters. `git`'s message is left out when:
 
 - the configured remote addresses cannot be read completely, so `brisk-git` cannot know what to hide; or
-- a helper address that is not a URL holds a space, a control character, `%`, or a character that is not ASCII, or is longer than 1,000 bytes. `git` can repeat such an address in pieces or changed, where a search does not find it.
+- a helper address that is not a URL holds a space, a control character, `%`, `'`, `!`, or a character that is not ASCII, or is longer than 1,000 bytes. `git` can repeat such an address in pieces or changed, where a search does not find it; or
+- a remote has a `vcs` setting, or the old `remotes` or `branches` folder in the git directory holds anything or cannot be listed. `git` then uses addresses that the settings do not show as such.
+
+A remote's name counts as an address as well, because `git` uses it as one when the remote has no URL.
 
 ## `git` starts per tool and runtime rules
 
@@ -123,7 +132,7 @@ A failed command with a message from `git` adds one `git config` start, to read 
 
 Runtime behavior:
 
-- **Child environment:** `brisk-git` copies its environment, strips `GIT_DIR` and `GIT_WORK_TREE` (so an inherited `GIT_DIR` cannot redirect commands away from `repo_path`), sets `GIT_CEILING_DIRECTORIES` (see above), `LANGUAGE=C` and `LC_ALL=C`, and appends the five `OUTPUT_CONFIG` settings (`core.pager=cat`, `submodule.recurse=false`, `status.submoduleSummary=false`, `merge.autoStash=false`, `diff.submodule=short`) after any existing `GIT_CONFIG_COUNT` entries.
+- **Child environment:** `brisk-git` copies its environment, strips `GIT_DIR` and `GIT_WORK_TREE` (so an inherited `GIT_DIR` cannot redirect commands away from `repo_path`), strips every variable that starts with `GIT_TRACE` and `GIT_CURL_VERBOSE` (trace output repeats addresses in a form that cannot be searched), sets `GIT_CEILING_DIRECTORIES` (see above), `LANGUAGE=C` and `LC_ALL=C`, and appends the five `OUTPUT_CONFIG` settings (`core.pager=cat`, `submodule.recurse=false`, `status.submoduleSummary=false`, `merge.autoStash=false`, `diff.submodule=short`) after any existing `GIT_CONFIG_COUNT` entries.
 - **`GIT_CONFIG_COUNT` that is not a number:** If `GIT_CONFIG_COUNT` is set in the server's environment to a non-numeric, empty, negative, or non-UTF-8 value, the tool call fails cleanly with an `isError` message naming `GIT_CONFIG_COUNT` and the server stays alive.
 - **Non-UTF-8 environment entries:** Blood's `Command.env` takes UTF-8 strings (`Vec<str>`), so any inherited environment entry whose key or value is not valid UTF-8 is skipped when constructing the child `git` environment.
 - **Capture limit:** Child `git` output is capped at `10 MiB` (`10,485,760` bytes). If output exceeds the limit, the call returns an explicit error and never returns a truncated diff or blob.
@@ -147,12 +156,13 @@ Runtime behavior:
 11. **Stdio transport only:** `--transport stdio` is accepted; `--transport streamable-http` and unknown options exit `1`.
 12. **Quiet, non-blocking stderr and closed stdout:** Nothing is written to stderr on a healthy piped start; CLI startup errors use the shared bounded background stderr writer; any failed stdout write other than `WouldBlock` ends quietly with exit code `0`.
 13. **Protocol versions and message limit:** Negotiates MCP `2025-06-18`, `2025-11-25`, and `2026-07-28`; inbound JSON-RPC lines over `10 MiB` receive `-32600`; unknown tool names return `-32602` (`"unknown tool: <name>"`); schema validation errors return concise one-line `isError` text.
-14. **`git`'s message is left out more often:** In the two cases listed under "What is hidden in URLs". For some of these addresses the official server returns the credential.
-15. **Helper addresses put together by `insteadOf`:** `brisk-git` also hides the whole address that a rewrite makes from two settings. The official server hides only an address that stands in one setting.
-16. **`git` cannot climb to a parent repository:** The official server sets no `GIT_CEILING_DIRECTORIES`.
-17. **`--repository` at the start:** Every refusal exits `1` with one line; the official server exits `0` for some. A repeated `--repository` is refused; the official server uses the last one. `-rpath` without a space is refused. `brisk-git` also refuses a root without a folder identity, one whose parent path holds a list separator, one written as `\\?\` or `\\.\`, and a bare repository whose configuration does not say `bare = true`.
+14. **`git`'s message is left out more often:** In the three cases listed under "What is hidden in URLs". For some of these addresses the official server returns the credential.
+15. **More hidden credentials:** `brisk-git` also hides the whole address that a rewrite makes from two settings, an address that is a remote's name, a credential in a name that `git_remote` lists, and the URL of a remote with a `vcs` setting. The official server shows these. It also passes `GIT_TRACE*` and `GIT_CURL_VERBOSE` on to `git`; `brisk-git` does not.
+16. **`git` does not climb to a parent repository**, except where a parent path holds a list separator. The official server sets no `GIT_CEILING_DIRECTORIES`.
+17. **`--repository` at the start:** Every refusal exits `1` with one line; the official server exits `0` for some. A repeated `--repository` is refused; the official server uses the last one. `-rpath` without a space is refused. `brisk-git` also refuses a root without a folder identity, one whose path holds a list separator, one written as `\\?\` or `\\.\`, and a bare repository whose configuration does not say `bare = true`.
 18. **No `instructions` with `--repository`:** The official server names the allowed repository in its `initialize` answer.
-19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused. A path that cannot be resolved, such as a link that leads to itself, gets the refusal for an outside path; the official server answers `Invalid path: ...`, which tells that something is there.
+19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused. A path that cannot be resolved, such as a link that leads to itself, gets the refusal for an outside path; the official server answers `Invalid path: ...`, which tells that something is there. A `..` after a missing part is refused; the official server applies it to the text on Windows. A folder whose parent path holds a list separator is refused.
+20. **Git directories with `--repository`:** A call that names a git directory is refused when its `gitdir` or `commondir` file leads outside the root, which includes `<root>/.git/worktrees/<name>` of a worktree outside. The official server follows `gitdir` there.
 
 ## Tests
 
@@ -183,7 +193,7 @@ Per-call median latency (5 alternating rounds) on a small repository (10 files, 
 
 `brisk-git` adds roughly 3–6 ms over bare `git` on 1-start tools and 9 ms on 2-start `git_show`; the larger gap against the official server comes from Python/GitPython overhead and extra `git` starts per call. Linux and macOS measurements have not been run yet.
 
-`git_remote`, `--repository`, and the credential rules came after these measurements, with a binary of `1,219,584` bytes. Measured the same way with three remotes (median of 40 alternating calls): `git_remote` takes 49.70 ms, the official server 89.22 ms, and the three bare `git` commands 37.58 ms. With `--repository`, a call takes about 0.2 ms longer.
+`git_remote`, `--repository`, and the credential rules came after these measurements, with a binary of `1,219,584` bytes. Measured the same way with three remotes (median of 40 alternating calls): `git_remote` takes 49.70 ms, the official server 89.22 ms, and the three bare `git` commands 37.58 ms. With `--repository`, a call takes about 0.7 ms longer (measured with the `1,262,592`-byte binary).
 
 ## Credit and notices
 

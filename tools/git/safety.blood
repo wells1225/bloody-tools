@@ -7,8 +7,10 @@ pub const REDACTED: str = "<redacted>"
 /// The most characters of an error that carries git's own message.
 pub const GIT_TEXT_LIMIT: u64 = 2_000u64
 
-/// The config values `git remote -v` builds its URLs from.
-priv const REMOTE_URL_KEYS: str = "^(remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$$"
+/// The settings git takes a remote's address from. A remote without a URL is reached by its name.
+priv const REMOTE_KEYS: str = "^(remote\\..*|url\\..*\\.(insteadof|pushinsteadof)|extensions\\.partialclone)$$"
+
+priv const IN_PIECES: str = "git's message is not shown because it could repeat a configured remote address that may hold a credential"
 
 // --- Redaction of credentials in URLs ---
 
@@ -315,20 +317,43 @@ priv fn first_chars(s: str, limit: u64) -> str {
     s.clone()
 }
 
+/// Every address the settings give a remote, before rewrites: its URLs and its name.
+priv fn remote_addresses(entries: [ConfigEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ""
+    for e in entries {
+        if remote_name(e.key) is .Some(name) {
+            if name != last {
+                out.push(name.clone())
+                last = name
+            }
+        }
+        if is_remote_url(e.key) || e.key == "extensions.partialclone" {
+            out.push(e.value.clone())
+        }
+    }
+    out
+}
+
 /// The remote-helper addresses `git_remote` withholds whole. Git quotes such an address without its
 /// `<transport>::`, so nothing in git's message marks it as a URL. Longest first.
 priv fn withheld_helper_addresses(entries: [ConfigEntry]) -> Vec<str> {
     let out: Vec<str> = []
+    let addresses = remote_addresses(entries)
+    for address in addresses {
+        push_withheld_address(mut out, address)
+    }
     for e in entries {
+        let .Some(base) = rewrite_base(e.key) else {
+            continue
+        }
         push_withheld_address(mut out, e.value)
-        if e.base is .Some(base) {
-            push_withheld_address(mut out, base)
-            // A rewrite can put the transport and the address together from two values.
-            for other in entries {
-                if other.base is .None && other.value.starts_with(e.value) {
-                    let rest = other.value[e.value.len()..other.value.len()]
-                    push_withheld_address(mut out, "${base}${rest}")
-                }
+        push_withheld_address(mut out, base)
+        // A rewrite can put the transport and the address together from two values.
+        for address in addresses {
+            if address.starts_with(e.value) {
+                let rest = address[e.value.len()..address.len()]
+                push_withheld_address(mut out, "${base}${rest}")
             }
         }
     }
@@ -345,14 +370,37 @@ priv fn push_withheld_address(mut out: Vec<str>, url: str) {
 
 /// Whether git, or a program it starts, can repeat `address` in a form a search does not find: the
 /// words of a command line one by one, a control character as `?`, a `%` form decoded, bytes that
-/// are not UTF-8 as letters (Windows), or a long address cut (git cuts a message at 4,096 bytes).
+/// are not UTF-8 as letters (Windows), a `'` or `!` with the quoting git adds for a shell, or a long
+/// address cut (git cuts a message at 4,096 bytes).
 priv fn can_be_repeated_in_pieces(address: str) -> bool {
     let b = std.bytes.of_str(address)
     if b.len() > 1_000u64 {
         return true
     }
     for c in b {
-        if c <= 32u8 || c >= 127u8 || c == 37u8 {
+        if c <= 32u8 || c >= 127u8 || c == 33u8 || c == 37u8 || c == 39u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether git also takes remotes from files in the old `remotes/` and `branches/` folders. Yes when
+/// either holds anything or cannot be listed.
+priv fn has_remote_files(repo: RepoInfo) -> bool needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    // Git looks at the folder it starts in again, which can lead to another git directory.
+    let found = open_repo(repo.cwd)?
+    let .Some(common_dir) = common_dir_of(found.git_dir) else {
+        return true
+    }
+    for folder in ["remotes", "branches"] {
+        let is_clear = try {
+            let listing = std.sys.Fs.list_lossless(path_join(common_dir, folder))?
+            listing.entries.is_empty() && listing.invalid.is_empty()
+        } catch {
+            std.sys.IoError { kind, .. } => kind == .NotFound,
+        }
+        if !is_clear {
             return true
         }
     }
@@ -375,29 +423,64 @@ pub fn git_error_text(path: str, err: GitErr) -> str needs { std.sys.Fs, std.sys
     if err.git_text.is_empty() {
         return redact_urls_in(err.message)
     }
+    let is_complete = true
     let addresses: Vec<str> = try {
         let repo = open_repo(path)?
         let entries = read_remote_config(repo)?
+        // With `vcs`, git makes a helper address out of a URL that does not look like one.
+        is_complete = names_with_vcs(entries.view_of()).is_empty() && !has_remote_files(repo)?
         withheld_helper_addresses(entries.view_of())
     } catch {
         GitErr { .. } => return redact_urls_in("${err.message}; git's message is not shown because the configured remote addresses could not be read"),
     }
     for address in addresses {
-        if can_be_repeated_in_pieces(address) {
-            return redact_urls_in("${err.message}; git's message is not shown because it could repeat a configured remote address that may hold a credential")
-        }
+        is_complete = is_complete && !can_be_repeated_in_pieces(address)
+    }
+    if !is_complete {
+        return redact_urls_in("${err.message}; ${IN_PIECES}")
     }
     first_chars(redact_error("${err.message}: ${err.git_text}", addresses.view_of()), GIT_TEXT_LIMIT)
 }
 
 // --- git_remote ---
 
+/// A setting as `git config` lists it: section and last part of the key in lower case.
 priv struct ConfigEntry {
+    key: str,
     value: str,
-    /// The `<base>` of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` key.
-    base: Option<str>,
 }
 
+/// The `<name>` of a `remote.<name>.<setting>` key.
+priv fn remote_name(key: str) -> Option<str> {
+    let b = std.bytes.of_str(key)
+    let end = b.len()
+    while end > 0u64 && b[end - 1u64] != 46u8 {
+        end = end - 1u64
+    }
+    if !key.starts_with("remote.") || end <= 8u64 {
+        return Option.None
+    }
+    Option.Some(key[7u64..(end - 1u64)].clone())
+}
+
+priv fn is_remote_url(key: str) -> bool {
+    remote_name(key) is .Some(_) && (key.ends_with(".url") || key.ends_with(".pushurl"))
+}
+
+/// The remotes that git reaches through the helper their `vcs` setting names.
+priv fn names_with_vcs(entries: [ConfigEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries {
+        if e.key.ends_with(".vcs") {
+            if remote_name(e.key) is .Some(name) {
+                out.push(name)
+            }
+        }
+    }
+    out
+}
+
+/// The `<base>` of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` key.
 priv fn rewrite_base(key: str) -> Option<str> {
     let n = key.len()
     if !key.starts_with("url.") {
@@ -413,7 +496,7 @@ priv fn rewrite_base(key: str) -> Option<str> {
 }
 
 priv fn read_remote_config(repo: RepoInfo) -> Vec<ConfigEntry> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
-    let raw = run_git(repo, "config", ["config", "-z", "--get-regexp", REMOTE_URL_KEYS.clone()])?
+    let raw = run_git(repo, "config", ["config", "-z", "--get-regexp", REMOTE_KEYS.clone()])?
     let text = decode_git_raw(raw)
     let b = std.bytes.of_str(text)
     let n = b.len()
@@ -423,14 +506,14 @@ priv fn read_remote_config(repo: RepoInfo) -> Vec<ConfigEntry> needs { std.sys.F
         let end = std.bytes.find_byte(b, at, n, 0u8)
         let eol = std.bytes.find_byte(b, at, end, 10u8)
         let value = if eol < end { text[(eol + 1u64)..end].clone() } else { "" }
-        out.push(ConfigEntry { value: move value, base: rewrite_base(text[at..eol].clone()) })
+        out.push(ConfigEntry { key: text[at..eol].clone(), value: move value })
         at = end + 1u64
     }
     out
 }
 
 /// One `<url> (fetch|push)[ [filter]]` as `git remote -v` prints it after the name.
-priv fn redact_remote_entry(entry: str) -> Option<str> {
+priv fn redact_remote_entry(entry: str, has_vcs: bool) -> Option<str> {
     let b = std.bytes.of_str(entry)
     let n = b.len()
     let i = n
@@ -449,15 +532,22 @@ priv fn redact_remote_entry(entry: str) -> Option<str> {
         }
         let filter = entry[(i + used)..n]
         if filter.is_empty() || (filter.len() >= 3u64 && filter.starts_with(" [") && filter.ends_with("]")) {
-            let url = redact_url(entry[0u64..i].clone())
+            let url = if has_vcs { REDACTED.clone() } else { redact_url(entry[0u64..i].clone()) }
             return Option.Some("${url}${tail}")
         }
     }
     Option.None
 }
 
-/// `line` with its URL redacted, or `<redacted>` when it is not a line git prints for one of `names`.
-priv fn redact_remote_line(names: [str], line: str) -> str {
+/// A remote's name as it may be shown. Git names a remote after its address when it saves one itself.
+priv fn redact_remote_name(name: str) -> str {
+    let split = split_helpers(std.bytes.of_str(name))
+    if split.is_readable { redact_urls_in(name) } else { redact_url(name) }
+}
+
+/// `line` with its credentials redacted, or `<redacted>` when it is not a line git prints for one of
+/// `names`. The URL of a remote in `vcs_names` is hidden whole.
+priv fn redact_remote_line(names: [str], vcs_names: [str], line: str) -> str {
     let best: Option<u64> = Option.None
     for name in names {
         let longer = match best {
@@ -471,9 +561,14 @@ priv fn redact_remote_line(names: [str], line: str) -> str {
     let .Some(len) = best else {
         return REDACTED.clone()
     }
-    match redact_remote_entry(line[(len + 1u64)..line.len()].clone()) {
+    // A name with a tab can make the line fit more than one remote.
+    let has_vcs = false
+    for name in vcs_names {
+        has_vcs = has_vcs || line.starts_with("${name}\t")
+    }
+    match redact_remote_entry(line[(len + 1u64)..line.len()].clone(), has_vcs) {
         .Some(entry) => {
-            let name = line[0u64..len]
+            let name = redact_remote_name(line[0u64..len].clone())
             "${name}\t${entry}"
         }
         .None => REDACTED.clone(),
@@ -497,12 +592,17 @@ priv fn split_lines(text: str) -> Vec<str> {
 
 pub fn cmd_git_remote(repo_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
     let repo = open_repo(repo_path)?
-    for e in read_remote_config(repo)? {
+    let entries = read_remote_config(repo)?
+    for e in entries {
+        if !is_remote_url(e.key) && rewrite_base(e.key) is .None {
+            continue
+        }
         let vb = std.bytes.of_str(e.value)
         if std.bytes.find_byte(vb, 0u64, vb.len(), 10u8) < vb.len() {
             fail GitErr { message: "A configured remote URL contains a newline, so the remotes cannot be listed without risking a credential in it; git refuses such URLs as well" }
         }
     }
+    let vcs_names = names_with_vcs(entries.view_of())
     let names = split_lines(decode_git_text(run_git(repo, "remote", ["remote"])?))
     let listing = decode_git_text(run_git(repo, "remote", ["remote", "-v"])?)
     if listing.is_empty() {
@@ -511,7 +611,7 @@ pub fn cmd_git_remote(repo_path: str) -> str needs { std.sys.Fs, std.sys.Env, st
     let out = ""
     let first = true
     for line in split_lines(listing) {
-        let shown = redact_remote_line(names.view_of(), line)
+        let shown = redact_remote_line(names.view_of(), vcs_names.view_of(), line)
         out = if first { shown } else { "${out}\n${shown}" }
         first = false
     }
@@ -556,8 +656,12 @@ priv fn windows_server(path: str) -> Option<str> {
 }
 
 /// Asking Windows about a network path can send this user's login to the computer it names, so
-/// only the root's own computer is asked.
+/// only the root's own computer is asked. `\??\` is a device path that can name a computer too.
 priv fn may_ask_about(root: str, path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    if is_windows() && b.len() >= 4u64 && is_sep(b[0u64]) && b[1u64] == 63u8 && b[2u64] == 63u8 && is_sep(b[3u64]) {
+        return false
+    }
     let .Some(server) = windows_server(path) else {
         return true
     }
@@ -593,11 +697,30 @@ priv fn windows_rewrites_name(path: str) -> bool {
     false
 }
 
+/// Whether a part of `path` is `.` or `..`. A resolved path has none, except below a folder that does
+/// not exist, where nothing tells yet what such a part means.
+priv fn has_dot_part(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    let from = 0u64
+    let i = 0u64
+    while i <= b.len() {
+        if i == b.len() || is_sep(b[i]) {
+            let part = path[from..i]
+            if part == "." || part == ".." {
+                return true
+            }
+            from = i + 1u64
+        }
+        i = i + 1u64
+    }
+    false
+}
+
 /// Whether the resolved `path` is the folder `home` or lies below it. The folders on the way up are
 /// compared by identity, so letter case, short names and slashes do not matter, and a name that
 /// only starts like the root's does not pass. Anything unclear is a no.
 priv fn is_within(home: std.sys.FileId, path: str) -> bool needs { std.sys.Fs } {
-    if is_windows() && windows_rewrites_name(path) {
+    if has_dot_part(path) || (is_windows() && windows_rewrites_name(path)) {
         return false
     }
     let cur = path.clone()
@@ -720,14 +843,71 @@ priv fn check_root(given: str, resolved: str, root: str, repo: RepoInfo) needs {
             fail GitErr { message: "${given} is inside the Git directory ${repo.git_dir}, not a working tree" }
         }
     }
-    if !can_be_listed(path_parent(root)) {
+    if !can_be_listed(root) {
         fail GitErr { message: "${given} cannot be used with --repository: git cannot be kept inside a folder whose path holds a list separator" }
     }
 }
 
+/// `path` resolved, if it is the root or lies below it.
+priv fn resolve_inside(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs } {
+    if !may_ask_about(root.path, path) {
+        return Option.None
+    }
+    let resolved = resolve_path(path)?
+    if is_within(root.id, resolved) { Option.Some(move resolved) } else { Option.None }
+}
+
+/// Whether git, when it takes `dir` for a git directory, also finds the shared data inside the root.
+priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(common_dir) = common_dir_of(dir) else {
+        return false
+    }
+    resolve_inside(root, common_dir) is .Some(_)
+}
+
+/// The folder git starts in for the checked `path`, or None when that is outside the root. A folder
+/// laid out as a git directory can be ordinary tracked files, so what it points to must be inside
+/// too. A `.git` file or folder cannot be tracked: where that leads is git's business.
+priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let is_dot_git = try {
+        open_dot_git(path, path)? is .Some(_)
+    } catch {
+        // No tool starts git here.
+        GitErr { .. } => true,
+    }
+    if is_dot_git {
+        return Option.Some(path.clone())
+    }
+    // Both before `open_repo`, which looks up what these files name.
+    if !keeps_data_inside(root, path) {
+        return Option.None
+    }
+    if linked_worktree_of(path) is .Some(named) {
+        let _ = resolve_inside(root, named)?
+    }
+    let repo = try {
+        open_repo(path)?
+    } catch {
+        GitErr { .. } => return Option.Some(path.clone()),
+    }
+    let cwd = resolve_inside(root, repo.cwd)?
+    if cwd != path {
+        // Git reads the folder it starts in afresh. That can be another such folder.
+        let has_dot_git = try {
+            open_dot_git(cwd, cwd)? is .Some(_)
+        } catch {
+            GitErr { .. } => true,
+        }
+        if !has_dot_git && !keeps_data_inside(root, cwd) {
+            return Option.None
+        }
+    }
+    Option.Some(move cwd)
+}
+
 /// The one check every tool call passes before anything is said or done about `repo_path`.
 /// Returns the path to open: with a folder limit, exactly the resolved path that was checked.
-pub fn check_repo_path(allowed: Option<AllowedRepo>, repo_path: str) -> str needs { std.sys.Fs } fails { GitErr } {
+pub fn check_repo_path(allowed: Option<AllowedRepo>, repo_path: str) -> str needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
     let .Some(root) = allowed else {
         return repo_path.clone()
     }
@@ -738,12 +918,12 @@ pub fn check_repo_path(allowed: Option<AllowedRepo>, repo_path: str) -> str need
     if !unchanged {
         fail GitErr { message: "The allowed repository '${root.path}' is no longer the directory the server started with; restart the server to use the directory now at this path" }
     }
-    let abs = absolute_path(repo_path)?
-    if may_ask_about(root.path, abs) {
-        if resolve_path(abs) is .Some(path) {
-            if is_within(root.id, path) {
-                return path.clone()
+    if resolve_inside(root, absolute_path(repo_path)?) is .Some(path) {
+        if start_folder(root, path) is .Some(cwd) {
+            if !can_be_listed(path_parent(cwd)) {
+                fail GitErr { message: "Repository path '${repo_path}' cannot be used with --repository: git cannot be kept inside a folder whose path holds a list separator" }
             }
+            return path
         }
     }
     fail GitErr { message: "Repository path '${repo_path}' is outside the allowed repository '${root.path}'" }

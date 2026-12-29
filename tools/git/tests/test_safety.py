@@ -24,7 +24,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from mcp_client import (
     McpStdioClient,
@@ -58,6 +58,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     "git_branch": {"branch_type": "local"},
     "git_remote": {},
 }
+LISTED = "git cannot be kept inside a folder whose path holds a list separator"
 NOT_RUN: list[str] = []
 
 
@@ -250,6 +251,9 @@ def test_start_refusals(box: Box) -> None:
     assert "list separator" in start_refused(box, "--repository", listed)
     with Pair(box) as pair:
         assert pair.same("git_status", listed)[0] == "ok"
+    # Nor inside this one, whose own subfolders could not be kept apart.
+    listed = box.repo(f"r{os.pathsep}s")
+    assert "list separator" in start_refused(box, "--repository", listed)
 
     if WINDOWS:
         for path in (f"\\\\?\\{root}", f"\\\\.\\{root}"):
@@ -332,6 +336,10 @@ def test_paths_match_official(box: Box) -> None:
             assert b[0] == o[0] == "tool_error" and "outside" not in b[1] + o[1], (b, o)
             assert str(path) in b[1] and str(path) in o[1], (b, o)
 
+        # What `..` means after a missing part cannot be known: refused on every system.
+        for path in (root / "missing" / "..", root / "missing" / ".." / "sub", root / "missing" / ".." / "vendor"):
+            assert pair.brisk.ask("git_status", path) == outside(path, root)
+
         # A link to a missing folder inside.
         b = pair.brisk.ask("git_status", root / "to nothing inside")
         assert b == ("tool_error", f"Repository path does not exist: {root / 'gone'}"), b
@@ -361,6 +369,15 @@ def test_paths_match_official(box: Box) -> None:
             own = f"\\\\localhost\\{root.drive[0]}$\\{root.relative_to(root.anchor)}"
             if os.path.isdir(own):
                 assert pair.brisk.ask("git_show", own, **show) == outside(own, root)
+                # From a network folder, Windows opens these as network paths. This shows the
+                # refusal; that nothing is asked first is shown by the unit test of `may_ask_about`.
+                server = Server([str(BRISK), "--repository", own], box.env, Path(own))
+                # Git may refuse a network folder as not this user's own. The limit does not.
+                kind, text = server.ask("git_show", own, **show)
+                assert (kind, text) == ("ok", ROOT_TEXT) or "dubious ownership" in text, text
+                for path in ("\\??\\UNC\\127.0.0.1\\none\\r", "/??/UNC/127.0.0.1/none/r", f"\\??\\{root}"):
+                    assert server.ask("git_show", path, **show) == outside(path, Path(own)), path
+                server.end()
             else:
                 NOT_RUN.append("the root through this PC's own network share (not reachable)")
 
@@ -433,7 +450,79 @@ def test_git_directories_are_gits_business(box: Box) -> None:
         assert pair.same("git_status", worktree) == outside(worktree, main)
 
 
-# --- git never climbs into a parent repository ---
+def test_named_git_directories(box: Box) -> None:
+    # A git directory named by the call works when all it leads to is inside.
+    main = box.repo("main")
+    source = box.repo("source")
+    box.git(main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(source), "sm")
+    box.git(box.td, "clone", "-q", "--bare", str(main), str(main / "bare.git"))
+    box.git(main, "worktree", "add", "-q", str(main / "inside"))
+    box.git(main, "worktree", "add", "-q", str(box.td / "outside"))
+    admin = main / ".git" / "worktrees"
+    with Pair(box, "--repository", main) as pair:
+        for path in (main / ".git", main / "bare.git", admin / "inside", main / "inside"):
+            assert pair.same("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
+        # The official server looks for this one's content in the repository above.
+        assert pair.brisk.ask("git_show", main / ".git" / "modules" / "sm", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        # Not when its worktree is outside. The official server opens that one.
+        for tool, arguments in TOOLS.items():
+            assert pair.brisk.ask(tool, admin / "outside", **arguments) == outside(admin / "outside", main)
+        assert pair.official.ask("git_show", admin / "outside", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+    with Pair(box) as pair:
+        assert pair.same("git_show", admin / "outside", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+
+
+def test_tracked_git_directories(box: Box) -> None:
+    # Ordinary tracked files can be laid out as a git directory that points anywhere. None of the
+    # nine tools may follow one out of the root.
+    source, other = box.repo("source"), box.repo("other", OTHER_TEXT)
+    bare = box.td / "bare.git"
+    box.git(box.td, "clone", "-q", "--bare", str(other), str(bare))
+
+    def track(name: str, files: dict[str, str]) -> None:
+        for file, text in {"HEAD": "ref: refs/heads/main\n", "objects/k": "", "refs/k": "", **files}.items():
+            at = source / name / file
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(text)
+
+    track("gitdir relative", {"commondir": ".\n", "gitdir": "../../other/.git\n"})
+    track("gitdir absolute", {"commondir": ".\n", "gitdir": f"{(other / '.git').as_posix()}\n"})
+    track("commondir relative", {"commondir": "../../other/.git\n"})
+    track("commondir absolute", {"commondir": f"{(other / '.git').as_posix()}\n"})
+    track("gitdir missing", {"commondir": ".\n", "gitdir": "../../missing/.git\n"})
+    # All three of its folders are inside, but git starts in the second, which leads out.
+    track("nested", {"commondir": ".\n", "gitdir": "inner/.git\n"})
+    track("nested/inner", {"commondir": "../../../other/.git\n"})
+    names = ["gitdir relative", "gitdir absolute", "commondir relative", "commondir absolute", "gitdir missing", "nested"]
+    leaks = names[:4] + ["nested"]
+    if WINDOWS:
+        # Git takes this from the top of the drive. The same folders inside make it look harmless.
+        rooted = bare.as_posix()[2:]
+        track("rooted", {"commondir": f"{rooted}\n", f".{rooted}/objects/k": "", f".{rooted}/refs/k": ""})
+        track("network", {"commondir": "//127.0.0.1/none/r.git\n"})
+        names += ["rooted", "network"]
+        leaks += ["rooted"]
+    box.git(source, "add", "-A")
+    box.git(source, "commit", "-qm", "folders laid out as git directories")
+    box.git(box.td, "clone", "-q", str(source), "victim")
+    root = box.td / "victim"
+
+    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    for name in names:
+        for tool, arguments in TOOLS.items():
+            assert server.ask(tool, root / name, **arguments) == outside(root / name, root), (name, tool)
+        assert server.ask("git_show", root / name, revision="HEAD:f.txt") == outside(root / name, root), name
+    assert server.ask("git_show", root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+    server.end()
+    assert b"commit in other" not in server.seen and OTHER_TEXT.strip().encode() not in server.seen
+    # Without the limit each of them does lead out, so the refusals above mean something.
+    server = Server([str(BRISK)], box.env)
+    for name in leaks:
+        assert server.ask("git_show", root / name, revision="HEAD:f.txt") == ("ok", OTHER_TEXT), name
+    server.end()
+
+
+# --- git does not climb into a parent repository ---
 
 
 def test_git_stays_in_the_named_folder(box: Box) -> None:
@@ -458,6 +547,30 @@ def test_git_stays_in_the_named_folder(box: Box) -> None:
         server.end()
         assert b"commit in outer" not in server.seen and OTHER_TEXT.strip().encode() not in server.seen
         assert b"not a git repository" in server.seen
+
+
+def test_parent_that_cannot_be_listed(box: Box) -> None:
+    # Git's list of folders to stay below has no way to name a path with the separator in it.
+    root = box.repo("root", OTHER_TEXT)
+    folder = root / f"a{os.pathsep}b"
+    box.repo(f"root/a{os.pathsep}b")
+    inner = box.repo(f"root/a{os.pathsep}b/inner")
+    (inner / ".git" / "HEAD").write_bytes(b"ref:\x0crefs/heads/main\n")
+    show = {"revision": "HEAD:f.txt"}
+    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    for tool, arguments in TOOLS.items():
+        want = f"Repository path '{inner}' cannot be used with --repository: {LISTED}"
+        assert server.ask(tool, inner, **arguments) == ("tool_error", want), tool
+    # The folder with the separator has a parent that can be listed.
+    assert server.ask("git_show", folder, **show) == ("ok", ROOT_TEXT)
+    # An outside path keeps the one answer for outside paths.
+    path = box.td / f"a{os.pathsep}b" / "x"
+    assert server.ask("git_show", path, **show) == outside(path, root)
+    server.end()
+    # Without a limit git climbs here, as docs/git.md says.
+    server = Server([str(BRISK)], box.env)
+    assert server.ask("git_show", inner, **show) == ("ok", ROOT_TEXT)
+    server.end()
 
 
 # --- Credentials in git's messages ---
@@ -518,13 +631,27 @@ def test_errors_hide_credentials(box: Box) -> None:
         "ext::, not allowed": (False, [(url, f"ext::sh -c 'x {s}'")]),
         "ext::, no such program": (True, [(url, f"ext::nosuch-{s} x"), ext]),
         "ext::, repeated by the program": (True, [(url, f"ext::git --{s} x"), ext]),
+        "http::, quote": (False, [(url, f"http::{s}'q@{at}/r.git")]),
+        "http::, exclamation mark": (False, [(url, f"http::{s}!q@{at}/r.git")]),
+        "helper named by vcs": (True, [(url, f"{s}@{at}/r.git"), ("remote.origin.vcs", "http")]),
     }
+    # Git also takes addresses from places other than a URL setting, and saves the first of these
+    # itself. The official server returns the credential in all of them.
+    gone: list[tuple[str, str | None]] = [("remote.origin", None)]
+    named: dict[str, list[tuple[str, str | None]]] = {
+        "name": [*gone, (f"remote.http::{s}@{at}/r.git.promisor", "true")],
+        "name, rewritten": [*gone, (f"remote.al:{s}@{at}/r.git.promisor", "true"), ("url.http::.insteadOf", "al:")],
+        "name in extensions.partialClone": [
+            *gone, ("core.repositoryformatversion", "1"), ("extensions.partialClone", f"http::{s}@{at}/r.git")
+        ],
+    }
+    old_files = {"remotes": f"URL: http::{s}@{at}/r.git\n", "branches": f"http::{s}@{at}/r.git\n"}
     with Pair(box) as pair:
 
-        def ask(settings: list[tuple[str, str]]) -> tuple[str, str]:
+        def ask(settings: Sequence[tuple[str, str | None]]) -> tuple[str, str]:
             config.write_bytes(base)
             for key, value in settings:
-                box.git(clone, "config", key, value)
+                box.git(clone, "config", *(["--remove-section", key] if value is None else [key, value]))
             (kb, b), (ko, o) = (x.ask("git_diff", clone, target="HEAD~1") for x in (pair.brisk, pair.official))
             assert kb == ko == "tool_error", (settings, b, o)
             assert SECRET not in b, (settings, b)
@@ -539,6 +666,24 @@ def test_errors_hide_credentials(box: Box) -> None:
             b, o = ask(settings)
             assert b == f"git diff failed (exit 128); {IN_PIECES}", f"{name}: {b!r}"
             assert (SECRET in o) == leaks, f"{name}: official {o!r}"
+        for name, places in named.items():
+            b, o = ask(places)
+            assert b.startswith("git diff failed (exit 128): ") and f"no scheme: {HIDDEN}/" in b, f"{name}: {b!r}"
+            assert SECRET in o, f"{name}: official {o!r}"
+        # Remotes in git's old files: nothing here reads those, so git's message is left out.
+        for folder, text in old_files.items():
+            at_folder = clone / ".git" / folder
+            at_folder.mkdir(exist_ok=True)
+            b, o = ask([(url, f"http://{at}/r.git")])
+            assert IN_PIECES not in b, f"empty {folder}: {b!r}"
+            (at_folder / "origin").write_text(text)
+            b, o = ask([*gone, ("remote.origin.promisor", "true")])
+            assert b == f"git diff failed (exit 128); {IN_PIECES}" and SECRET in o, f"{folder}:\n  {b!r}\n  {o!r}"
+            (at_folder / "origin").unlink()
+            at_folder.rmdir()
+            at_folder.write_text("no folder")
+            assert ask([(url, f"http://{at}/r.git")])[0] == f"git diff failed (exit 128); {IN_PIECES}", folder
+            at_folder.unlink()
         # An address from a rewrite, hidden here with the part the remote's own URL adds.
         b, o = ask([(url, "alias:r.git"), (f"url.http::{s}@{at}/.insteadOf", "alias:")])
         assert f"no scheme: {HIDDEN}/" in b and f"no scheme: {HIDDEN}r.git/" in o and SECRET not in o, (b, o)
@@ -554,6 +699,20 @@ def test_errors_hide_credentials(box: Box) -> None:
             assert kind == "tool_error" and want in b, b
     host.shutdown()
     host.server_close()
+    assert SECRET.encode() not in pair.brisk.seen
+
+
+def test_trace_switches(box: Box) -> None:
+    # Git's trace writes the commands it runs, addresses included, in shell quotes.
+    clone = box.partial_clone()
+    switches = {"GIT_TRACE": "1", "GIT_TRACE2_EVENT": "1", "GIT_TRACE_CURL": "1", "GIT_CURL_VERBOSE": "1"}
+    with Pair(box, **switches) as pair:
+        for address, want in ((f"http::{SECRET}'q@127.0.0.1:1/r.git", IN_PIECES), ("http::x@127.0.0.1:1/r.git", HIDDEN)):
+            box.git(clone, "config", "remote.origin.url", address)
+            kind, text = pair.brisk.ask("git_diff", clone, target="HEAD~1")
+            assert kind == "tool_error" and want in text and "trace" not in text and "child_start" not in text, text
+            kind, text = pair.official.ask("git_diff", clone, target="HEAD~1")
+            assert "trace: " in text and (want == HIDDEN or SECRET in text), text
     assert SECRET.encode() not in pair.brisk.seen
 
 
@@ -656,6 +815,29 @@ def test_remote_matches_official(box: Box) -> None:
         assert kind == "ok" and listing.count("\n") > 2 * plain, listing[:200]
         assert f"c\td\thttps://{HIDDEN}@srv.example.test/b (fetch)" in listing
         assert f"r0\thttps://{HIDDEN}@example.test/r.git (fetch) [blob:none]" in listing
+
+        # Hidden here, shown by the official server: a credential in a name, and the URL of a
+        # remote whose helper is named by `vcs`.
+        address = f"{s}@example.test/r.git"
+        config.write_bytes(
+            base
+            + b'[remote "http::%s"]\n\turl = https://example.test/a\n' % address.encode()
+            + b'[remote "a\thttps://u:%s@example.test"]\n\turl = https://example.test/b\n' % s.encode()
+            + b'[remote "v"]\n\tvcs = http\n\turl = %s\n\tpushurl = x%s\n' % (address.encode(), address.encode())
+            + b'[remote "w"]\n\turl = git@example.test:c.git\n'
+        )
+        kind, listing = pair.brisk.ask("git_remote", root)
+        assert kind == "ok" and sorted(listing.split("\n")) == [
+            f"a\thttps://{HIDDEN}@example.test\thttps://example.test/b (fetch)",
+            f"a\thttps://{HIDDEN}@example.test\thttps://example.test/b (push)",
+            f"http::{HIDDEN}\thttps://example.test/a (fetch)",
+            f"http::{HIDDEN}\thttps://example.test/a (push)",
+            f"v\t{HIDDEN} (fetch)",
+            f"v\t{HIDDEN} (push)",
+            "w\tgit@example.test:c.git (fetch)",
+            "w\tgit@example.test:c.git (push)",
+        ], listing
+        assert pair.official.ask("git_remote", root)[1].count(s) == 6
 
         # A URL with a line break could pass for two lines.
         for key in ("remote.o.url", "remote.o.pushurl", "url.https://x/.insteadOf", "url.https://x/.pushInsteadOf"):
