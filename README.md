@@ -4,49 +4,39 @@
 
 Brisk helps you and your coding agent find files, search logs, and read data in a project. One download includes everything you need to read tables, sort lines, and work with lists. You choose whether your agent can open web pages.
 
-## Install and connect
+## Install
 
-1. Download [Brisk for your system](#try-the-packaged-executable). Check the checksum and unpack the whole archive outside your projects.
-2. From the unpacked folder, run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Linux or Mac. Press Enter to skip existing servers and leave browsing off.
-3. Paste the printed command for Claude Code or Codex into the same shell. Restart your client in your project. Ask it to list files with Brisk.
+Paste the line for your system into a terminal.
+
+**Windows x64** (PowerShell)
+
+```powershell
+irm https://github.com/wells1225/brisk/releases/latest/download/install.ps1 | iex
+```
+
+**Apple Silicon Mac or Linux x86-64**
+
+```sh
+curl -fsSL https://github.com/wells1225/brisk/releases/latest/download/install.sh | sh
+```
+
+The installer checks the archive's SHA-256 and starts setup. Press Enter at each question to skip other servers and leave browsing off. Paste the command for Claude Code or Codex into the same terminal. Restart your client in your project.
+
+Setup leaves your settings alone. The command you paste registers Brisk for your account. Each session uses the project where your client starts Brisk. See [setup options](docs/setup.md) to pin one project or add other servers.
+
+For a manual install, [download the archive and SHA256SUMS](https://github.com/wells1225/brisk/releases/latest). Check the hash and unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
+
+To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
+
+## Try it with your agent
+
+> Use Brisk to list the files in this project. Which file should I read first?
 
 [Anomaly](https://github.com/anomalyco/blood) makes the included `bcsv`, `btoml`, `bsort`, and `bjq` programs. [Context.dev](https://github.com/context-dot-dev/blood-browser) makes Blood Browser. The browser has had no security audit. Use it only with trusted pages.
 
-Setup prints commands and leaves your settings alone. The command you paste registers Brisk for your user account. Each session uses the project folder your client starts it in. See [setup options](docs/setup.md) to pin one project or add tools from other servers.
-
-## Install with a script
-
-Download and inspect the installer for your system from the [0.5.0 release](https://github.com/wells1225/brisk/releases/tag/v0.5.0). It fetches the matching archive and checksum list, checks SHA-256, and prints the next command. It leaves your PATH, shell profile, and security settings alone.
-
-On Windows x64, use PowerShell.
-
-```powershell
-.\install.ps1
-& "$env:LOCALAPPDATA\Brisk\0.5.0\brisk.exe" setup
-```
-
-On Linux x86-64 or Apple Silicon, run these commands.
-
-```sh
-sh install.sh
-"$HOME/.local/share/brisk/0.5.0/brisk" setup
-```
-
-If your system blocks a script, use the archive instructions below. For local testing before release, see [package checks](docs/build.md#assemble-and-test-a-release).
-
 ## Try the packaged executable
 
-Choose the core archive for your system on the [0.5.0 release page](https://github.com/wells1225/brisk/releases/tag/v0.5.0). For Linux ARM64, [build from source](#build-and-verify).
-
-| System | Core archive |
-| --- | --- |
-| Apple Silicon Mac | `brisk-0.5.0-macos-arm64.tar.gz` |
-| Windows x64 | `brisk-0.5.0-windows-x64.zip` |
-| Linux x86-64 | `brisk-0.5.0-linux-x86_64.tar.gz` |
-
-Verify the archive's SHA-256 against `SHA256SUMS`, then unpack it in an empty folder. Run these commands from that folder. On Windows, use `.\brisk.exe` in place of `./brisk`.
-
-The programs are not notarized by Apple or signed for Windows, so either system may block them or show a warning. On a Mac, read [Run Brisk on Apple Silicon](docs/apple-silicon.md) first.
+Run these commands from the unpacked folder. In PowerShell, use `.\brisk.exe` in place of `./brisk`.
 
 ```sh
 ./brisk --version

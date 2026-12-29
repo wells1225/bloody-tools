@@ -100,9 +100,9 @@ python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-macos-arm64.tar.gz
 
 Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
 
-The smoke test needs Claude Code or Codex on PATH. It uses every installed client by default. Choose one with `--client claude` or `--client codex`. Use only a trusted build. The test executes the printed registration command in a temporary home. It checks a bad checksum, installation, CLI output, MCP access to a second project, browser consent and process exit. No model request or login is needed.
+Use only a trusted build. The smoke test serves the release on localhost and runs the README command in a temporary home. It checks downloads, repeat installs, the printed commands, browser consent, MCP access to a second project, and process exit. It registers Brisk in temporary settings for each installed client. Choose one with `--client claude` or `--client codex`. Without either client it skips registration. No model request or login is needed.
 
-For a manual local install, keep the archive beside its checksum list. Run `.\install.ps1 -Source .\dist\0.5.0` or `sh install.sh dist/0.5.0`. The scripts refuse to replace an existing installation. For remote installs, include both installer scripts as release assets alongside the archives and checksum list.
+The output directory includes both installers and their checksums. Use a fresh directory for each release. For a local install from disk, run `.\install.ps1 -Source .\dist\0.5.0` where scripts are allowed or `sh install.sh dist/0.5.0`. Both reuse a complete installation and leave incomplete folders alone.
 
 ## Check a package
 

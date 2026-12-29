@@ -2,7 +2,7 @@
 
 Run `brisk setup` with Brisk 0.5.0. You can start with no other servers. Press Enter to leave Blood Browser off. It has had no security audit. Allow it only for trusted pages. The four bundled data tools work immediately.
 
-Paste **one** printed command into PowerShell on Windows or a POSIX shell on Linux or Mac. Restart Claude Code or Codex in your project. Setup itself never edits client settings. The command registers Brisk for your user account. If you already have a Brisk entry, update it with the printed JSON or TOML instead.
+Paste **one** printed command into PowerShell on Windows or a POSIX shell on Linux or Mac. Restart Claude Code or Codex in your project. Setup itself never edits client settings. The command registers Brisk for your user account. If you already have a Brisk entry, update it with the JSON or TOML from `brisk setup --json`. Setup prints both entries when it writes a catalog.
 
 By default, Brisk uses the working directory the client gives the server. Claude Code starts it in the project and Codex uses the thread directory. Every request stays relative to that one root. For a client with a different working directory, use `brisk setup --root DIR` to pin a project. That path then applies in every session using this entry.
 
