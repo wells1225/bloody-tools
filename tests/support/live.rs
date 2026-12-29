@@ -139,35 +139,61 @@ fn eviction() {
     s.close();
 }
 
-fn ended_entry(mode: &str, next: &str) {
-    let idle = if mode == "exit-with-helper" {
-        10000
-    } else {
-        200
-    };
-    let mut s = Session::new(2, &[("a", "", 10000), ("b", mode, idle), ("c", "", 10000)]);
+fn ended_entry() {
+    let mut s = Session::new(2, &[("a", "", 10000), ("b", "", 200), ("c", "", 10000)]);
     let a = s.echo("a");
-    assert_eq!(s.call("b__echo")["ok"], true);
-    if mode == "exit-with-helper" {
-        // The launcher exits on its own. Its helper stays until Brisk closes the tree.
-        std::thread::sleep(Duration::from_millis(60));
-    } else {
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while !s.events("b").ends_with("stop\n") {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
+    s.echo("b");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !s.events("b").ends_with("stop\n") {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.echo("c");
+    assert_eq!(a, s.echo("a"));
+    s.echo("b");
+    assert_eq!(s.events("b").matches("start").count(), 2);
+    s.close();
+}
+
+fn launcher_handoff() {
+    for limit in [1, 2] {
+        for eof in [false, true] {
+            let idle = if eof { 10000 } else { 400 };
+            let mut s = Session::new(
+                limit,
+                &[("a", "launcher", idle), ("b", "", 10000), ("c", "", 10000)],
+            );
+            let pid = s.echo("a");
+            for other in ["b", "c"] {
+                if limit == 2 {
+                    s.echo(other);
+                }
+                assert_eq!(s.echo("a"), pid);
+            }
+            assert_eq!(s.echo("a"), pid);
+            assert_eq!(s.events("a"), "launch\nstart\necho\necho\necho\necho\n");
+            if eof {
+                drop(s.child.stdin.take());
+            }
+            s.unlocked("a/peer.lock");
+            s.unlocked("a/helper.lock");
+            s.close();
         }
     }
+}
+
+fn crash_between_calls() {
+    let mut s = Session::new(2, &[("a", "", 10000), ("b", "crash-after-reply", 10000)]);
+    let a = s.echo("a");
+    s.echo("b");
     s.dir.file("b/mode", "");
-    s.echo(next);
+    let reply = s.call("b__echo");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["outcome_unknown"], true, "{reply}");
+    assert_eq!(s.events("b"), "start\necho\n");
+    s.echo("b");
+    assert_eq!(s.events("b"), "start\necho\nstart\necho\n");
     assert_eq!(a, s.echo("a"));
-    if mode == "exit-with-helper" {
-        s.unlocked("b/helper.lock");
-    }
-    if next != "b" {
-        s.echo("b");
-    }
-    assert_eq!(s.events("b").matches("start").count(), 2);
     s.close();
 }
 
@@ -191,9 +217,9 @@ fn shutdown(aliases: &[&str]) -> Duration {
 pub(super) fn test() {
     reuse_and_failure();
     eviction();
-    ended_entry("", "c");
-    ended_entry("exit-with-helper", "c");
-    ended_entry("exit-with-helper", "b");
+    ended_entry();
+    launcher_handoff();
+    crash_between_calls();
     let one = shutdown(&["a"]);
     let many = shutdown(&["a", "b", "c", "d", "e"]);
     assert!(

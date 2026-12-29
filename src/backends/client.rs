@@ -240,15 +240,8 @@ impl Client {
     }
 
     pub(super) fn running(&self) -> bool {
-        let Ok(mut child) = self.process.0.lock() else {
-            return false;
-        };
-        if let Some(p) = child.as_mut()
-            && matches!(p.try_wait(), Ok(Some(_)))
-        {
-            child.take();
-        }
-        child.is_some()
+        // A launcher can exit while its server still owns the pipes.
+        self.process.0.lock().is_ok_and(|slot| slot.is_some())
     }
 
     pub(super) fn shutdown(&mut self) {

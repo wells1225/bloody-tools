@@ -593,10 +593,7 @@ impl Backends {
         }
         let mut live = self.live.borrow_mut();
         let request = Request::Call(tool.into(), args);
-        let (request, previous) = if let Some(i) = live
-            .iter()
-            .position(|(name, client)| name == alias && client.running())
-        {
+        let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
             let entry = live.remove(i);
             match entry.1.request(request) {
                 Delivery::Delivered(value) => {
@@ -608,9 +605,14 @@ impl Backends {
                 Delivery::Undelivered(original) => (original, Some(entry.1)),
             }
         } else {
-            live.retain(|(_, client)| client.running());
-            let oldest = (live.len() == self.max_live).then(|| live.remove(0).1);
-            (request, oldest)
+            let previous = (live.len() == self.max_live).then(|| {
+                let slot = live
+                    .iter()
+                    .position(|(_, client)| !client.running())
+                    .unwrap_or(0);
+                live.remove(slot).1
+            });
+            (request, previous)
         };
         let client = Client::start(Arc::clone(server), root, previous)?;
         let outcome = client.request(request).into_result();

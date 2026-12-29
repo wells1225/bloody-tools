@@ -21,22 +21,31 @@ pub fn hidden_console_with(pid: u32) -> bool {
 }
 
 pub fn event(s: &str) {
-    writeln!(
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("events")
-            .unwrap(),
-        "{s}"
-    )
-    .unwrap();
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("events")
+        .unwrap()
+        .write_all(format!("{s}\n").as_bytes())
+        .unwrap();
 }
 
 pub fn peer() {
-    event("start");
     let mode = fs::read_to_string("mode").unwrap_or_default();
+    if mode == "launcher" && std::env::args().nth(2).is_none() {
+        #[cfg(windows)]
+        assert!(hidden_console_with(std::process::id()));
+        event("launch");
+        // The server inherits both pipes and outlives this launcher.
+        let _server = Command::new(std::env::current_exe().unwrap())
+            .args(["--peer", "--child"])
+            .spawn()
+            .unwrap();
+        std::process::exit(0);
+    }
+    event("start");
     let mut background_helper = None;
-    let _lock = if mode == "slow-exit" {
+    let _lock = if matches!(mode.as_str(), "slow-exit" | "launcher") {
         let file = fs::File::create("peer.lock").unwrap();
         file.try_lock().unwrap();
         Some(file)
@@ -128,7 +137,8 @@ pub fn peer() {
                 }
                 if name == "hang"
                     || mode == "exit-with-helper"
-                    || (mode == "with-helper" && background_helper.is_none())
+                    || (matches!(mode.as_str(), "with-helper" | "launcher")
+                        && background_helper.is_none())
                 {
                     let mut cmd = Command::new(std::env::current_exe().unwrap());
                     cmd.arg("--helper")
@@ -155,7 +165,7 @@ pub fn peer() {
                         println!("{reply}");
                         std::process::exit(0);
                     }
-                    if mode == "with-helper" {
+                    if name != "hang" {
                         background_helper = Some(helper);
                     } else {
                         let _ = helper.wait();
@@ -176,6 +186,9 @@ pub fn peer() {
             _ => panic!("Unexpected message"),
         };
         println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+        if mode == "crash-after-reply" && message["method"] == "tools/call" {
+            std::process::exit(1);
+        }
     }
     if mode == "slow-exit" {
         event("closing");
