@@ -1,0 +1,677 @@
+/// Minimal in-memory thought-history & branch tracker plus lenient JS-compatible input
+/// validation for brisk-thinking. Never stores thought text.
+namespace brisk_thinking
+
+pub const DEFAULT_MAX_THOUGHT_HISTORY: u64 = 1000u64
+pub const MAX_SAFE_INT: u64 = 9007199254740991u64
+pub const MAX_ARRAY_INDEX: u64 = 4294967294u64
+
+pub struct BadArgs {
+    message: str,
+}
+
+pub struct ThoughtRequest {
+    thought_number: u64,
+    total_thoughts: u64,
+    next_thought_needed: bool,
+    branch_id: Option<str>,
+}
+
+pub struct ThoughtReply {
+    thought_number: u64,
+    total_thoughts: u64,
+    next_thought_needed: bool,
+    branches: Vec<str>,
+    thought_history_length: u64,
+}
+
+/// Retains ONLY the branch association (or None) per kept thought — never thought text.
+/// Branch names follow JavaScript `Object.keys` order: canonical array indices 0..4294967294
+/// ascending first, then all other strings in insertion order.
+pub struct ThinkingState {
+    max_history: u64,
+    history: Vec<Option<str>>,
+    head: u64,
+    branch_counts: Map<str, u64>,
+    array_index_branches: Vec<(u64, str)>,
+    other_branches: Vec<str>,
+}
+
+pub fn thinking_state_new(max_history: u64) -> ThinkingState {
+    ThinkingState {
+        max_history: max_history,
+        history: [],
+        head: 0u64,
+        branch_counts: Map.new(),
+        array_index_branches: [],
+        other_branches: [],
+    }
+}
+
+/// Parse MAX_THOUGHT_HISTORY matching official readMaxThoughtHistory().
+/// Returns `(limit, optional_warning_line)`.
+pub fn parse_max_thought_history_env() -> (u64, Option<str>) needs { std.sys.Env } {
+    let raw_opt = std.sys.Env.var("MAX_THOUGHT_HISTORY")
+    let raw = match raw_opt {
+        .Some(v) => v.trim(),
+        .None => "",
+    }
+    if raw.is_empty() {
+        return (DEFAULT_MAX_THOUGHT_HISTORY, .None)
+    }
+    let bytes = std.bytes.of_str(raw)
+    let all_digits = true
+    for b in bytes {
+        if b < 48u8 || b > 57u8 {
+            all_digits = false
+            break
+        }
+    }
+    if all_digits {
+        let parsed: Option<u64> = try {
+            Option.Some(std.num.parse_u64(raw)?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+            std.Overflow { .. } => Option.None,
+        }
+        if parsed is .Some(val) {
+            if val >= 1u64 && val <= MAX_SAFE_INT {
+                return (val, .None)
+            }
+        }
+    }
+    (
+        DEFAULT_MAX_THOUGHT_HISTORY,
+        .Some("MAX_THOUGHT_HISTORY must be a positive integer, got \"${raw}\"; using ${DEFAULT_MAX_THOUGHT_HISTORY}"),
+    )
+}
+
+/// If `s` is a canonical JavaScript array index ("0", or "1".."4294967294" with no leading zeros),
+/// returns `.Some(index)`. Otherwise `.None`.
+priv fn parse_js_array_index(s: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let n = bytes.len()
+    if n == 0u64 || n > 10u64 {
+        return .None
+    }
+    if n == 1u64 {
+        if bytes[0u64] >= 48u8 && bytes[0u64] <= 57u8 {
+            return .Some((bytes[0u64] - 48u8).to_u64())
+        }
+        return .None
+    }
+    // Multi-digit canonical index cannot start with '0'.
+    if bytes[0u64] < 49u8 || bytes[0u64] > 57u8 {
+        return .None
+    }
+    let acc = 0u64
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    if acc <= MAX_ARRAY_INDEX {
+        .Some(acc)
+    } else {
+        .None
+    }
+}
+
+priv fn insert_array_index_branch(mut items: Vec<(u64, str)>, idx: u64, name: str) {
+    let out: Vec<(u64, str)> = []
+    let inserted = false
+    let i = 0u64
+    while i < items.len() {
+        if !inserted && idx < items[i].0 {
+            out.push((idx, name.clone()))
+            inserted = true
+        }
+        out.push((items[i].0, items[i].1.clone()))
+        i = i + 1u64
+    }
+    if !inserted {
+        out.push((idx, name.clone()))
+    }
+    items = move out
+}
+
+priv fn remove_array_index_branch(mut items: Vec<(u64, str)>, idx: u64) {
+    let out: Vec<(u64, str)> = []
+    let i = 0u64
+    while i < items.len() {
+        if items[i].0 != idx {
+            out.push((items[i].0, items[i].1.clone()))
+        }
+        i = i + 1u64
+    }
+    items = move out
+}
+
+priv fn remove_other_branch(mut items: Vec<str>, name: str) {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < items.len() {
+        if items[i] != name {
+            out.push(items[i].clone())
+        }
+        i = i + 1u64
+    }
+    items = move out
+}
+
+priv fn add_branch_ref(mut state: ThinkingState, name: str) {
+    match state.branch_counts.lookup(name) {
+        .Some(cnt) => {
+            state.branch_counts.insert(name.clone(), cnt + 1u64)
+        }
+        .None => {
+            state.branch_counts.insert(name.clone(), 1u64)
+            match parse_js_array_index(name) {
+                .Some(idx) => insert_array_index_branch(mut state.array_index_branches, idx, name.clone()),
+                .None => state.other_branches.push(name.clone()),
+            }
+        }
+    }
+}
+
+priv fn drop_branch_ref(mut state: ThinkingState, name: str) {
+    match state.branch_counts.lookup(name) {
+        .Some(cnt) => {
+            if cnt <= 1u64 {
+                let _ = state.branch_counts.remove(name)
+                match parse_js_array_index(name) {
+                    .Some(idx) => remove_array_index_branch(mut state.array_index_branches, idx),
+                    .None => remove_other_branch(mut state.other_branches, name),
+                }
+            } else {
+                state.branch_counts.insert(name.clone(), cnt - 1u64)
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn compact_history_if_needed(mut state: ThinkingState) {
+    if state.head >= 256u64 && state.head * 2u64 >= state.history.len() {
+        let kept: Vec<Option<str>> = []
+        let i = state.head
+        while i < state.history.len() {
+            kept.push(state.history[i].clone())
+            i = i + 1u64
+        }
+        state.history = move kept
+        state.head = 0u64
+    }
+}
+
+priv fn current_branches_js_order(state: ThinkingState) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < state.array_index_branches.len() {
+        out.push(state.array_index_branches[i].1.clone())
+        i = i + 1u64
+    }
+    let j = 0u64
+    while j < state.other_branches.len() {
+        out.push(state.other_branches[j].clone())
+        j = j + 1u64
+    }
+    out
+}
+
+pub fn process_thought(mut state: ThinkingState, req: ThoughtRequest) -> ThoughtReply {
+    let total = if req.thought_number > req.total_thoughts {
+        req.thought_number
+    } else {
+        req.total_thoughts
+    }
+
+    if req.branch_id is .Some(b) {
+        add_branch_ref(mut state, b)
+        state.history.push(.Some(b.clone()))
+    } else {
+        state.history.push(.None)
+    }
+
+    let kept_len = state.history.len() - state.head
+    if kept_len > state.max_history {
+        let oldest = state.history[state.head].clone()
+        try {
+            let _ = std.Vec.replace(mut state.history, state.head, Option.None)?
+        } catch {
+            std.NotFound { .. } => {},
+        }
+        state.head = state.head + 1u64
+        if oldest is .Some(old_b) {
+            drop_branch_ref(mut state, old_b)
+        }
+        compact_history_if_needed(mut state)
+    }
+
+    ThoughtReply {
+        thought_number: req.thought_number,
+        total_thoughts: total,
+        next_thought_needed: req.next_thought_needed,
+        branches: current_branches_js_order(state),
+        thought_history_length: state.history.len() - state.head,
+    }
+}
+
+// --- Lenient JS-compatible validation (matches Zod 4 coercedBoolean & z.coerce.number().int().min(1)) ---
+
+priv fn ascii_lower_eq(s: str, target_lower: str) -> bool {
+    let sb = std.bytes.of_str(s)
+    let tb = std.bytes.of_str(target_lower)
+    if sb.len() != tb.len() {
+        return false
+    }
+    let i = 0u64
+    while i < sb.len() {
+        let c = sb[i]
+        let lc = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+        if lc != tb[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn coerce_bool(v: std.json.Value, field: str) -> bool fails { BadArgs } {
+    match v {
+        .Bool { value } => value,
+        .Str { value } => {
+            if ascii_lower_eq(value, "true") {
+                true
+            } else if ascii_lower_eq(value, "false") {
+                false
+            } else {
+                fail BadArgs { message: "Field '${field}' must be a boolean or 'true'/'false' string" }
+            }
+        }
+        _ => fail BadArgs { message: "Field '${field}' must be a boolean or 'true'/'false' string" },
+    }
+}
+
+priv fn is_js_ws_cp(cp: u32) -> bool {
+    cp == 0x09u32
+        || cp == 0x0Au32
+        || cp == 0x0Bu32
+        || cp == 0x0Cu32
+        || cp == 0x0Du32
+        || cp == 0x20u32
+        || cp == 0xA0u32
+        || cp == 0x1680u32
+        || (cp >= 0x2000u32 && cp <= 0x200Au32)
+        || cp == 0x2028u32
+        || cp == 0x2029u32
+        || cp == 0x202Fu32
+        || cp == 0x205Fu32
+        || cp == 0x3000u32
+        || cp == 0xFEFFu32
+}
+
+/// Trim JavaScript StrNumericLiteral leading & trailing whitespace.
+priv fn trim_js_ws(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let n = bytes.len()
+    let start = 0u64
+    // Fast-path ASCII prefix
+    while start < n && (bytes[start] == 32u8 || (bytes[start] >= 9u8 && bytes[start] <= 13u8)) {
+        start = start + 1u64
+    }
+    let end = n
+    while end > start && (bytes[end - 1u64] == 32u8 || (bytes[end - 1u64] >= 9u8 && bytes[end - 1u64] <= 13u8)) {
+        end = end - 1u64
+    }
+    if start == end {
+        return ""
+    }
+    // Check if boundary bytes could be multi-byte Unicode whitespace.
+    if bytes[start] < 128u8 && bytes[end - 1u64] < 128u8 {
+        return s[start..end].clone()
+    }
+    // Full Unicode JS whitespace trim on the remaining slice (decode UTF-8 code points).
+    let sub_bytes = bytes[start..end]
+    let cps: Vec<u32> = []
+    let p = 0u64
+    let sn = sub_bytes.len()
+    while p < sn {
+        let b0 = sub_bytes[p].to_u32()
+        if b0 < 0x80u32 {
+            cps.push(b0)
+            p = p + 1u64
+        } else if b0 < 0xE0u32 && p + 1u64 < sn {
+            let cp = ((b0 & 0x1Fu32) << 6u32) | (sub_bytes[p + 1u64].to_u32() & 0x3Fu32)
+            cps.push(cp)
+            p = p + 2u64
+        } else if b0 < 0xF0u32 && p + 2u64 < sn {
+            let cp = ((b0 & 0x0Fu32) << 12u32)
+                | ((sub_bytes[p + 1u64].to_u32() & 0x3Fu32) << 6u32)
+                | (sub_bytes[p + 2u64].to_u32() & 0x3Fu32)
+            cps.push(cp)
+            p = p + 3u64
+        } else if p + 3u64 < sn {
+            let cp = ((b0 & 0x07u32) << 18u32)
+                | ((sub_bytes[p + 1u64].to_u32() & 0x3Fu32) << 12u32)
+                | ((sub_bytes[p + 2u64].to_u32() & 0x3Fu32) << 6u32)
+                | (sub_bytes[p + 3u64].to_u32() & 0x3Fu32)
+            cps.push(cp)
+            p = p + 4u64
+        } else {
+            break
+        }
+    }
+    let lo = 0u64
+    while lo < cps.len() && is_js_ws_cp(cps[lo]) {
+        lo = lo + 1u64
+    }
+    let hi = cps.len()
+    while hi > lo && is_js_ws_cp(cps[hi - 1u64]) {
+        hi = hi - 1u64
+    }
+    if lo == hi {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(sn)
+    let k = lo
+    while k < hi {
+        let cp = cps[k]
+        if cp <= 0x7Fu32 {
+            out.push_byte(cp.to_u8())
+        } else if cp <= 0x7FFu32 {
+            out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+        } else if cp <= 0xFFFFu32 {
+            out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+            out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+        } else {
+            out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+            out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+            out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+        }
+        k = k + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn radix_digit(b: u8, radix: u64) -> Option<u64> {
+    let v = if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_u64()
+    } else if b >= 65u8 && b <= 70u8 {
+        (b - 55u8).to_u64()
+    } else if b >= 97u8 && b <= 102u8 {
+        (b - 87u8).to_u64()
+    } else {
+        return .None
+    }
+    if v < radix { .Some(v) } else { .None }
+}
+
+priv fn parse_radix_positive_safe_int(bytes: [u8], radix: u64, field: str) -> u64 fails { BadArgs } {
+    if bytes.len() == 0u64 {
+        fail BadArgs { message: "Field '${field}' must be a positive integer" }
+    }
+    let acc = 0u64
+    let i = 0u64
+    while i < bytes.len() {
+        let .Some(d) = radix_digit(bytes[i], radix) else {
+            fail BadArgs { message: "Field '${field}' must be a positive integer" }
+        }
+        if acc > (MAX_SAFE_INT - d) / radix {
+            fail BadArgs { message: "Field '${field}' must be a safe integer" }
+        }
+        acc = acc * radix + d
+        i = i + 1u64
+    }
+    if acc < 1u64 {
+        fail BadArgs { message: "Field '${field}' must be >= 1" }
+    }
+    acc
+}
+
+/// Parse a decimal/scientific numeric string (optional leading `+`/`-`, optional `.` with digits
+/// on either or both sides, optional exponent `e`/`E`) into an exact positive safe integer
+/// (`1..9007199254740991`).
+priv fn parse_decimal_positive_safe_int(text: str, allow_plus: bool, allow_dot_edge: bool, field: str) -> u64 fails { BadArgs } {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    if n == 0u64 {
+        fail BadArgs { message: "Field '${field}' must be a positive integer" }
+    }
+    let pos = 0u64
+    let neg = false
+    if bytes[pos] == 45u8 {
+        neg = true
+        pos = pos + 1u64
+    } else if allow_plus && bytes[pos] == 43u8 {
+        pos = pos + 1u64
+    }
+    let digits: Vec<u8> = []
+    let int_count = 0u64
+    while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+        digits.push(bytes[pos] - 48u8)
+        int_count = int_count + 1u64
+        pos = pos + 1u64
+    }
+    let frac_count = 0u64
+    if pos < n && bytes[pos] == 46u8 {
+        pos = pos + 1u64
+        while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+            digits.push(bytes[pos] - 48u8)
+            frac_count = frac_count + 1u64
+            pos = pos + 1u64
+        }
+        if !allow_dot_edge && frac_count == 0u64 {
+            fail BadArgs { message: "Field '${field}' must be a positive integer" }
+        }
+    }
+    if int_count == 0u64 && (!allow_dot_edge || frac_count == 0u64) {
+        fail BadArgs { message: "Field '${field}' must be a positive integer" }
+    }
+    let exp_val: i64 = 0i64
+    if pos < n && (bytes[pos] == 101u8 || bytes[pos] == 69u8) {
+        pos = pos + 1u64
+        let exp_neg = false
+        if pos < n && (bytes[pos] == 45u8 || bytes[pos] == 43u8) {
+            exp_neg = bytes[pos] == 45u8
+            pos = pos + 1u64
+        }
+        let exp_digits = 0u64
+        let mag: i64 = 0i64
+        while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+            if mag < 1000000i64 {
+                mag = mag * 10i64 + (bytes[pos] - 48u8).to_i64()
+            }
+            exp_digits = exp_digits + 1u64
+            pos = pos + 1u64
+        }
+        if exp_digits == 0u64 {
+            fail BadArgs { message: "Field '${field}' must be a positive integer" }
+        }
+        exp_val = if exp_neg { -mag } else { mag }
+    }
+    if pos != n {
+        fail BadArgs { message: "Field '${field}' must be a positive integer" }
+    }
+
+    let first_nz: Option<u64> = .None
+    let last_nz = 0u64
+    let i = 0u64
+    while i < digits.len() {
+        if digits[i] != 0u8 {
+            if first_nz is .None {
+                first_nz = .Some(i)
+            }
+            last_nz = i
+        }
+        i = i + 1u64
+    }
+    let .Some(nz_start) = first_nz else {
+        // Zero is < 1.
+        fail BadArgs { message: "Field '${field}' must be >= 1" }
+    }
+    if neg {
+        fail BadArgs { message: "Field '${field}' must be >= 1" }
+    }
+    let decimal_pos: i64 = int_count.to_i64() + exp_val
+    if last_nz.to_i64() >= decimal_pos {
+        fail BadArgs { message: "Field '${field}' must be an integer" }
+    }
+    let total_int_digits: i64 = decimal_pos - nz_start.to_i64()
+    if total_int_digits > 16i64 {
+        fail BadArgs { message: "Field '${field}' must be a safe integer" }
+    }
+    let acc = 0u64
+    let k = nz_start.to_i64()
+    while k < decimal_pos {
+        let d = if k < digits.len().to_i64() { digits[k.to_u64()].to_u64() } else { 0u64 }
+        acc = acc * 10u64 + d
+        if acc > MAX_SAFE_INT {
+            fail BadArgs { message: "Field '${field}' must be a safe integer" }
+        }
+        k = k + 1i64
+    }
+    if acc < 1u64 {
+        fail BadArgs { message: "Field '${field}' must be >= 1" }
+    }
+    acc
+}
+
+/// Coerce a JSON value via JavaScript `Number(val)` semantics, requiring a safe integer >= 1.
+/// Accepts numbers (`3`, `3.0`, `1e2`), booleans (`true` -> 1; `false` -> error), and numeric
+/// strings (`" 42 "`, `"+3"`, `"3."`, `".5e1"`, `"0x10"`, `"0b101"`, `"0o10"`). Rejects `null`,
+/// objects, arrays, and non-integer/out-of-range values.
+priv fn coerce_positive_safe_int(v: std.json.Value, field: str) -> u64 fails { BadArgs } {
+    match v {
+        .Number { value } => parse_decimal_positive_safe_int(value.text, false, false, field)?,
+        .Bool { value } => {
+            if value {
+                1u64
+            } else {
+                fail BadArgs { message: "Field '${field}' must be >= 1" }
+            }
+        }
+        .Str { value } => {
+            let trimmed = trim_js_ws(value)
+            let bytes = std.bytes.of_str(trimmed)
+            if bytes.len() == 0u64 {
+                fail BadArgs { message: "Field '${field}' must be >= 1" }
+            }
+            if bytes.len() >= 2u64 && bytes[0u64] == 48u8 {
+                let p = bytes[1u64]
+                if p == 120u8 || p == 88u8 {
+                    return parse_radix_positive_safe_int(bytes[2u64..bytes.len()], 16u64, field)?
+                } else if p == 98u8 || p == 66u8 {
+                    return parse_radix_positive_safe_int(bytes[2u64..bytes.len()], 2u64, field)?
+                } else if p == 111u8 || p == 79u8 {
+                    return parse_radix_positive_safe_int(bytes[2u64..bytes.len()], 8u64, field)?
+                }
+            }
+            parse_decimal_positive_safe_int(trimmed, true, true, field)?
+        }
+        _ => fail BadArgs { message: "Field '${field}' must be a positive integer" },
+    }
+}
+
+priv fn req_field(obj: std.json.Value, key: str) -> std.json.Value fails { BadArgs } {
+    match obj.get_view(key) {
+        .Some(v) => v.to_owned(),
+        .None => fail BadArgs { message: "Missing required field '${key}'" },
+    }
+}
+
+pub fn decode_thought_request(raw: str) -> ThoughtRequest fails { BadArgs } {
+    let obj = try {
+        std.json.decode<std.json.Value>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail BadArgs { message: "Invalid JSON arguments" },
+    }
+    if !(obj is .Object { .. }) {
+        fail BadArgs { message: "Arguments must be a JSON object" }
+    }
+
+    // Validate `thought` is a string, then discard it immediately (never retained in state).
+    match req_field(obj, "thought")? {
+        .Str { .. } => {}
+        _ => fail BadArgs { message: "Field 'thought' must be a string" },
+    }
+
+    let next_needed = coerce_bool(req_field(obj, "nextThoughtNeeded")?, "nextThoughtNeeded")?
+    let thought_num = coerce_positive_safe_int(req_field(obj, "thoughtNumber")?, "thoughtNumber")?
+    let total_thoughts = coerce_positive_safe_int(req_field(obj, "totalThoughts")?, "totalThoughts")?
+
+    if obj.get_view("isRevision") is .Some(v) {
+        let _ = coerce_bool(v.to_owned(), "isRevision")?
+    }
+    if obj.get_view("revisesThought") is .Some(v) {
+        let _ = coerce_positive_safe_int(v.to_owned(), "revisesThought")?
+    }
+    let has_branch_from = match obj.get_view("branchFromThought") {
+        .Some(v) => {
+            let _ = coerce_positive_safe_int(v.to_owned(), "branchFromThought")?
+            true
+        }
+        .None => false,
+    }
+    let branch_id_raw: Option<str> = match obj.get_view("branchId") {
+        .Some(v) => match v.to_owned() {
+            .Str { value } => .Some(move value),
+            _ => fail BadArgs { message: "Field 'branchId' must be a string" },
+        },
+        .None => .None,
+    }
+    if obj.get_view("needsMoreThoughts") is .Some(v) {
+        let _ = coerce_bool(v.to_owned(), "needsMoreThoughts")?
+    }
+
+    let effective_branch: Option<str> = if has_branch_from {
+        match move branch_id_raw {
+            .Some(b) => if !b.is_empty() { .Some(move b) } else { .None },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+
+    ThoughtRequest {
+        thought_number: thought_num,
+        total_thoughts: total_thoughts,
+        next_thought_needed: next_needed,
+        branch_id: move effective_branch,
+    }
+}
+
+pub fn encode_thought_reply_compact(r: ThoughtReply) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"thoughtNumber\":")
+    out.push_u64(r.thought_number)
+    out.push_str(",\"totalThoughts\":")
+    out.push_u64(r.total_thoughts)
+    out.push_str(",\"nextThoughtNeeded\":")
+    if r.next_thought_needed {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"branches\":")
+    out.push_str(std.json.encode(r.branches))
+    out.push_str(",\"thoughtHistoryLength\":")
+    out.push_u64(r.thought_history_length)
+    out.push_byte(125u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn format_pretty_2(compact: str) -> str {
+    try {
+        std.json.format_pretty(compact)?
+    } catch {
+        std.json.Bad { .. } => compact.clone(),
+    }
+}

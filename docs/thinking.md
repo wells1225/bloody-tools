@@ -1,0 +1,66 @@
+# Brisk Thinking (`brisk-thinking`)
+
+`brisk-thinking` is a small, standalone MCP server built for Brisk in Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)). It is a drop-in stdio stand-in for `@modelcontextprotocol/server-sequential-thinking` 2.2.2 (by the Model Context Protocol project) that needs no Node.js runtime, keeps no files or locks, and runs on a single thread.
+
+## What it does
+
+It exposes the `sequentialthinking` tool with the same title, description, input and output JSON Schemas, annotations, two-space pretty JSON reply, and `structuredContent` as `@modelcontextprotocol/server-sequential-thinking` 2.2.2:
+
+- Tracks `thoughtHistoryLength` up to `MAX_THOUGHT_HISTORY` (default `1000`).
+- Raises `totalThoughts` to `thoughtNumber` when `thoughtNumber` is higher.
+- Records a branch only when both `branchFromThought` and a non-empty `branchId` are given, drops a branch when its last kept thought is evicted, and returns `branches` in JavaScript `Object.keys` order (canonical array indices `0` to `4294967294` ascending first, then all other strings in insertion order; `__proto__` and `constructor` are ordinary branch names).
+- Accepts lenient agent inputs matching the official server: booleans as `true`/`false` or `"true"`/`"false"` in any case; positive safe integers as numbers (`3`, `3.0`, `1e2`), strings (`"3"`, `" 42 "`, `"+3"`, `"3."`, `".5e1"`, `"0x10"`, `"0b101"`, `"0o10"`, `"007"`), or `true` (`1`), while rejecting `false`, `null` (including on optional numbers), fractions, and values outside `1..9007199254740991`.
+- Never stores the `thought` text in memory (only whether a kept step belongs to a branch), so long sessions with large thoughts keep flat memory.
+
+## How to start and build
+
+Start over stdio:
+
+```sh
+brisk-thinking
+brisk-thinking --transport stdio
+brisk-thinking --version
+```
+
+Environment variables:
+
+- `MAX_THOUGHT_HISTORY` (optional): positive whole number (`1` to `9007199254740991`, default `1000`). Invalid values print one warning to stderr and fall back to `1000`.
+- `DISABLE_THOUGHT_LOGGING` (optional): accepted and ignored (thought boxes are never written to stderr).
+
+Build shipped binaries with `BLOOD_CPU=generic` and `--release` (from `tools/thinking/`):
+
+```sh
+BLOOD_CPU=generic BLOOD_JOBS=2 blood build --release -o ../../target/brisk-thinking.exe
+```
+
+Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
+
+## Differences from `@modelcontextprotocol/server-sequential-thinking` 2.2.2
+
+1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-thinking", "version": "0.1.0" }`, stderr logs `brisk-thinking 0.1.0 running on stdio`, and `--version` prints `brisk-thinking 0.1.0 (compatible with @modelcontextprotocol/server-sequential-thinking 2.2.2)`.
+2. **No thought-box logging to stderr:** Thought boxes are never drawn or logged to stderr, preventing private thought text from entering log files and preventing an unread stderr pipe from stalling the server. `DISABLE_THOUGHT_LOGGING` is accepted with no effect.
+3. **Stdio transport only:** `--transport stdio` (or `--transport=stdio`) is accepted; `--transport streamable-http` exits non-zero with an explanatory line on stderr. Unknown command-line flags are also refused with a short usage line and non-zero exit (the official server ignores unrelated flags).
+4. **No signal handler:** Because nothing is saved to disk, default OS signal handling stops the process immediately.
+5. **Inbound message size limit:** Messages over `10 MiB` (`10,485,760` bytes) receive a JSON-RPC `-32600` error and the server continues answering.
+6. **Supported MCP protocol versions:** Blood `mcp` 0.0.23 negotiates `2025-06-18`, `2025-11-25`, and `2026-07-28`. Older protocol versions (`2024-11-05`, `2025-03-26`) are not supported.
+7. **Unpaired UTF-16 surrogate escapes:** Unpaired `\uD800`..`\uDFFF` escapes in inbound JSON strings (such as a `branchId`) are replaced with `U+FFFD` (`\ufffd`) so the request receives a normal id-matched reply instead of an id-less parse error.
+8. **Lenient number forms omitted:** Single-element arrays such as `[3]` or `["3"]` (which JavaScript coerces via `Number([3]) === 3`) and sub-precision decimal strings that round to an integer in IEEE 754 `f64` (such as `"1.0000000000000000000001"` or `"0.99999999999999999999"`) are refused instead of coerced.
+9. **Validation error wording:** Bad calls return `isError: true` and leave history and branches unchanged, though the error text differs from Zod's messages.
+10. **Closed stdout exit code:** Closing stdout ends cleanly with exit code `0` on Windows, Linux, and macOS (including the macOS closed-socket `EINVAL` case from `F_SETNOSIGPIPE`), whereas the official Node server exits `1` on end of input.
+
+## Measured performance (Windows x64)
+
+Measured with `tools/thinking/tests/test_edge_and_perf.mjs`, alternating between `brisk-thinking` (generic `--release`, `678,400` bytes) and `@modelcontextprotocol/server-sequential-thinking` 2.2.2 started with plain `node` (`DISABLE_THOUGHT_LOGGING=true`). Memory is private memory of the process tree excluding `conhost.exe`; the memory saving comes from removing Node.js.
+
+| Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
+| --- | ---: | ---: |
+| Ready (median of 3) | 13.3 ms | 179.8 ms |
+| Idle memory (10 s) | 2.14 MiB | 31.77 MiB |
+| 5,000 calls (total) | 0.15 s | 0.58 s |
+| Per-call latency (median / p95) | 0.025 / 0.062 ms | 0.087 / 0.225 ms |
+| Private memory after 5,000 calls | 2.18 MiB | 116.90 MiB |
+| After 1,500 thoughts x 100 KB (150 MB text) | 2.33 MiB | — |
+
+## Credit and notices
+
+`brisk-thinking` is made for Brisk and implements the interface and behavior of `@modelcontextprotocol/server-sequential-thinking` 2.2.2 by the Model Context Protocol project (a Series of LF Projects, LLC). Upstream licenses — including the Anomaly Blood MIT license, musl libc MIT notice (for Linux static musl builds), and the Apache License 2.0 and MIT License for the copied tool description — are in `tools/thinking/NOTICES.txt`.

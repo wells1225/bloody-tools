@@ -1,0 +1,9 @@
+Package {
+    name: "brisk_thinking"
+    version: "0.1.0"
+    entry: "brisk_thinking.main"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+    ]
+}
