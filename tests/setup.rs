@@ -859,12 +859,68 @@ fn standalone_connection() {
 }
 
 fn main() {
+    if let Some(exe_path) = env::current_exe().ok()
+        && let Some(stem) = exe_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+        && matches!(
+            stem.as_str(),
+            "bcsv" | "btoml" | "bsort" | "bjq" | "blood-browser"
+        )
+    {
+        if let Some(dir) = exe_path.parent() {
+            if stem == "bcsv" && dir.join("fake_bcsv_mode").is_file() {
+                if env::args().any(|a| a == "to-json") {
+                    println!(r#"{{"a":"1","b":"2"}}"#);
+                } else {
+                    println!("3\t2");
+                }
+                return;
+            }
+            // Record unexpected Blood stub invocation next to the stub AND in work/ if present.
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("unexpected_blood_run"))
+            {
+                let _ = writeln!(f, "{stem}");
+                let _ = f.sync_all();
+            }
+            if let Some(work_dir) = dir.parent().and_then(Path::parent).map(|p| p.join("work"))
+                && work_dir.is_dir()
+                && let Ok(mut f) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(work_dir.join("unexpected_blood_run"))
+            {
+                let _ = writeln!(f, "{stem}");
+                let _ = f.sync_all();
+            }
+        }
+        std::process::exit(1);
+    }
+
     match env::args().nth(1).as_deref() {
         Some("--peer") => return fixture::peer(),
         Some(path) if path.ends_with("npx-cli.js") => return fixture::peer(),
         Some("mcp-server-time") => return fixture::peer(),
         Some(a) if a.starts_with("mcp-server-time==") => return fixture::peer(),
         Some("-m") if env::args().nth(2).as_deref() == Some("mcp_server_time") => {
+            return fixture::peer();
+        }
+        Some("--append-notes-and-fail") => {
+            // Probe succeeds before notes exist; indexing fails after appending a second note.
+            let target = PathBuf::from(env::args_os().nth(2).unwrap());
+            if target.is_file() {
+                let mut f = fs::OpenOptions::new().append(true).open(&target).unwrap();
+                writeln!(
+                    f,
+                    "{{\"type\":\"entity\",\"name\":\"ConcurrentNote\",\"entityType\":\"note\",\"observations\":[\"must survive rollback\"]}}"
+                )
+                .unwrap();
+                f.sync_all().unwrap();
+                std::process::exit(1);
+            }
             return fixture::peer();
         }
         Some("--bad") => {
@@ -927,14 +983,25 @@ fn main() {
     println!("ok: identity drift, rollback and bounded sources");
     cli_only();
     println!("ok: no setup via call, rpc or mcp");
-    bundled_listing_and_collisions();
-    bundled_official_switching_and_secret_safety();
-    bundled_time_local_timezone();
-    bundled_memory_notes_and_rollback();
-    println!("ok: bundled setup rules (B1-B8)");
-    bundled_real_e2e_and_all_tools();
-    bundled_memory_lock_wait_and_no_retry();
-    println!("ok: bundled real programs end-to-end and lock-wait/no-retry");
+    csv_default_hint_goes_to_stderr();
+    println!("ok: csv default hint goes to stderr and stdout stays pure JSON");
+    no_retry_on_timeout();
+    println!("ok: timed-out backend call is never retried");
+    if let Some(bs) = BundledSandbox::new() {
+        drop(bs);
+        bundled_listing_and_collisions();
+        bundled_official_switching_and_secret_safety();
+        bundled_time_local_timezone();
+        bundled_memory_notes_and_rollback();
+        println!("ok: bundled setup rules (B1-B8)");
+        bundled_real_e2e_and_all_tools();
+        bundled_memory_lock_wait();
+        println!("ok: bundled real programs end-to-end and lock-wait");
+    } else {
+        println!(
+            "SKIPPED: bundled setup tests (missing brisk-memory/brisk-thinking/brisk-time in target/; build them or set BRISK_OWN_TOOLS_DIR)"
+        );
+    }
 }
 
 // --- Stage 2 bundled tools helpers & tests ---
@@ -942,15 +1009,195 @@ fn main() {
 fn built_own_tool(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     if let Some(dir) = env::var_os("BRISK_OWN_TOOLS_DIR") {
-        let p = PathBuf::from(dir).join(&file);
-        if p.is_file() {
-            return Some(p);
-        }
+        let p = PathBuf::from(&dir).join(&file);
+        assert!(
+            p.is_file(),
+            "BRISK_OWN_TOOLS_DIR={} is missing required binary {}",
+            Path::new(&dir).display(),
+            file
+        );
+        return Some(p);
     }
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join(&file);
     p.is_file().then_some(p)
+}
+
+fn csv_default_hint_goes_to_stderr() {
+    let sandbox = Sandbox::new();
+    let blood = sandbox.path("blood");
+    fs::create_dir_all(&blood).unwrap();
+    let exe = env::current_exe().unwrap();
+    fs::copy(&exe, blood.join(format!("bcsv{}", env::consts::EXE_SUFFIX))).unwrap();
+    fs::write(blood.join("fake_bcsv_mode"), "").unwrap();
+    fs::write(sandbox.path("work/data.csv"), "a,b\n1,2\n").unwrap();
+
+    // Default `brisk csv FILE` (no --action, no --json): stdout MUST be pure JSON, hint on stderr.
+    let out = sandbox
+        .command()
+        .args(["--blood", blood.to_str().unwrap(), "csv", "data.csv"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let parsed: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("stdout must be pure JSON, got {:?} ({e})", out.stdout));
+    assert_eq!(parsed, json!({"columns": 2, "rows": 3}));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Use --action rows to print rows"),
+        "expected CSV hint on stderr, got {err:?}"
+    );
+
+    // `--json` output stays unaffected with no hint on stderr.
+    let out_json = sandbox
+        .command()
+        .args([
+            "--blood",
+            blood.to_str().unwrap(),
+            "--json",
+            "csv",
+            "data.csv",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_json.status.success(), "{out_json:?}");
+    let v: Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(out_json.stderr.is_empty(), "{out_json:?}");
+}
+
+#[cfg(windows)]
+fn child_processes(parent_pid: u32) -> Vec<(u32, String)> {
+    const TH32CS_SNAPPROCESS: u32 = 0x00000002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    let mut out = Vec::new();
+    // SAFETY: Standard Win32 Toolhelp32 process enumeration with properly sized struct.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut entry);
+        while ok != 0 {
+            if entry.th32_parent_process_id == parent_pid {
+                let len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]).to_ascii_lowercase();
+                if name != "conhost.exe" {
+                    let stem = name.strip_suffix(".exe").unwrap_or(&name).to_owned();
+                    out.push((entry.th32_process_id, stem));
+                }
+            }
+            ok = Process32NextW(snap, &mut entry);
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn child_processes(parent_pid: u32) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if ppid == parent_pid {
+            let comm = fs::read_to_string(entry.path().join("comm"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            out.push((pid, comm));
+        }
+    }
+    out
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn child_processes(parent_pid: u32) -> Vec<(u32, String)> {
+    let Ok(out) = Command::new("ps")
+        .args(["-eo", "pid=,ppid=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(ppid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if ppid == parent_pid {
+            let comm = parts.next().unwrap_or_default();
+            let base = Path::new(comm)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(comm)
+                .to_owned();
+            found.push((pid, base));
+        }
+    }
+    found
+}
+
+fn wait_no_children(parent_pid: u32, label: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        let kids = child_processes(parent_pid);
+        if kids.is_empty() {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("{label}: child processes still alive after idle timeout: {kids:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 struct BundledSandbox {
@@ -1234,6 +1481,15 @@ fn bundled_official_switching_and_secret_safety() {
         row(&report, "notes")["notes"],
         "Memory notes: from MEMORY_FILE_PATH"
     );
+    // Finding #8: --own-tools with MEMORY_FILE_PATH includes the full-path reminder in notices.
+    assert!(
+        report["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap() == "Use a full path in MEMORY_FILE_PATH."),
+        "missing full-path MEMORY_FILE_PATH notice: {report}"
+    );
 
     let manifest_bytes = fs::read(report["written"]["manifest"].as_str().unwrap()).unwrap();
     let catalog_bytes = fs::read(report["written"]["catalog"].as_str().unwrap()).unwrap();
@@ -1333,15 +1589,15 @@ fn bundled_time_local_timezone() {
         .unwrap();
     assert!(!tz.is_empty(), "empty timezone: {v_sys}");
 
-    // Bad --local-timezone: brisk-time refuses -> says so and keeps official server (fake peer = "test-peer")
+    // Bad --local-timezone: brisk-time cannot start -> says so with reason and keeps official server
     let bad = bs.setup_json(&["--own-tools", "--inspect", "bad-tz"], &[]);
     assert_eq!(row(&bad, "bad-tz")["server_name"], "test-peer");
     assert!(
-        bad["notices"].as_array().unwrap().iter().any(|n| n
-            .as_str()
-            .unwrap()
-            .contains("Mars/Olympus")
-            && n.as_str().unwrap().contains("keeping the official server")),
+        bad["notices"].as_array().unwrap().iter().any(|n| {
+            let s = n.as_str().unwrap();
+            s.contains("could not start with --local-timezone Mars/Olympus")
+                && s.contains("keeping the official server")
+        }),
         "{bad}"
     );
 }
@@ -1379,6 +1635,74 @@ fn bundled_memory_notes_and_rollback() {
     let npmrc = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
     assert_eq!(row(&npmrc, "mem")["server_name"], "test-peer");
     fs::remove_file(bs.path(".npmrc")).unwrap();
+
+    // Case 2b (Finding #3): npm_config_cache / NPM_CONFIG_USERCONFIG in the entry's own env -> refuses switch (values never read/leaked)
+    for var_name in ["NPM_CONFIG_CACHE", "npm_config_userconfig"] {
+        fs::write(
+            bs.path("claude/.claude.json"),
+            json!({"mcpServers":{
+                "mem":{
+                    "command":"npx",
+                    "args":["-y","@modelcontextprotocol/server-memory"],
+                    "env":{var_name:"SENTINEL-entry-cache-val"}
+                }
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let entry_env_res = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+        assert_eq!(row(&entry_env_res, "mem")["server_name"], "test-peer");
+        assert!(
+            entry_env_res["notices"]
+                .to_string()
+                .to_ascii_lowercase()
+                .contains(&var_name.to_ascii_lowercase()),
+            "expected {var_name} notice: {entry_env_res}"
+        );
+    }
+
+    // Case 2c (Finding #3): project .npmrc in workspace (work/.npmrc) and in entry cwd -> refuses switch
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(bs.path("work/.npmrc"), "cache=/project/npm-cache\n").unwrap();
+    let proj_npmrc = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&proj_npmrc, "mem")["server_name"], "test-peer");
+    fs::remove_file(bs.path("work/.npmrc")).unwrap();
+
+    let custom_cwd = bs.path("entry_cwd");
+    fs::create_dir_all(&custom_cwd).unwrap();
+    fs::write(custom_cwd.join(".npmrc"), "cache=/cwd/npm-cache\n").unwrap();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{
+                "command":"npx",
+                "args":["-y","@modelcontextprotocol/server-memory"],
+                "cwd":custom_cwd
+            }
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let cwd_npmrc = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&cwd_npmrc, "mem")["server_name"], "test-peer");
+    fs::remove_file(custom_cwd.join(".npmrc")).unwrap();
+
+    // Restore plain mem entry
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
 
     // Case 3: Legacy memory.json alone -> refuses switch, lists path, mentions MEMORY_FILE_PATH
     let npx = bs.fake_npm_npx_dir();
@@ -1444,6 +1768,96 @@ fn bundled_memory_notes_and_rollback() {
     );
     assert!(j1.exists(), "original cached notes must stay untouched");
 
+    // Case 6b (Finding #1): While indexing, another server appends a note to the newly copied
+    // memory.jsonl and then fails -> rollback MUST keep the modified file and print its path!
+    let exe = env::current_exe().unwrap();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]},
+            "mutator":{"command":exe,"args":["--append-notes-and-fail", bs.default_memory_path()]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let modified_rollback = bs.run_with_env(
+        &[
+            "setup",
+            "--json",
+            "--own-tools",
+            "--pick",
+            "mem=read_graph",
+            "--pick",
+            "mutator=echo",
+        ],
+        &[],
+        "",
+    );
+    assert!(!modified_rollback.status.success());
+    let kept = fs::read_to_string(bs.default_memory_path())
+        .expect("rollback must NOT remove notes file modified after copy");
+    assert!(
+        kept.contains("Ada") && kept.contains("ConcurrentNote"),
+        "{kept}"
+    );
+    let rb_err = String::from_utf8_lossy(&modified_rollback.stderr);
+    assert!(
+        rb_err.contains("kept modified Memory notes") && rb_err.contains("memory.jsonl"),
+        "expected kept-file path on stderr, got: {rb_err:?}"
+    );
+    // Clean up modified file so subsequent cases start fresh
+    fs::remove_file(bs.default_memory_path()).unwrap();
+    fs::remove_dir(bs.default_memory_path().parent().unwrap()).unwrap();
+
+    // Case 6c (Finding #2): Two distinct official Memory entries (Claude + Codex) with ONE cached
+    // notes file -> copies once and succeeds with both aliases pointing to the same file!
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem-claude":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        bs.path("codex/config.toml"),
+        "[mcp_servers.mem-codex]\ncommand = \"npx\"\nargs = [\"@modelcontextprotocol/server-memory@0.6.2\"]\n",
+    )
+    .unwrap();
+    let two_entries = bs.setup_json(
+        &[
+            "--own-tools",
+            "--pick",
+            "mem-claude=read_graph",
+            "--pick",
+            "mem-codex=read_graph",
+        ],
+        &[],
+    );
+    assert_eq!(
+        row(&two_entries, "mem-claude")["server_name"],
+        "brisk-memory"
+    );
+    assert_eq!(
+        row(&two_entries, "mem-codex")["server_name"],
+        "brisk-memory"
+    );
+    assert_eq!(
+        fs::read_to_string(bs.default_memory_path()).unwrap(),
+        sample_note
+    );
+    fs::remove_file(bs.path("codex/config.toml")).unwrap();
+    fs::remove_file(bs.default_memory_path()).unwrap();
+    fs::remove_dir(bs.default_memory_path().parent().unwrap()).unwrap();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
     // Case 7: --pick succeeds -> copies memory.jsonl to default outside Brisk, original untouched,
     // and reading through the catalog returns the copied notes!
     let picked = bs.setup_json(
@@ -1465,7 +1879,18 @@ fn bundled_memory_notes_and_rollback() {
     assert!(read_out.status.success(), "{read_out:?}");
     assert!(String::from_utf8_lossy(&read_out.stdout).contains("Ada"));
 
-    // Case 8: Default notes file already exists AND 1 cached memory.jsonl exists -> refuses to merge!
+    // Case 8a (Finding #9): Default and cached memory.jsonl both exist and are IDENTICAL ->
+    // reuses default file without copying!
+    let identical = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&identical, "mem")["server_name"], "brisk-memory");
+    assert!(
+        identical["notices"].to_string().contains("already match"),
+        "{identical}"
+    );
+
+    // Case 8b: Default and cached memory.jsonl both exist and DIFFER -> refuses to merge!
+    let different_note = "{\"type\":\"entity\",\"name\":\"Other\",\"entityType\":\"person\",\"observations\":[\"diff\"]}\n";
+    fs::write(&j1, different_note).unwrap();
     let conflict = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
     assert_eq!(row(&conflict, "mem")["server_name"], "test-peer");
     assert!(conflict["notices"].to_string().contains("will not merge"));
@@ -1495,6 +1920,50 @@ fn bundled_memory_notes_and_rollback() {
         fs::read_to_string(bs.default_memory_path()).unwrap(),
         sample_note,
         "rollback must never remove pre-existing notes"
+    );
+
+    // Case 10 (Finding #15): Official Memory entry is skipped (disabled in Codex, or npx without node.exe),
+    // so included Memory row appears -> picking it STILL scans npm cache and reports existing notes path!
+    fs::write(&j1, sample_note).unwrap();
+    fs::remove_file(bs.path("claude/.claude.json")).unwrap();
+    fs::write(
+        bs.path("codex/config.toml"),
+        "[mcp_servers.old-mem]\ncommand = \"npx\"\nargs = [\"-y\", \"@modelcontextprotocol/server-memory\"]\nenabled = false\n",
+    )
+    .unwrap();
+    let skipped_disabled = bs.setup_json(&["--inspect", "memory"], &[]);
+    assert_eq!(
+        row(&skipped_disabled, "memory")["server_name"],
+        "brisk-memory"
+    );
+    assert!(
+        skipped_disabled["notices"].to_string().contains("hash1"),
+        "expected cached notes path notice when official Memory is disabled: {skipped_disabled}"
+    );
+    fs::remove_file(bs.path("codex/config.toml")).unwrap();
+
+    // Missing runtime (npx without node.exe on Windows / no npx on PATH)
+    let empty_bin = bs.path("empty_bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "old-mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let skipped_missing = bs.setup_json(
+        &["--inspect", "memory"],
+        &[("PATH", empty_bin.to_str().unwrap())],
+    );
+    assert_eq!(
+        row(&skipped_missing, "memory")["server_name"],
+        "brisk-memory"
+    );
+    assert!(
+        skipped_missing["notices"].to_string().contains("hash1"),
+        "expected cached notes path notice when official Memory runtime is missing: {skipped_missing}"
     );
 }
 
@@ -1558,10 +2027,10 @@ fn bundled_real_e2e_and_all_tools() {
     );
     let manifest_path = PathBuf::from(picked["written"]["manifest"].as_str().unwrap());
     let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    // Use short idle_ms (300ms) and max_live=1 in a re-indexed catalog to test idle close & restart quickly
+    // Use short idle_ms (600ms) and max_live=1 in a re-indexed catalog to test idle close & restart cleanly
     manifest["max_live"] = json!(1);
     for alias in ["memory", "sequential-thinking", "time"] {
-        manifest["servers"][alias]["idle_ms"] = json!(300);
+        manifest["servers"][alias]["idle_ms"] = json!(600);
     }
     let fast_manifest = bs.path("fast-manifest.json");
     let fast_catalog = bs.path("fast-catalog.json");
@@ -1584,6 +2053,7 @@ fn bundled_real_e2e_and_all_tools() {
     // Also place stub executables for the 5 Blood tools (bcsv, btoml, bsort, bjq, blood-browser)
     // in `<install>/blood/` so one MCP session exposes all 5 Blood tools + all 3 bundled MCP tools.
     // The stubs record any unexpected invocation to `work/unexpected_blood_run`.
+    let unexpected_log = bs.path("work/unexpected_blood_run");
     let exe = env::current_exe().unwrap();
     for blood_tool in ["bcsv", "btoml", "bsort", "bjq", "blood-browser"] {
         let dest = bs
@@ -1592,10 +2062,12 @@ fn bundled_real_e2e_and_all_tools() {
         fs::copy(&exe, &dest).unwrap();
     }
 
-    // End-to-end MCP session: start each program, let it close after idle_ms (300ms), call again,
-    // verify Memory finds persisted notes after restart, and verify only the called program runs.
+    // End-to-end MCP session: start each program, verify ONLY that program is running, let it
+    // close after idle_ms, verify 0 children remain, call again and verify a new PID starts,
+    // verify Memory finds persisted notes after restart, and verify no Blood stub ran.
     let mut child = bs
         .command()
+        .env("BRISK_UNEXPECTED_BLOOD_LOG", &unexpected_log)
         .args([
             "--allow-browser",
             "--catalog",
@@ -1608,6 +2080,7 @@ fn bundled_real_e2e_and_all_tools() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let brisk_pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut rpc = |req: Value, wait_reply: bool| -> Option<Value> {
@@ -1655,8 +2128,12 @@ fn bundled_real_e2e_and_all_tools() {
             "missing {expected} in {listed_str}"
         );
     }
+    assert!(
+        child_processes(brisk_pid).is_empty(),
+        "tools/list must not start any specialist"
+    );
 
-    // Call ONLY Time first -> verify Memory has NOT created its notes file and no Blood tool ran!
+    // 1. Time: call -> ONLY brisk-time runs -> idle close -> call again -> new PID!
     assert!(!bs.default_memory_path().exists());
     let t1 = rpc(
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
@@ -1666,11 +2143,11 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(t1["result"]["isError"], true, "{t1}");
-    assert!(
-        !bs.default_memory_path().exists(),
-        "Calling Time must not start Memory"
-    );
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    let kids_t1 = child_processes(brisk_pid);
+    assert_eq!(kids_t1.len(), 1, "expected only brisk-time: {kids_t1:?}");
+    assert_eq!(kids_t1[0].1, "brisk-time");
+    let time_pid1 = kids_t1[0].0;
+    wait_no_children(brisk_pid, "brisk-time idle 1");
     let t2 = rpc(
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
             "name":"time__get_current_time","arguments":{"timezone":"UTC"}
@@ -1679,8 +2156,13 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(t2["result"]["isError"], true, "{t2}");
+    let kids_t2 = child_processes(brisk_pid);
+    assert_eq!(kids_t2.len(), 1, "expected only brisk-time: {kids_t2:?}");
+    assert_eq!(kids_t2[0].1, "brisk-time");
+    assert_ne!(kids_t2[0].0, time_pid1, "brisk-time did not restart");
+    wait_no_children(brisk_pid, "brisk-time idle 2");
 
-    // 2. Thinking: call, wait > idle_ms (550ms) so brisk-thinking closes, call again -> fresh history!
+    // 2. Thinking: call -> ONLY brisk-thinking runs -> idle close -> call again -> new PID & fresh history!
     let th1 = rpc(
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
             "name":"sequential-thinking__sequentialthinking",
@@ -1690,11 +2172,15 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(th1["result"]["isError"], true, "{th1}");
-    assert!(
-        !bs.default_memory_path().exists(),
-        "Calling Thinking must not start Memory"
+    let kids_th1 = child_processes(brisk_pid);
+    assert_eq!(
+        kids_th1.len(),
+        1,
+        "expected only brisk-thinking: {kids_th1:?}"
     );
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert_eq!(kids_th1[0].1, "brisk-thinking");
+    let think_pid1 = kids_th1[0].0;
+    wait_no_children(brisk_pid, "brisk-thinking idle 1");
     let th2 = rpc(
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
             "name":"sequential-thinking__sequentialthinking",
@@ -1708,8 +2194,17 @@ fn bundled_real_e2e_and_all_tools() {
         th2["result"]["structuredContent"]["thoughtHistoryLength"], 1,
         "{th2}"
     );
+    let kids_th2 = child_processes(brisk_pid);
+    assert_eq!(
+        kids_th2.len(),
+        1,
+        "expected only brisk-thinking: {kids_th2:?}"
+    );
+    assert_eq!(kids_th2[0].1, "brisk-thinking");
+    assert_ne!(kids_th2[0].0, think_pid1, "brisk-thinking did not restart");
+    wait_no_children(brisk_pid, "brisk-thinking idle 2");
 
-    // 3. Memory: write note, wait > idle_ms (550ms) so brisk-memory closes, read back -> persisted!
+    // 3. Memory: write note -> ONLY brisk-memory runs -> idle close -> read back -> new PID & persisted!
     let m1 = rpc(
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
             "name":"memory__create_entities",
@@ -1719,7 +2214,11 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(m1["result"]["isError"], true, "{m1}");
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    let kids_m1 = child_processes(brisk_pid);
+    assert_eq!(kids_m1.len(), 1, "expected only brisk-memory: {kids_m1:?}");
+    assert_eq!(kids_m1[0].1, "brisk-memory");
+    let mem_pid1 = kids_m1[0].0;
+    wait_no_children(brisk_pid, "brisk-memory idle 1");
     let m2 = rpc(
         json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
             "name":"memory__read_graph","arguments":{}
@@ -1729,20 +2228,40 @@ fn bundled_real_e2e_and_all_tools() {
     .unwrap();
     assert_ne!(m2["result"]["isError"], true, "{m2}");
     assert!(m2.to_string().contains("BriskTest"), "{m2}");
+    let kids_m2 = child_processes(brisk_pid);
+    assert_eq!(kids_m2.len(), 1, "expected only brisk-memory: {kids_m2:?}");
+    assert_eq!(kids_m2[0].1, "brisk-memory");
+    assert_ne!(kids_m2[0].0, mem_pid1, "brisk-memory did not restart");
+    wait_no_children(brisk_pid, "brisk-memory idle 2");
+
+    assert!(
+        !unexpected_log.exists(),
+        "Unexpected Blood stub invocation recorded in work/: {:?}",
+        fs::read_to_string(&unexpected_log)
+    );
+    assert!(
+        !bs.blood_dir.join("unexpected_blood_run").exists(),
+        "Unexpected Blood stub invocation recorded in blood/: {:?}",
+        fs::read_to_string(bs.blood_dir.join("unexpected_blood_run"))
+    );
 
     drop(rpc);
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
 
-fn bundled_memory_lock_wait_and_no_retry() {
+fn bundled_memory_lock_wait() {
     let Some(bs) = BundledSandbox::new() else {
-        panic!("Built own-tools binaries missing");
+        return;
     };
-    let lock_test_bin = built_own_tool("brisk-memory-lock-test")
-        .expect("brisk-memory-lock-test binary not found in target/");
+    let Some(lock_test_bin) = built_own_tool("brisk-memory-lock-test") else {
+        println!(
+            "SKIPPED: bundled memory lock-wait test (missing brisk-memory-lock-test in target/; build it or set BRISK_OWN_TOOLS_DIR)"
+        );
+        return;
+    };
 
-    // Part A: Another process holds the notes lock for 20 seconds -> setup's timeout_ms (70s) lets the call finish!
+    // Another process holds the notes lock for 20 seconds -> setup's timeout_ms (70s) lets the call finish!
     let picked = bs.setup_json(&["--pick", "memory=create_entities,read_graph"], &[]);
     let cat = picked["written"]["catalog"].as_str().unwrap().to_owned();
     let notes_path = bs.default_memory_path();
@@ -1790,11 +2309,14 @@ fn bundled_memory_lock_wait_and_no_retry() {
         "",
     );
     assert!(String::from_utf8_lossy(&check.stdout).contains("Waited20s"));
+}
 
-    // Part B: A call that runs out of time returns timeout and is NEVER sent twice!
+fn no_retry_on_timeout() {
+    // A call that runs out of time returns timeout and is NEVER sent twice!
+    let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
-    let slow_manifest = bs.path("slow-manifest.json");
-    let slow_catalog = bs.path("slow-catalog.json");
+    let slow_manifest = sandbox.path("slow-manifest.json");
+    let slow_catalog = sandbox.path("slow-catalog.json");
     fs::write(
         &slow_manifest,
         json!({
@@ -1813,18 +2335,17 @@ fn bundled_memory_lock_wait_and_no_retry() {
         .to_string(),
     )
     .unwrap();
-    let idx = bs.run_with_env(
+    let idx = sandbox.run(
         &[
             "index",
             slow_manifest.to_str().unwrap(),
             slow_catalog.to_str().unwrap(),
         ],
-        &[],
         "",
     );
     assert!(idx.status.success(), "{idx:?}");
 
-    let timed_out = bs.run_with_env(
+    let timed_out = sandbox.run(
         &[
             "--catalog",
             slow_catalog.to_str().unwrap(),
@@ -1832,7 +2353,6 @@ fn bundled_memory_lock_wait_and_no_retry() {
             "slow__slow_op",
             "{}",
         ],
-        &[],
         "",
     );
     assert!(!timed_out.status.success());
@@ -1840,7 +2360,7 @@ fn bundled_memory_lock_wait_and_no_retry() {
     assert_eq!(body["error"]["code"], "timeout", "{body}");
     // Give any hypothetical retry a moment; counter file MUST contain exactly 1 call!
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let calls = fs::read_to_string(bs.path("work/timeout_calls")).unwrap();
+    let calls = fs::read_to_string(sandbox.path("work/timeout_calls")).unwrap();
     assert_eq!(
         calls.lines().count(),
         1,
