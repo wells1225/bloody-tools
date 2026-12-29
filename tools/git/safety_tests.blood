@@ -258,6 +258,15 @@ test "a path with a part `.` or `..` left in it is recognized" {
     }
 }
 
+test "a path that takes long to look up is recognized" {
+    assert !is_too_long("a".repeat(MAX_PATH_BYTES))
+    assert is_too_long("a".repeat(MAX_PATH_BYTES + 1u64))
+    assert !is_too_long("a/".repeat(MAX_PATH_PARTS))
+    assert is_too_long("a/".repeat(MAX_PATH_PARTS + 1u64))
+    assert is_too_long("/".repeat(MAX_PATH_PARTS + 1u64))
+    assert is_too_long("a\\".repeat(MAX_PATH_PARTS + 1u64)) == is_windows()
+}
+
 test "only the root's own computer is asked about a network path" {
     if is_windows() {
         assert may_ask_about("C:\\r", "D:\\x")
@@ -380,9 +389,14 @@ test "a store that borrows from too many is refused" {
         std.sys.Fs.make_dir_all("/r/x/info")?
         let root = root_at("/r", false)
         std.sys.Fs.write("/r/x/info/alternates", std.bytes.of_str("# c\n\n${"../a\n".repeat(MAX_STORES)}"))?
-        assert borrowed_stores(root, "/r/x") is .Some(_)
-        std.sys.Fs.write("/r/x/info/alternates", std.bytes.of_str("../a\n".repeat(MAX_STORES + 1u64)))?
-        assert borrowed_stores(root, "/r/x") is .None
+        let lines = 0u64
+        assert borrowed_stores(root, "/r/x", mut lines) is .Some(_)
+        assert lines == MAX_STORES
+        // The next store has no lines left, even for a store that was named before.
+        std.sys.Fs.write("/r/x/info/alternates", b"../a\n")?
+        assert borrowed_stores(root, "/r/x", mut lines) is .None
+        lines = MAX_STORES - 1u64
+        assert borrowed_stores(root, "/r/x", mut lines) is .Some(_)
     }
 }
 

@@ -524,6 +524,86 @@ def test_tracked_git_directories(box: Box) -> None:
     server.end()
 
 
+class CountingPipe:
+    """A pipe on this PC that counts who opens it. Named as `//127.0.0.1/pipe/...` it looks like a
+    path on another computer."""
+
+    def __init__(self) -> None:
+        self.name = f"bgs_{os.getpid()}_{os.urandom(4).hex()}"
+        self.opened = 0
+        self.next = self.instance()
+        threading.Thread(target=self.count, daemon=True).start()
+
+    def instance(self) -> int:
+        import _winapi
+
+        return _winapi.CreateNamedPipe(f"\\\\.\\pipe\\{self.name}", _winapi.PIPE_ACCESS_DUPLEX, 0, 255, 512, 512, 0, 0)
+
+    def count(self) -> None:
+        import _winapi
+
+        while True:
+            pipe = self.next
+            try:
+                _winapi.ConnectNamedPipe(pipe, False)
+            except OSError as e:
+                # Someone came before the wait began, and may have left again.
+                if e.winerror not in (232, 535):
+                    raise
+            self.next = self.instance()
+            self.opened += 1
+            _winapi.CloseHandle(pipe)
+
+    def new(self) -> int:
+        """How often it was opened since the last call."""
+        time.sleep(0.2)
+        count, self.opened = self.opened, 0
+        return count
+
+
+def test_tracked_gitdir_of_the_start_folder(box: Box) -> None:
+    # `x` leads to `y`, which is inside and has no `.git`. Git fails there. The `gitdir` file in `y`
+    # names a path on another computer, which may not be opened to explain the failure either.
+    if not WINDOWS:
+        NOT_RUN.append("a `gitdir` file that names another computer (Windows only)")
+        return
+    pipe = CountingPipe()
+    source = box.repo("source")
+    for name, gitdir in {"x": "../y/.git", "y": f"//127.0.0.1/pipe/{pipe.name}/.git"}.items():
+        for file, text in {"HEAD": NO_COMMIT, "objects/k": "", "refs/k": "", "commondir": ".\n", "gitdir": f"{gitdir}\n"}.items():
+            (source / name / file).parent.mkdir(parents=True, exist_ok=True)
+            (source / name / file).write_text(text)
+    # A worktree's own files may include one with that name.
+    (source / "gitdir").write_text("just a file\n")
+    box.git(source, "add", "-A")
+    box.git(source, "commit", "-qm", "folders laid out as git directories")
+    root = box.td / "victim"
+    box.git(box.td, "clone", "-q", str(source), str(root))
+    box.git(root, "worktree", "add", "-q", "--detach", str(root / "inside"))
+
+    wrong = []
+    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    for name in ("x", "y"):
+        for tool, arguments in TOOLS.items():
+            answer = server.ask(tool, root / name, **arguments)
+            opened = pipe.new()
+            if answer != outside(root / name, root) or opened:
+                wrong.append(f"{name} ({tool}): {answer[0]}, opened {opened} times")
+    for path in (root / "inside", root / ".git" / "worktrees" / "inside"):
+        assert server.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
+    server.end()
+    # Without a limit only naming `y` itself looks the name up, as in the official server.
+    server = Server([str(BRISK)], box.env)
+    for tool, arguments in TOOLS.items():
+        server.ask(tool, root / "x", **arguments)
+        if opened := pipe.new():
+            wrong.append(f"x without a limit ({tool}): opened {opened} times")
+    server.ask("git_status", root / "y")
+    assert pipe.new(), "naming `y` without a limit does not open the pipe: the test proves nothing"
+    server.end()
+    assert not wrong, "; ".join(wrong)
+
+
 def link_file(at: Path, to: Path | str) -> None:
     at.symlink_to(to, target_is_directory=False)
 
@@ -861,13 +941,24 @@ def test_tracked_files_that_take_long_to_read(box: Box) -> None:
     t = Tracked(box)
     t.add("stores", {"objects/info/alternates": "a\n" * 40_000})
     t.add("the same store", {"objects/info/alternates": "../../sub\n" * 40_000})
+    # Looking up a missing folder gets slower with its depth.
+    t.add("one long line", {"objects/info/alternates": "a/" * 15_000 + "\n"})
+    t.add("a long commondir", {"commondir": "a/" * 16_000 + "\n"})
+    t.add("a long gitdir", {"commondir": ".\n", "gitdir": "a/" * 16_000 + ".git\n"})
+    # Each file is within the limits for one, and all name the same folder.
+    for name, line in {"long lines in many stores": "../../sub/" + "a/" * 2_000, "many stores": "../../sub"}.items():
+        t.add(name, {"objects/info/alternates": "".join(f"../s{i}\n" for i in range(12))})
+        for i in range(12):
+            info = t.source / name / f"s{i}" / "info"
+            info.mkdir(parents=True)
+            (info / "alternates").write_bytes(f"{line}\n".encode() * 32)
     t.add("a long name", {"config": "[core]\n" + "a" * 600_000 + "\n"})
     # Each of the settings repeats the section's name.
     t.add("a long section", {"config": f'[user "{"a" * 10_000}"]\n' + "b\n" * 1_000})
     t.clone()
     server = Server([str(BRISK), "--repository", str(t.root)], box.env)
     wrong = []
-    for name in t.names:
+    for name in [*t.names, "/".join("a" * 15_000)]:
         times = []
         for _ in range(3):
             start = time.perf_counter()
@@ -876,7 +967,7 @@ def test_tracked_files_that_take_long_to_read(box: Box) -> None:
             if answer != outside(t.root / name, t.root) or times[-1] > 2:
                 break
         if answer != outside(t.root / name, t.root) or min(times) >= 0.5:
-            wrong.append(f"{name}: {answer[0]} after {min(times):.2f}s")
+            wrong.append(f"{name[:40]}: {answer[0]} after {min(times):.2f}s")
     server.end()
     assert not wrong, "; ".join(wrong)
 

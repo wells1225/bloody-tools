@@ -388,9 +388,18 @@ priv fn can_be_repeated_in_pieces(address: str) -> bool {
 /// Whether git also takes remotes from files in the old `remotes/` and `branches/` folders. Yes when
 /// either holds anything or cannot be listed.
 priv fn has_remote_files(repo: RepoInfo) -> bool needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
-    // Git looks at the folder it starts in again, which can lead to another git directory.
-    let found = open_repo(repo.cwd)?
-    let .Some(common_dir) = common_dir_of(found.git_dir) else {
+    // Git looks at the folder it starts in again, which can lead to another git directory. Not with
+    // `open_repo`: that also looks up what a `gitdir` file there names, which git does not.
+    let git_dir = match open_dot_git(repo.cwd, repo.cwd)? {
+        .Some(found) => found.git_dir.clone(),
+        .None => {
+            if !is_git_dir(repo.cwd) {
+                fail GitErr { message: "Not a valid Git repository: ${repo.cwd}" }
+            }
+            repo.cwd.clone()
+        }
+    }
+    let .Some(common_dir) = common_dir_of(git_dir) else {
         return true
     }
     for folder in ["remotes", "branches"] {
@@ -718,6 +727,25 @@ priv fn has_dot_part(path: str) -> bool {
     false
 }
 
+/// The longest path looked up for a call, and the most separators in it. Git opens nothing longer, and
+/// the time to look up a folder that does not exist grows with the square of its depth.
+const MAX_PATH_BYTES: u64 = 4_096u64
+const MAX_PATH_PARTS: u64 = 256u64
+
+priv fn is_too_long(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    if b.len() > MAX_PATH_BYTES {
+        return true
+    }
+    let parts = 0u64
+    for c in b {
+        if is_sep(c) {
+            parts = parts + 1u64
+        }
+    }
+    parts > MAX_PATH_PARTS
+}
+
 /// Whether the resolved `path` is the folder `home` or lies below it. The folders on the way up are
 /// compared by identity, so letter case, short names and slashes do not matter, and a name that
 /// only starts like the root's does not pass. Anything unclear is a no.
@@ -850,9 +878,10 @@ priv fn check_root(given: str, resolved: str, root: str, repo: RepoInfo) needs {
     }
 }
 
-/// `path` resolved, if it is the root or lies below it.
+/// `path` resolved, if it is the root or lies below it. Every path that a call or one of git's files
+/// names comes through here before it is looked up.
 priv fn resolve_inside(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs } {
-    if !may_ask_about(root.path, path) {
+    if is_too_long(path) || !may_ask_about(root.path, path) {
         return Option.None
     }
     let resolved = resolve_path(path)?
@@ -884,6 +913,11 @@ priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.F
 /// laid out as a git directory can be ordinary tracked files, so what it points to must be inside
 /// too. A `.git` file or folder cannot be tracked: where that leads is git's business.
 priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if find_worktree_git_dir(path_join(path, ".git")) is .Some(named) {
+        if is_too_long(named) {
+            return Option.None
+        }
+    }
     let is_dot_git = try {
         open_dot_git(path, path)? is .Some(_)
     } catch {
@@ -916,7 +950,9 @@ priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sy
         } catch {
             GitErr { .. } => true,
         }
-        if !has_dot_git && !keeps_data_inside(root, cwd) {
+        // The folder of a linked worktree has a `.git` file. A `gitdir` file in one without it names
+        // yet another folder, unchecked, and nothing may look that name up.
+        if !has_dot_git && (!is_missing(path_join(cwd, "gitdir")) || !keeps_data_inside(root, cwd)) {
             return Option.None
         }
     }
