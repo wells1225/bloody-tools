@@ -98,7 +98,15 @@ fn reuse_and_idle(f: &Fixture) {
     f.file("events", "");
     let mut child = Command::new(bin())
         .current_dir(f.0.path())
-        .env("BRISK_PRIVATE_MARKER_TEST", "test")
+        .env("BRISK_TEST_SECRET", "test")
+        .env(
+            if cfg!(windows) {
+                "ProgramFiles"
+            } else {
+                "LOGNAME"
+            },
+            "fixture",
+        )
         .args(["rpc", "--catalog", "catalog.json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -118,6 +126,7 @@ fn reuse_and_idle(f: &Fixture) {
         let obj: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(obj["ok"], true, "{obj}");
         assert_eq!(obj["data"]["content"][0]["text"], text);
+        assert_eq!(obj["data"]["structuredContent"]["systemInherited"], true);
         assert_eq!(obj["data"]["structuredContent"]["privateInherited"], false);
         obj["data"]["structuredContent"]["pid"].as_u64().unwrap()
     };
@@ -135,6 +144,37 @@ fn reuse_and_idle(f: &Fixture) {
     assert_eq!(trace(f), "start\necho\necho\nstop\nstart\necho\nstop\n");
 }
 
+fn tool_notices(f: &Fixture) {
+    for mode in ["notice-same", "notice-changed", "notice-idle", "unstable"] {
+        f.file("mode", mode);
+        f.file("events", "");
+        let call = b"{\"tool\":\"demo__echo\"}\n";
+        let rows = frames(
+            &f.run(&["rpc", "--catalog", "catalog.json"], &call.repeat(2))
+                .stdout,
+        );
+        assert_eq!(
+            rows[0]["data"]["content"][0]["text"], "ok",
+            "{mode}: {rows:?}"
+        );
+        let events = trace(f);
+        assert!(events.contains("relist"), "{mode}: {events}");
+        if mode == "notice-same" {
+            assert_eq!(rows[1]["ok"], true);
+            assert_eq!(events, "start\necho\nrelist\necho\nstop\n");
+        } else {
+            assert_eq!(
+                rows[1]["error"]["code"], "catalog_changed",
+                "{mode}: {rows:?}"
+            );
+            assert_ne!(rows[1]["error"]["outcome_unknown"], true);
+            assert_eq!(events.matches("echo").count(), 1);
+        }
+    }
+    f.file("mode", "");
+    f.file("events", "");
+}
+
 fn failures(f: &Fixture) {
     for (mode, error, expected_calls) in [
         ("wrong", "backend_identity", 0),
@@ -143,7 +183,6 @@ fn failures(f: &Fixture) {
         ("heavy-reply", "limit", 1),
         ("exit", "backend", 1),
         ("wrong-id", "backend", 1),
-        ("changed-after", "catalog_changed", 1),
     ] {
         f.file("events", "");
         f.file("mode", mode);
@@ -564,6 +603,8 @@ fn main() {
     println!("ok: explicit tools, indexed pagination, no overwrite");
     cached_discovery(&f);
     println!("ok: zero-launch discovery, no hidden route, denial preservation");
+    tool_notices(&f);
+    println!("ok: tool notices during calls, idle and re-listing");
     reuse_and_idle(&f);
     println!("ok: reuse, idle shutdown, environment and EOF");
     failures(&f);

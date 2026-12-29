@@ -65,9 +65,20 @@ pub fn peer() {
     } else {
         None
     };
+    let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+    let mut called = false;
     for input in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&input.unwrap()).unwrap();
         let id = &message["id"];
+        if called && message["method"] == "tools/list" && message["params"].get("cursor").is_none()
+        {
+            if mode.starts_with("notice") || mode == "unstable" {
+                event("relist");
+            }
+            if mode == "unstable" {
+                println!("{notice}");
+            }
+        }
         let result = match message["method"].as_str().unwrap() {
             "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},
                 "serverInfo":{"name":if repo.is_some(){"repo-warden"}else if mode=="wrong"{"different"}else{"test-peer"},"version":"1.2"}}),
@@ -95,6 +106,7 @@ pub fn peer() {
             "tools/list" if message["params"].get("cursor").is_none() => json!({"tools":[
                 {"name":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},
                     "description":match mode.as_str() {
+                        "notice-changed" | "notice-idle" if called => "Revised description".to_owned(),
                         "changed" => "A new contract".to_owned(),
                         "long-description" => format!("Read\n{} end", "猫".repeat(100)),
                         _ => "Echo the input".to_owned()
@@ -108,6 +120,7 @@ pub fn peer() {
             }
             "tools/call" => {
                 let name = message["params"]["name"].as_str().unwrap();
+                called = true;
                 event(name);
                 match mode.as_str() {
                     "heavy-reply" => {
@@ -122,13 +135,7 @@ pub fn peer() {
                         continue;
                     }
                     "exit" => return,
-                    "changed-after" => {
-                        println!(
-                            "{}",
-                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
-                        );
-                        continue;
-                    }
+                    "notice-same" | "notice-changed" | "unstable" => println!("{notice}"),
                     "wrong-id" => {
                         println!("{}", json!({"jsonrpc":"2.0","id":222,"result":{}}));
                         continue;
@@ -181,11 +188,15 @@ pub fn peer() {
                 json!({"content":[{"type":"text","text":value}],"isError":name=="deny",
                     "structuredContent":{"pid":std::process::id(),"repo":repo,
                     "nodeCache":std::env::var("NODE_COMPILE_CACHE").ok(),
-                    "privateInherited":std::env::var_os("BRISK_PRIVATE_MARKER_TEST").is_some()}})
+                    "systemInherited":std::env::var_os(if cfg!(windows) {"ProgramFiles"} else {"LOGNAME"}).is_some(),
+                    "privateInherited":std::env::var_os("BRISK_TEST_SECRET").is_some()}})
             }
             _ => panic!("Unexpected message"),
         };
         println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+        if mode == "notice-idle" && message["method"] == "tools/call" {
+            println!("{notice}");
+        }
         if mode == "crash-after-reply" && message["method"] == "tools/call" {
             std::process::exit(1);
         }
