@@ -8,9 +8,11 @@
 // 2. Closed stdout/socket while stuck writing (Item 5): 40 rounds per program (120 total)
 //    that queue 3,000 calls without reading stdout, wait until nothing has moved for 300 ms,
 //    then close stdout -> exit 0. Catches old programs (13c97f5, 9bd4e7b) on Linux (exit 1).
-// 3. Closed stdout/socket mid-stream (Point 12 & Search-round #4): 100 rounds per program (300 total)
-//    that queue 3,000 calls right after the initialize reply, then close stdout after a random number
-//    of received bytes -> exit 0. Catches old Memory (13c97f5) and Thinking (9bd4e7b) on macOS.
+// 3. Closed stdout/socket mid-stream (Point 12 & Search-round #4): 1,000 rounds per program on macOS
+//    (100 elsewhere; override with --mid-rounds N). Queues 3,000 calls right after the initialize reply,
+//    then closes stdout after a random number of received bytes -> exit 0. On macOS, old Memory (13c97f5)
+//    fails about 10 of 1,000 rounds and old Thinking (9bd4e7b) fails about 30 of 1,000 (new: 0 of 1,000).
+//    Does not catch the old programs on Linux (0 of 100); part 2 catches them on Linux.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -23,10 +25,14 @@ function argValue(flag) {
 }
 
 const isWin = process.platform === "win32";
+const isMac = process.platform === "darwin";
 const suffix = isWin ? ".exe" : "-linux-generic";
 const memBin = path.resolve(argValue("--memory-bin") ?? process.env.BRISK_MEMORY_BIN ?? `target/brisk-memory${suffix}`);
 const thinkBin = path.resolve(argValue("--thinking-bin") ?? process.env.BRISK_THINKING_BIN ?? `target/brisk-thinking${suffix}`);
 const timeBin = path.resolve(argValue("--time-bin") ?? process.env.BRISK_TIME_BIN ?? `target/brisk-time${suffix}`);
+const midRoundsArg = argValue("--mid-rounds");
+const midRounds = midRoundsArg !== undefined ? Number(midRoundsArg) : (isMac ? 1000 : 100);
+assert(Number.isInteger(midRounds) && midRounds > 0, `Invalid --mid-rounds value: ${midRoundsArg}`);
 
 for (const [label, p] of [
   ["brisk-memory", memBin],
@@ -360,7 +366,9 @@ async function runClosedStdoutStuckRound(bin, args, batchBuf) {
   return res;
 }
 
-// --- Part 3: Closed stdout mid-stream (Point 12 & Search-round #4 — catches old programs on macOS) ---
+// --- Part 3: Closed stdout mid-stream (catches old programs on macOS, not Linux) ---
+// On macOS, old Memory (13c97f5) fails ~10/1000 rounds and old Thinking (9bd4e7b) fails ~30/1000
+// (new programs 0/1000); on Linux both pass 100/100 here (Part 2 catches them on Linux).
 // Wait for the initialize reply, immediately queue 3,000 calls, and destroy stdout as soon as
 // `targetBytes` reply bytes have been received while replies are actively streaming and stdin stays open.
 async function runClosedStdoutMidStreamRound(bin, args, batchBuf, targetBytes) {
@@ -523,26 +531,29 @@ try {
     `PASS CLOSED STDOUT (stuck writing 300ms; catches old 13c97f5/9bd4e7b on Linux): 120/120 rounds exited 0 (40 each: memory, thinking, time) in ${stuckSec}s`
   );
 
-  // 3. Mid-stream closed stdout after random received bytes on 3,000 queued calls (catches old programs on macOS).
+  // 3. Mid-stream closed stdout after random received bytes on 3,000 queued calls.
+  //    On macOS (1,000 rounds/program by default): catches old Memory (13c97f5, ~10/1000) and Thinking
+  //    (9bd4e7b, ~30/1000). Does not catch old programs on Linux (Part 2 catches them on Linux).
   const midStart = performance.now();
   const rng = makeRng(0x5eed1234);
   for (const [label, bin, args, kind] of programs) {
     const batch = buildBatch(kind, 3000);
-    const targets = Array.from({ length: 100 }, () => 1 + Math.floor(rng() * 262_144));
-    const { failed, firstErr } = await runPool(100, (idx) =>
+    const targets = Array.from({ length: midRounds }, () => 1 + Math.floor(rng() * 262_144));
+    const { failed, firstErr } = await runPool(midRounds, (idx) =>
       runClosedStdoutMidStreamRound(bin, args, batch, targets[idx])
     );
-    assert.equal(failed, 0, `${label} mid-stream closed-stdout (3000 queued): ${failed}/100 failed (${firstErr})`);
+    assert.equal(failed, 0, `${label} mid-stream closed-stdout (3000 queued): ${failed}/${midRounds} failed (${firstErr})`);
   }
   const leftoversMid = fs.readdirSync(memCleanDir).filter((n) => n !== "mem.jsonl");
   assert.deepEqual(leftoversMid, [], `Mid-stream closed-stdout memory leftovers: ${leftoversMid.join(", ")}`);
   const midSec = ((performance.now() - midStart) / 1000).toFixed(2);
   const totalSec = ((performance.now() - t0) / 1000).toFixed(2);
+  const totalMid = midRounds * programs.length;
   const platNote = isWin
     ? " (POSIX socket ECONNRESET on Linux and ENOTCONN on macOS are not checked on Windows)"
     : "";
   console.log(
-    `PASS CLOSED STDOUT (mid-stream random bytes on 3,000 queued; catches old programs on macOS): 300/300 rounds exited 0 (100 each: memory, thinking, time) in ${midSec}s; total ${totalSec}s${platNote}`
+    `PASS CLOSED STDOUT (mid-stream random bytes on 3,000 queued; catches old 13c97f5 ~10/1000 and 9bd4e7b ~30/1000 on macOS, not Linux): ${totalMid}/${totalMid} rounds exited 0 (${midRounds} each: memory, thinking, time) in ${midSec}s; total ${totalSec}s${platNote}`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
