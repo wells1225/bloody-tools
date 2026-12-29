@@ -8,9 +8,9 @@
 // 2. Closed stdout/socket while stuck writing (Item 5): 40 rounds per program (120 total)
 //    that queue 3,000 calls without reading stdout, wait until nothing has moved for 300 ms,
 //    then close stdout -> exit 0. Catches old programs (13c97f5, 9bd4e7b) on Linux (exit 1).
-// 3. Closed stdout/socket mid-stream (Point 12): 100 rounds per program (300 total)
-//    that queue 400 calls, read a random number of replies while replies are actively arriving,
-//    then close stdout -> exit 0. Catches old programs on macOS (ENOTCONN / non-zero exit).
+// 3. Closed stdout/socket mid-stream (Point 12 & Search-round #4): 100 rounds per program (300 total)
+//    that queue 3,000 calls right after the initialize reply, then close stdout after a random number
+//    of received bytes -> exit 0. Catches old Memory (13c97f5) and Thinking (9bd4e7b) on macOS.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -360,10 +360,10 @@ async function runClosedStdoutStuckRound(bin, args, batchBuf) {
   return res;
 }
 
-// --- Part 3: Closed stdout mid-stream (Point 12 — catches old programs on macOS) ---
-// Queue 400 calls, read `targetReplies` complete reply lines while replies are actively arriving,
-// then immediately destroy stdout while stdin stays open.
-async function runClosedStdoutMidStreamRound(bin, args, batchBuf, targetReplies) {
+// --- Part 3: Closed stdout mid-stream (Point 12 & Search-round #4 — catches old programs on macOS) ---
+// Wait for the initialize reply, immediately queue 3,000 calls, and destroy stdout as soon as
+// `targetBytes` reply bytes have been received while replies are actively streaming and stdin stays open.
+async function runClosedStdoutMidStreamRound(bin, args, batchBuf, targetBytes) {
   const p = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   p.stderr.resume();
   p.stdin.on("error", () => {});
@@ -372,8 +372,27 @@ async function runClosedStdoutMidStreamRound(bin, args, batchBuf, targetReplies)
     p.once("close", (code, signal) => resolve({ timedOut: false, code, signal }));
   });
 
-  let linesSeen = 0;
-  let leftover = "";
+  // First wait for the initialize reply line so the server is live and ready.
+  await new Promise((resolve, reject) => {
+    let initBuf = "";
+    const t = setTimeout(() => {
+      p.kill("SIGKILL");
+      reject(new Error("mid-stream init timeout"));
+    }, 5000);
+    t.unref();
+    const onInit = (chunk) => {
+      initBuf += chunk.toString("utf8");
+      if (initBuf.includes("\n")) {
+        clearTimeout(t);
+        p.stdout.off("data", onInit);
+        resolve();
+      }
+    };
+    p.stdout.on("data", onInit);
+    p.stdin.write(INIT_LINE);
+  });
+
+  let bytesSeen = 0;
   let destroyed = false;
 
   const reached = new Promise((resolve, reject) => {
@@ -381,29 +400,24 @@ async function runClosedStdoutMidStreamRound(bin, args, batchBuf, targetReplies)
       if (!destroyed) {
         destroyed = true;
         p.kill("SIGKILL");
-        reject(new Error(`mid-stream timeout waiting for ${targetReplies} replies (saw ${linesSeen})`));
+        reject(new Error(`mid-stream timeout waiting for ${targetBytes} bytes (saw ${bytesSeen})`));
       }
     }, 10_000);
     t.unref();
-    p.stdout.setEncoding("utf8").on("data", (d) => {
+    const onStream = (chunk) => {
       if (destroyed) return;
-      leftover += d;
-      let nl;
-      while ((nl = leftover.indexOf("\n")) >= 0) {
-        leftover = leftover.slice(nl + 1);
-        linesSeen++;
-        if (linesSeen >= targetReplies) {
-          destroyed = true;
-          clearTimeout(t);
-          p.stdout.destroy();
-          resolve();
-          return;
-        }
+      bytesSeen += chunk.length;
+      if (bytesSeen >= targetBytes) {
+        destroyed = true;
+        clearTimeout(t);
+        p.stdout.off("data", onStream);
+        p.stdout.destroy();
+        resolve();
       }
-    });
+    };
+    p.stdout.on("data", onStream);
   });
 
-  p.stdin.write(INIT_LINE);
   p.stdin.write(INIT_NOTIF);
   p.stdin.write(batchBuf);
 
@@ -509,16 +523,16 @@ try {
     `PASS CLOSED STDOUT (stuck writing 300ms; catches old 13c97f5/9bd4e7b on Linux): 120/120 rounds exited 0 (40 each: memory, thinking, time) in ${stuckSec}s`
   );
 
-  // 3. Mid-stream closed stdout after random reply count (Point 12): catches old programs on macOS.
+  // 3. Mid-stream closed stdout after random received bytes on 3,000 queued calls (catches old programs on macOS).
   const midStart = performance.now();
   const rng = makeRng(0x5eed1234);
   for (const [label, bin, args, kind] of programs) {
-    const batch = buildBatch(kind, 400);
-    const targets = Array.from({ length: 100 }, () => 1 + Math.floor(rng() * 120));
+    const batch = buildBatch(kind, 3000);
+    const targets = Array.from({ length: 100 }, () => 1 + Math.floor(rng() * 262_144));
     const { failed, firstErr } = await runPool(100, (idx) =>
       runClosedStdoutMidStreamRound(bin, args, batch, targets[idx])
     );
-    assert.equal(failed, 0, `${label} mid-stream closed-stdout: ${failed}/100 failed (${firstErr})`);
+    assert.equal(failed, 0, `${label} mid-stream closed-stdout (3000 queued): ${failed}/100 failed (${firstErr})`);
   }
   const leftoversMid = fs.readdirSync(memCleanDir).filter((n) => n !== "mem.jsonl");
   assert.deepEqual(leftoversMid, [], `Mid-stream closed-stdout memory leftovers: ${leftoversMid.join(", ")}`);
@@ -528,7 +542,7 @@ try {
     ? " (POSIX socket ECONNRESET on Linux and ENOTCONN on macOS are not checked on Windows)"
     : "";
   console.log(
-    `PASS CLOSED STDOUT (mid-stream random replies; catches old programs on macOS): 300/300 rounds exited 0 (100 each: memory, thinking, time) in ${midSec}s; total ${totalSec}s${platNote}`
+    `PASS CLOSED STDOUT (mid-stream random bytes on 3,000 queued; catches old programs on macOS): 300/300 rounds exited 0 (100 each: memory, thinking, time) in ${midSec}s; total ${totalSec}s${platNote}`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

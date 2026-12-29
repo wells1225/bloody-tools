@@ -229,7 +229,9 @@ try {
       await s.ready();
       for (const [op, tool, args] of [
         ["read_graph(obs=0)", "read_graph", { observationLimit: 0 }],
-        ["search_nodes(lim=10)", "search_nodes", { query: "tag_42", limit: 10 }],
+        ["search(lim=10, early)", "search_nodes", { query: "Note", limit: 10 }],
+        ["search(full, 1 hit end)", "search_nodes", { query: `tag_${idx - 1}` }],
+        ["search(full, no hit)", "search_nodes", { query: "zzzz_no_match" }],
         ["open_nodes(1)", "open_nodes", { names: ["Entity_42"] }],
         ["add_observations", "add_observations", { observations: [{ entityName: "Entity_42", contents: ["new_note"] }] }],
       ]) {

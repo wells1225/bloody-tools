@@ -209,7 +209,8 @@ async function runPosixSignalRound(tmpDir, tag, kind, bin, args, envExtra, sigNa
     await ask(1, INIT_LINE.trimEnd());
     if (kind === "memory") {
       p.stdin.write(INIT_NOTIF);
-      const r = await ask(
+      // Call 1 triggers the unreadable-line warnings onto the full stderr FIFO.
+      const r1 = await ask(
         2,
         JSON.stringify({
           jsonrpc: "2.0",
@@ -221,7 +222,36 @@ async function runPosixSignalRound(tmpDir, tag, kind, bin, args, envExtra, sigNa
           },
         })
       );
-      assert.equal(r.result?.isError ?? false, false, `${tag}: save failed`);
+      assert.equal(r1.result?.isError ?? false, false, `${tag}: save failed`);
+      // Call 2 MUST still be answered while the warning writer is stuck on the full FIFO
+      // (old 3c8cc3c freezes after call 1 and times out here).
+      const r2 = await ask(
+        3,
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "read_graph", arguments: {} },
+        })
+      );
+      assert.equal(r2.result?.isError ?? false, false, `${tag}: post-warning read_graph failed`);
+    } else if (kind === "thinking") {
+      p.stdin.write(INIT_NOTIF);
+      // Startup warning for MAX_THOUGHT_HISTORY=bad is queued after initialize; this call
+      // MUST still be answered while the warning writer is stuck (old 3c8cc3c freezes here).
+      const r1 = await ask(
+        2,
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "sequentialthinking",
+            arguments: { thought: "after-warn", nextThoughtNeeded: false, thoughtNumber: 1, totalThoughts: 1 },
+          },
+        })
+      );
+      assert.equal(r1.result?.isError ?? false, false, `${tag}: post-warning sequentialthinking failed`);
     } else if (kind === "time") {
       p.stdin.write(INIT_NOTIF);
       const r = await ask(
@@ -235,10 +265,6 @@ async function runPosixSignalRound(tmpDir, tag, kind, bin, args, envExtra, sigNa
       );
       assert.equal(r.result?.isError ?? false, false, `${tag}: get_current_time failed`);
     }
-    // For thinking (MAX_THOUGHT_HISTORY=bad), the startup warning is enqueued immediately
-    // after the initialize reply; for memory, the unreadable-line warnings are enqueued
-    // immediately after the create_entities reply. Give the writer thread a brief moment
-    // to block on the full FIFO, then send the signal.
     await new Promise((r) => setTimeout(r, 5));
 
     const tSig = Date.now();

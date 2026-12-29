@@ -484,6 +484,63 @@ try {
     await gSrv.close();
   }
 
+  // Case-insensitive search trap cases compared directly against official 2.2.4:
+  // Kelvin sign (U+212A), Turkish dotted I (U+0130), empty query, query > field,
+  // first/last byte matches, ASCII neighbors (@ [ ` {), digits, and embedded NUL.
+  {
+    const sOffFile = path.join(tmpDir, "search-traps-off.jsonl");
+    const sBldFile = path.join(tmpDir, "search-traps-bld.jsonl");
+    const sOff = startServer("official-traps", process.execPath, [officialPath], { MEMORY_FILE_PATH: sOffFile });
+    const sBld = startServer("blood-traps", binPath, [], { MEMORY_FILE_PATH: sBldFile });
+    await Promise.all([sOff.init(), sBld.init()]);
+    const trapEntities = [
+      { name: "KelvinAscii", entityType: "Unit", observations: ["kelvin scale"] },
+      { name: "KelvinSign", entityType: "Unit", observations: ["temp \u212A value"] },
+      { name: "TurkishI", entityType: "City", observations: ["\u0130stanbul"] },
+      { name: "Short", entityType: "T", observations: ["ab"] },
+      { name: "Edges", entityType: "T", observations: ["AbCdEf"] },
+      { name: "AtSign", entityType: "Sym", observations: ["x@y"] },
+      { name: "Backtick", entityType: "Sym", observations: ["x`y"] },
+      { name: "LBracket", entityType: "Sym", observations: ["x[y"] },
+      { name: "LBrace", entityType: "Sym", observations: ["x{y"] },
+      { name: "Digits", entityType: "Num", observations: ["id0123456789"] },
+      { name: "WithNul", entityType: "Bin", observations: ["a\u0000B\u0000c"] },
+    ];
+    await Promise.all([
+      sOff.call("create_entities", { entities: trapEntities }),
+      sBld.call("create_entities", { entities: trapEntities }),
+    ]);
+    const trapQueries = [
+      "\u212A",
+      "k",
+      "K",
+      "i",
+      "I",
+      "\u0130",
+      "",
+      "abc",
+      "ab",
+      "ef",
+      "a",
+      "F",
+      "@",
+      "`",
+      "[",
+      "{",
+      "0123456789",
+      "\u0000b\u0000",
+      "\u0000",
+    ];
+    for (const q of trapQueries) {
+      const [rO, rB] = await Promise.all([
+        sOff.call("search_nodes", { query: q }),
+        sBld.call("search_nodes", { query: q }),
+      ]);
+      compareToolReply(`search-trap[${JSON.stringify(q)}]`, rO, rB, true);
+    }
+    await Promise.all([sOff.close(), sBld.close()]);
+  }
+
   // Seeded randomized fuzz corpus (320 operations across all 9 tools with rich Unicode / control / long strings)
   const rng = makeRng(20261229);
   const pick = (arr) => arr[Math.floor(rng() * arr.length)];
