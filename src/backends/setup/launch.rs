@@ -220,7 +220,22 @@ fn is_npx(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("npx") || s.eq_ignore_ascii_case("npx.cmd"))
 }
 
+pub(super) const SELF_LAUNCH: &str = "Brisk cannot launch itself";
+
 impl Entry {
+    pub fn catalog(&self) -> Option<PathBuf> {
+        let mut args = self.args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--catalog" {
+                return args.next().map(PathBuf::from);
+            }
+            if let Some(path) = arg.strip_prefix("--catalog=") {
+                return Some(path.into());
+            }
+        }
+        None
+    }
+
     pub fn resolve(self) -> Check<Launch> {
         if self.enabled == Some(false) {
             return Err("disabled in client");
@@ -266,7 +281,7 @@ impl Entry {
         env.sort();
         env.dedup();
         if base(Path::new(&self.command)).eq_ignore_ascii_case("brisk") {
-            return Err("Brisk cannot launch itself");
+            return Err(SELF_LAUNCH);
         }
         let args = self.args;
         #[cfg(windows)]
@@ -281,7 +296,7 @@ impl Entry {
         if env::current_exe()
             .is_ok_and(|exe| same_file::is_same_file(exe, &command).unwrap_or(false))
         {
-            return Err("Brisk cannot launch itself");
+            return Err(SELF_LAUNCH);
         }
         let slow = ["npx", "uvx"]
             .iter()

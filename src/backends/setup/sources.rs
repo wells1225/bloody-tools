@@ -10,10 +10,29 @@ use std::{
 
 const MAX_CONFIG: usize = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Claude(&'static str),
+    Codex,
+    File,
+}
+
 #[derive(Serialize)]
 pub(super) struct Origin {
     pub source: String,
     pub name: String,
+    #[serde(skip)]
+    pub scope: Scope,
+}
+
+impl Origin {
+    pub fn label(&self) -> String {
+        let source = match self.scope {
+            Scope::Claude(scope) => format!("Claude Code, {scope}"),
+            _ => super::clean(&self.source),
+        };
+        format!("{} ({source})", super::clean(&self.name))
+    }
 }
 
 pub(super) enum Outcome {
@@ -31,6 +50,7 @@ pub(super) struct Candidate {
 pub(super) struct Inventory {
     pub servers: Vec<Candidate>,
     pub notices: Vec<String>,
+    pub connections: Vec<(Scope, Option<PathBuf>)>,
 }
 
 #[derive(Deserialize)]
@@ -100,7 +120,7 @@ fn matches_root(project: &str, root: &Path) -> bool {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
+pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
     let file = regular(path).map_err(|e| match e.code {
         "not_found" => "file not found",
         _ => "cannot open config as a regular file",
@@ -112,8 +132,22 @@ fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 impl Inventory {
-    fn add(&mut self, source: &str, name: String, entry: Result<Entry, &'static str>) {
+    fn add(
+        &mut self,
+        scope: Scope,
+        source: &str,
+        name: String,
+        entry: Result<Entry, &'static str>,
+    ) {
+        let entry = if name == "brisk" && scope != Scope::File {
+            self.connections
+                .push((scope, entry.ok().and_then(|e| e.catalog())));
+            Err(super::launch::SELF_LAUNCH)
+        } else {
+            entry
+        };
         let origin = Origin {
+            scope,
             source: source.to_owned(),
             name,
         };
@@ -144,13 +178,20 @@ impl Inventory {
         });
     }
 
-    fn json(&mut self, source: &str, data: &str, root: Option<&Path>) -> Result<(), &'static str> {
+    fn json(
+        &mut self,
+        scope: Scope,
+        source: &str,
+        data: &str,
+        root: Option<&Path>,
+    ) -> Result<(), &'static str> {
         let config: Claude = serde_json::from_str(data).map_err(|_| "invalid JSON config")?;
         if root.is_none() && config.servers.is_none() {
             return Err("expected a top-level mcpServers object");
         }
         for (name, value) in config.servers.unwrap_or_default() {
             self.add(
+                scope,
                 source,
                 name,
                 serde_json::from_str(value.get()).map_err(|_| "invalid server configuration"),
@@ -163,6 +204,7 @@ impl Inventory {
                         .map_err(|_| "invalid Claude project config")?;
                     for (name, value) in scoped.servers.unwrap_or_default() {
                         self.add(
+                            Scope::Claude("local"),
                             "Claude Code (project)",
                             name,
                             serde_json::from_str(value.get())
@@ -205,7 +247,12 @@ impl Inventory {
             .or_else(env::home_dir)
             .map(|p| p.join(".claude.json"));
         inventory.source("Claude Code", claude, json, |inv, data| {
-            inv.json("Claude Code (user)", data, Some(root))
+            inv.json(
+                Scope::Claude("user"),
+                "Claude Code (user)",
+                data,
+                Some(root),
+            )
         });
         let codex = env::var_os("CODEX_HOME")
             .filter(|p| !p.is_empty())
@@ -218,18 +265,28 @@ impl Inventory {
             |inv, data| {
                 let config: Codex = toml::from_str(data).map_err(|_| "invalid TOML config")?;
                 for (name, CodexEntry(entry)) in config.mcp_servers {
-                    inv.add("Codex", name, entry.ok_or("invalid server configuration"));
+                    inv.add(
+                        Scope::Codex,
+                        "Codex",
+                        name,
+                        entry.ok_or("invalid server configuration"),
+                    );
                 }
                 Ok(())
             },
         );
+        let local = root.join(".mcp.json");
         for file in files {
+            let scope = if same_file::is_same_file(file, &local).unwrap_or(false) {
+                Scope::Claude("project")
+            } else {
+                Scope::File
+            };
             let name = file.display().to_string();
             inventory.source(&name, Some(file.clone()), true, |inv, data| {
-                inv.json(&name, data, None)
+                inv.json(scope, &name, data, None)
             });
         }
-        let local = root.join(".mcp.json");
         if local.try_exists().unwrap_or(false)
             && !files
                 .iter()

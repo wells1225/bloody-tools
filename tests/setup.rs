@@ -179,11 +179,39 @@ fn workspace_and_errors() {
         .unwrap();
     assert!(!status.success());
     let output = fs::read_to_string(path).unwrap();
-    let first = output.lines().next().unwrap();
-    assert!(first.contains(root) && first.contains("--root"));
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains(root) && line.contains("--root"))
+    );
     let (listing, error) = output.split_once("brisk: denied:").unwrap();
     assert!(listing.contains("demo"));
     assert!(error.contains("--root PROJECT"));
+}
+
+fn noninteractive_choices() {
+    let sandbox = Sandbox::new();
+    let exe = env::current_exe().unwrap();
+    fs::write(
+        sandbox.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "away":{"url":"https://example.invalid"},
+            "brisk":{"command":"brisk","args":["mcp"]},
+            "everything":{"command":exe,"args":["--peer"]},
+            "memory":{"command":exe,"args":["--peer","memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let output = sandbox.run(&["setup"], "1-2\n1\ny\n");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("Your agent keeps these 2 tool servers running."));
+    assert!(text.contains("1. everything (Claude Code, user)\n2. memory (Claude Code, user)"));
+    assert!(text.find("Skipped away").unwrap() > text.find("2. memory").unwrap());
+    assert!(!text.contains("launch itself") && !text.contains(" -> "));
+    assert!(text.contains("terminal") && text.contains("--pick NAME=TOOL"));
+    assert!(!sandbox.path("work/events").exists());
 }
 
 fn text_descriptions() {
@@ -403,6 +431,12 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let output = String::from_utf8(human.stdout).unwrap();
     assert!(output.contains("\"mcpServers\"") && output.contains("[mcp_servers.brisk]"));
     assert!(output.contains("DEMO_NAME") && output.contains("[mcp_servers.brisk.env]"));
+    assert!(
+        output.find("private copy").unwrap()
+            < output
+                .find("claude mcp remove --scope user 'My tools'")
+                .unwrap()
+    );
     for (path, bytes) in original_files {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
@@ -425,6 +459,106 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     for (path, data) in inputs {
         assert_eq!(fs::read(sandbox.path(path)).unwrap(), data.as_bytes());
     }
+}
+
+fn migration_commands() {
+    let sandbox = Sandbox::new();
+    let exe = env::current_exe().unwrap();
+    let peer = json!({"command":exe,"args":["--peer"]});
+    let project = sandbox.path("work");
+    let config = json!({
+        "mcpServers":{"example":peer},
+        "projects":{project.to_str().unwrap():{"mcpServers":{"local":peer}}}
+    });
+    let claude = sandbox.path("claude/.claude.json");
+    let codex = sandbox.path("codex/config.toml");
+    fs::write(&claude, config.to_string()).unwrap();
+    let codex_peer = format!(
+        "[mcp_servers.shared]\ncommand = {}\nargs = [\"--peer\"]\n",
+        json!(exe)
+    );
+    fs::write(&codex, &codex_peer).unwrap();
+    let human = |args: &[&str]| {
+        let output = sandbox.run(args, "");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let pick = ["setup", "--pick", "example=echo"];
+    let skipped = sandbox.setup(&[]);
+    let standalone = &skipped["standalone"];
+    let first = human(&pick);
+    assert!(!first.contains("mcpServers") && !first.contains("[mcp_servers"));
+    let connect = first.find("1. Connect").unwrap();
+    let test = first.find("2. Restart").unwrap();
+    let remove = first.find("3. Only after").unwrap();
+    assert!(connect < test && test < remove);
+    assert!(first[test..remove].contains("example__echo"));
+    for command in [
+        "claude mcp remove --scope user example",
+        "claude mcp remove --scope local local",
+        "codex mcp remove shared",
+    ] {
+        assert!(first[remove..].contains(command), "{first}");
+    }
+    for (has_claude, has_codex) in [(true, false), (false, true), (true, true)] {
+        let mut current = config.clone();
+        let mut toml = codex_peer.clone();
+        if has_claude {
+            current["mcpServers"]["brisk"] = standalone["claude"]["mcpServers"]["brisk"].clone();
+        }
+        if has_codex {
+            toml.push_str(standalone["codex"].as_str().unwrap());
+        }
+        fs::write(&claude, current.to_string()).unwrap();
+        fs::write(&codex, &toml).unwrap();
+        let again = human(&pick);
+        assert!(!again.contains("launch itself"));
+        assert_eq!(
+            again.contains(
+                "claude mcp remove --scope user brisk\nclaude mcp add --scope user brisk"
+            ),
+            has_claude
+        );
+        assert_eq!(
+            again.contains("codex mcp remove brisk\ncodex mcp add brisk"),
+            has_codex
+        );
+        assert_eq!(fs::read_to_string(&claude).unwrap(), current.to_string());
+        assert_eq!(fs::read_to_string(&codex).unwrap(), toml);
+    }
+    let mut local = config.clone();
+    local["projects"][project.to_str().unwrap()]["mcpServers"]["brisk"] =
+        standalone["claude"]["mcpServers"]["brisk"].clone();
+    fs::write(&claude, local.to_string()).unwrap();
+    let again = human(&pick);
+    assert!(
+        again.contains("claude mcp remove --scope local brisk\nclaude mcp add --scope local brisk")
+    );
+    assert!(!again.contains("--scope user brisk"));
+
+    fs::write(
+        project.join(".mcp.json"),
+        json!({"mcpServers":{"team":peer}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        sandbox.path("saved.json"),
+        json!({"mcpServers":{"external":peer}}).to_string(),
+    )
+    .unwrap();
+    let files = human(&[
+        "setup",
+        "--pick",
+        "example=echo",
+        "--from",
+        "work/.mcp.json",
+        "--from",
+        "saved.json",
+    ]);
+    assert!(files.contains("claude mcp remove --scope project team"));
+    assert!(files.contains("Edit saved.json and remove external"));
+    assert!(!files.contains("mcp remove external"));
+    assert!(files.contains("\"mcpServers\""));
 }
 
 fn setup_live_limit() {
@@ -658,12 +792,14 @@ fn main() {
         }
         _ => {}
     }
+    noninteractive_choices();
     standalone_connection();
     argument_screening();
     codex_entries();
     workspace_and_errors();
     text_descriptions();
     setup_and_use();
+    migration_commands();
     setup_live_limit();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");

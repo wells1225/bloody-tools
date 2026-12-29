@@ -23,7 +23,7 @@ const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--allow
 brisk setup --inspect NAME [--inspect NAME ...]
 brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...]
 
-Use the aliases in the list. Only inspect or pick servers you trust.
+Use the server name or its listed alias. Inspecting or picking starts the server.
 Without --root, Brisk follows the client project. Use --root DIR to pin it.
 Bundled data tools work by default. --allow-browser enables unaudited browsing for trusted pages only.
 Use --json to list without prompts. Setup never changes client settings.";
@@ -183,31 +183,51 @@ fn listing(candidate: &Candidate) -> Value {
     row
 }
 
-fn show_list(w: &mut impl Write, inventory: &Inventory) -> Result<()> {
-    for notice in &inventory.notices {
-        writeln!(w, "{}", clean(notice))?;
-    }
-    for (i, candidate) in inventory.servers.iter().enumerate() {
-        let sources = candidate
-            .origins
-            .iter()
-            .map(|o| format!("{} ({})", clean(&o.name), clean(&o.source)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(w, "{}. {sources} -> {}  ", i + 1, candidate.alias)?;
-        match &candidate.outcome {
-            Outcome::Skipped(reason) => writeln!(w, "skipped: {reason}")?,
-            Outcome::Ready(launch) => {
-                write!(w, "ready")?;
-                if !launch.env.is_empty() {
-                    write!(w, "  needs {}", launch.env.join(", "))?;
-                }
-                writeln!(w)?;
+fn show_list(w: &mut impl Write, inventory: &Inventory, ready: &[&Candidate]) -> Result<()> {
+    if !ready.is_empty() {
+        let count = match ready.len() {
+            1 => "this tool server".to_owned(),
+            n => format!("these {n} tool servers"),
+        };
+        writeln!(
+            w,
+            "Your agent keeps {count} running. Brisk can open each one when needed and close it when idle."
+        )?;
+        for (i, candidate) in ready.iter().enumerate() {
+            let sources = candidate
+                .origins
+                .iter()
+                .map(|o| o.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(w, "{}. {sources}", i + 1)?;
+            if candidate.origins.iter().any(|o| o.name != candidate.alias) {
+                write!(w, "  alias: {}", candidate.alias)?;
             }
+            if let Outcome::Ready(launch) = &candidate.outcome
+                && !launch.env.is_empty()
+            {
+                write!(w, "  needs {}", launch.env.join(", "))?;
+            }
+            writeln!(w)?;
+        }
+        writeln!(
+            w,
+            "Keep servers that need a login or an open page between calls connected directly."
+        )?;
+    } else {
+        writeln!(w, "Brisk works without other servers.")?;
+    }
+    for candidate in &inventory.servers {
+        if let Outcome::Skipped(reason) = candidate.outcome
+            && reason != launch::SELF_LAUNCH
+        {
+            let origin = &candidate.origins[0];
+            writeln!(w, "Skipped {}: {reason}", origin.label())?;
         }
     }
-    if inventory.servers.is_empty() {
-        writeln!(w, "Brisk works without other servers.")?;
+    for notice in &inventory.notices {
+        writeln!(w, "{}", clean(notice))?;
     }
     Ok(())
 }
@@ -255,35 +275,43 @@ pub(crate) fn run(
     let list = opts.inspect.is_empty() && opts.picks.is_empty();
     let interactive = list && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
     let workspace = sources::client_path(root).to_string_lossy();
+    let ready: Vec<_> = inventory
+        .servers
+        .iter()
+        .filter(|s| matches!(s.outcome, Outcome::Ready(_)))
+        .collect();
     if !json {
+        show_list(w, &inventory, &ready)?;
         writeln!(
             w,
             "Workspace: {} (change with --root PROJECT)",
             clean(&workspace)
         )?;
-        show_list(w, &inventory)?;
         if connection.root.is_some() {
             writeln!(
                 w,
-                "The commands below pin Brisk to this folder in every project."
+                "Run project and local commands here. Brisk will use this folder in every project."
             )?;
         } else {
-            writeln!(
-                w,
-                "Brisk will use the project folder where your client starts it."
-            )?;
+            writeln!(w, "Brisk uses the project where your client starts it.")?;
         }
     }
     let mut selected = opts.inspect;
     selected.extend(opts.picks.keys().cloned());
-    if interactive
-        && inventory
-            .servers
-            .iter()
-            .any(|s| matches!(s.outcome, Outcome::Ready(_)))
-    {
-        for n in choose::numbers(w, "trusted servers to start", inventory.servers.len())? {
-            selected.push(inventory.servers[n].alias.clone());
+    if list && !json && !ready.is_empty() {
+        writeln!(
+            w,
+            "Choose only servers you trust. Brisk starts them to list their tools."
+        )?;
+        if interactive {
+            for n in choose::numbers(w, "Which servers should Brisk handle?", ready.len())? {
+                selected.push(ready[n].alias.clone());
+            }
+        } else {
+            writeln!(
+                w,
+                "Run setup in a terminal to choose by number, or use --inspect NAME and then --pick NAME=TOOL."
+            )?;
         }
     }
     if selected
@@ -306,22 +334,17 @@ pub(crate) fn run(
         let mut row = listing(candidate);
         if selected.contains(&candidate.alias) {
             let result = inspect(candidate, root, &mut row);
-            if !json {
-                write!(w, "\n{}", candidate.alias)?;
-                if let Some(ms) = row["start_ms"].as_u64() {
-                    write!(w, " ({ms} ms)")?;
-                }
-                writeln!(w)?;
-            }
             if let Some(mut inspection) = result {
-                if !json {
-                    writeln!(w, "MCP server: {}", clean(&inspection.server.server_name))?;
-                    if opts.picks.is_empty() {
-                        show_tools(w, &inspection.tools)?;
-                    }
+                if !json && opts.picks.is_empty() {
+                    writeln!(w, "\nTools from {}", candidate.alias)?;
+                    show_tools(w, &inspection.tools)?;
                 }
                 if interactive && !inspection.tools.is_empty() {
-                    for i in choose::numbers(w, "tools", inspection.tools.len())? {
+                    for i in choose::numbers(
+                        w,
+                        "Which tools may your agent use through Brisk?",
+                        inspection.tools.len(),
+                    )? {
                         inspection
                             .server
                             .allow
@@ -348,7 +371,12 @@ pub(crate) fn run(
             } else {
                 failed = true;
                 if !json {
-                    writeln!(w, "{}", row["reason"].as_str().unwrap())?;
+                    writeln!(
+                        w,
+                        "{}: {}",
+                        candidate.alias,
+                        row["reason"].as_str().unwrap()
+                    )?;
                 }
             }
         }
@@ -369,7 +397,7 @@ pub(crate) fn run(
         && !servers.is_empty()
     {
         if interactive {
-            writeln!(w, "\nWrite to {}", dir.display())?;
+            writeln!(w, "\nWrite to {}", sources::client_path(&dir).display())?;
             for (alias, server) in &servers {
                 writeln!(w, "{alias} = {}", server.allow.join(", "))?;
             }
@@ -378,7 +406,7 @@ pub(crate) fn run(
                 "Start these servers again to index the selected tools and write both files?",
             )? {
                 writeln!(w, "Cancelled. No files written.")?;
-                output::entries(&connection, None, &Default::default())?.print(w)?;
+                output::entries(&connection, None, &Default::default(), &inventory)?.print(w)?;
                 return Ok(0);
             }
         }
@@ -394,7 +422,7 @@ pub(crate) fn run(
         written = Some(pair);
     }
     let standalone = if written.is_none() {
-        let entries = output::entries(&connection, None, &Default::default())?;
+        let entries = output::entries(&connection, None, &Default::default(), &inventory)?;
         if !json {
             entries.print(w)?;
         }

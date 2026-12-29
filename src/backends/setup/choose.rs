@@ -26,8 +26,13 @@ fn prompt(w: &mut impl Write, message: &str) -> Result<String> {
     Ok(answer.trim().to_owned())
 }
 
-pub fn numbers(w: &mut impl Write, what: &str, count: usize) -> Result<BTreeSet<usize>> {
-    let message = format!("Choose {what} by number (e.g. 1,3-5), or press Enter to skip:");
+pub fn numbers(w: &mut impl Write, question: &str, count: usize) -> Result<BTreeSet<usize>> {
+    let all = if count == 1 {
+        "1".to_owned()
+    } else {
+        format!("1-{count}")
+    };
+    let message = format!("{question} Enter numbers ({all} for all), or press Enter to skip:");
     loop {
         let input = prompt(w, &message)?;
         if input.is_empty() {
