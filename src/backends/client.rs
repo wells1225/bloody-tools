@@ -239,6 +239,22 @@ impl Client {
         })
     }
 
+    pub(super) fn running(&self) -> bool {
+        let Ok(mut child) = self.process.0.lock() else {
+            return false;
+        };
+        if let Some(p) = child.as_mut()
+            && matches!(p.try_wait(), Ok(Some(_)))
+        {
+            child.take();
+        }
+        child.is_some()
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        self.jobs.take();
+    }
+
     pub fn request(&self, request: Request) -> Delivery {
         let (tx, rx) = mpsc::sync_channel(1);
         let jobs = self.jobs.as_ref().unwrap();
@@ -260,7 +276,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.jobs.take();
+        self.shutdown();
         if self
             .stopped
             .recv_timeout(self.exit_grace + Duration::from_millis(40))

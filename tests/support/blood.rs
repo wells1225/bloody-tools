@@ -16,6 +16,10 @@ pub(super) fn peer() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     assert!(args.starts_with(&["--parallel=1".into(), "-S".into(), "2M".into()]));
     match args.last().unwrap().as_str() {
+        "2M" => {
+            assert_eq!(io::read_to_string(io::stdin()).unwrap(), "b\na\n");
+            print!("a\nb\n");
+        }
         "-h" => std::thread::sleep(Duration::from_secs(9)),
         "-V" => println!("{}", "x".repeat(150_000)),
         _ => {
@@ -70,4 +74,35 @@ pub(super) fn test() {
     assert_eq!(results[4]["error"]["code"], "denied");
     assert_eq!(results[5]["ok"], true);
     assert_eq!(trace(&f), "start\necho\nstop\nstart\necho\nstop\n");
+
+    f.file("lines", "b\na\n");
+    let mut catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.0.path().join("catalog.json")).unwrap()).unwrap();
+    catalog["servers"]["demo"]["idle_ms"] = 10000.into();
+    for limit in [1, 2] {
+        catalog["max_live"] = limit.into();
+        f.file("catalog.json", catalog.to_string());
+        f.file("events", "");
+        let out = f.run(
+            &[
+                "--blood",
+                tools.to_str().unwrap(),
+                "--catalog",
+                "catalog.json",
+                "rpc",
+            ],
+            br#"{"tool":"demo__echo"}
+{"tool":"sort","args":{"path":"lines"}}
+{"tool":"demo__echo"}
+"#,
+        );
+        let rows = frames(&out.stdout);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r["ok"] == true), "{rows:?}");
+        assert_eq!(rows[1]["data"], "a\nb\n");
+        assert_eq!(
+            trace(&f).matches("start").count(),
+            if limit == 1 { 2 } else { 1 }
+        );
+    }
 }

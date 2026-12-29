@@ -6,6 +6,8 @@ mod browser;
 mod fixture;
 #[path = "support/gateway.rs"]
 mod gateway;
+#[path = "support/live.rs"]
+mod live;
 mod support;
 #[cfg(windows)]
 use fixture::hidden_console_with;
@@ -574,6 +576,8 @@ fn main() {
     warden_workspace();
     println!("ok: explicit Repo Warden workspace and separate launch directory");
     switching();
+    live::test();
+    println!("ok: bounded reuse, eviction, failure isolation and concurrent shutdown");
     println!("ok: serial switches, slow shutdown and isolated Node cache paths");
     browser::test();
     println!("ok: isolated browser, startup flags, budget, timeout and specialist switching");

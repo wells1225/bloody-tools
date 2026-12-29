@@ -171,7 +171,7 @@ impl Managed {
         }
     }
 
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();

@@ -63,7 +63,7 @@ fn output(ws: &Workspace, args: &Args, name: &str, flags: &[&str]) -> Result<Str
         .get(name)
         .ok_or_else(|| Error::denied("Enable the matching utility with --blood DIR"))?;
     let file = ws.open(args.path())?;
-    ws.backends.disconnect();
+    ws.backends.disconnect_if_exclusive();
     let max = if matches!(name, "array" | "toml") {
         256 * 1024
     } else {

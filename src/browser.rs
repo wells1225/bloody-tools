@@ -165,7 +165,7 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
     let timeout = args.num("timeout_ms", 5000);
     let mut cmd = command(program, args, format, timeout)?;
     let _scratch = crate::external::isolate(&mut cmd, "brisk-page-")?;
-    ws.backends.disconnect();
+    ws.backends.disconnect_if_exclusive();
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 1000);
     match Managed::capture(cmd, None, MAX_OUTPUT, deadline, || {
         Error::new("timeout", "Blood Browser exceeded its process deadline.").uncertain()

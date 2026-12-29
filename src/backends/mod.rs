@@ -386,12 +386,24 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
 #[derive(Default)]
 pub(crate) struct Backends {
     servers: BTreeMap<String, Arc<Server>>,
-    current: RefCell<Option<(String, Client)>>,
+    max_live: usize,
+    live: RefCell<Vec<(String, Client)>>,
+}
+
+impl Drop for Backends {
+    fn drop(&mut self) {
+        // Close all inputs before any Client waits for its exit grace period.
+        for (_, client) in self.live.get_mut() {
+            client.shutdown();
+        }
+    }
 }
 
 impl Backends {
-    pub fn disconnect(&self) {
-        self.current.borrow_mut().take();
+    pub fn disconnect_if_exclusive(&self) {
+        if self.max_live == 1 {
+            self.live.borrow_mut().clear();
+        }
     }
 
     pub fn check_writable_root(&self, root: &Path, catalog: &Path) -> Result<()> {
@@ -436,13 +448,15 @@ impl Backends {
         let Some(path) = path else {
             return Ok(Self::default());
         };
+        let manifest = Manifest::load(path, true)?;
         Ok(Self {
-            servers: Manifest::load(path, true)?
+            servers: manifest
                 .servers
                 .into_iter()
                 .map(|(alias, config)| (alias, Arc::new(config)))
                 .collect(),
-            current: RefCell::new(None),
+            max_live: manifest.max_live,
+            live: RefCell::default(),
         })
     }
     fn entries(&self) -> impl Iterator<Item = (String, &Schema)> {
@@ -577,26 +591,28 @@ impl Backends {
                 "Provide toolId and a one-line reason for the Gateway",
             ));
         }
-        let mut slot = self.current.borrow_mut();
-        let mut request = Request::Call(tool.into(), args);
-        if let Some((current, client)) = slot.as_ref()
-            && current == alias
-        {
-            match client.request(request) {
+        let mut live = self.live.borrow_mut();
+        let request = Request::Call(tool.into(), args);
+        let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
+            let entry = live.remove(i);
+            match entry.1.request(request) {
                 Delivery::Delivered(value) => {
-                    if value.is_err() {
-                        slot.take();
+                    if value.is_ok() {
+                        live.push(entry);
                     }
                     return value;
                 }
-                Delivery::Undelivered(original) => request = original,
+                Delivery::Undelivered(original) => (original, Some(entry.1)),
             }
-        }
-        let previous = slot.take().map(|(_, client)| client);
+        } else {
+            live.retain(|(_, client)| client.running());
+            let oldest = (live.len() == self.max_live).then(|| live.remove(0).1);
+            (request, oldest)
+        };
         let client = Client::start(Arc::clone(server), root, previous)?;
         let outcome = client.request(request).into_result();
         if outcome.is_ok() && server.idle_ms > 0 {
-            *slot = Some((alias.into(), client))
+            live.push((alias.into(), client));
         }
         outcome
     }

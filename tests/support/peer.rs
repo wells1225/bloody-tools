@@ -35,6 +35,14 @@ pub fn event(s: &str) {
 pub fn peer() {
     event("start");
     let mode = fs::read_to_string("mode").unwrap_or_default();
+    let mut background_helper = None;
+    let _lock = if mode == "slow-exit" {
+        let file = fs::File::create("peer.lock").unwrap();
+        file.try_lock().unwrap();
+        Some(file)
+    } else {
+        None
+    };
     #[cfg(windows)]
     if let Some(pid) = mode.strip_prefix("share:") {
         assert!(hidden_console_with(pid.parse().unwrap()));
@@ -118,7 +126,10 @@ pub fn peer() {
                     }
                     _ => {}
                 }
-                if name == "hang" || mode == "exit-with-helper" {
+                if name == "hang"
+                    || mode == "exit-with-helper"
+                    || (mode == "with-helper" && background_helper.is_none())
+                {
                     let mut cmd = Command::new(std::env::current_exe().unwrap());
                     cmd.arg("--helper")
                         .stdin(Stdio::null())
@@ -144,7 +155,11 @@ pub fn peer() {
                         println!("{reply}");
                         std::process::exit(0);
                     }
-                    let _ = helper.wait();
+                    if mode == "with-helper" {
+                        background_helper = Some(helper);
+                    } else {
+                        let _ = helper.wait();
+                    }
                 }
                 let value = if name == "deny" {
                     "approval required"
