@@ -208,8 +208,8 @@ def test_child_never_reads_stdin_and_eof_during_inflight(brisk_bin: Path, td: Pa
         assert extract_tool_outcome(r1)[0] == "ok"
         assert extract_tool_outcome(r2)[0] == "ok"
         assert extract_tool_outcome(r3)[0] == "ok"
-        if marker.exists():
-            assert marker.read_text(encoding="utf-8") == "''", f"Child git saw non-empty stdin: {marker.read_text()!r}"
+        assert marker.exists(), f"core.fsmonitor hook did not execute (marker {marker} missing)"
+        assert marker.read_text(encoding="utf-8") == "''", f"Child git saw non-empty stdin: {marker.read_text()!r}"
     finally:
         rc, err = c.close()
         assert rc == 0 and err == b"", f"pipeline server exit={rc} err={err!r}"

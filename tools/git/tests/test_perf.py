@@ -1,21 +1,14 @@
-"""Speed and whole-process-tree memory benchmark: brisk-git vs official mcp-server-git (plain python) vs bare git.
+"""Speed and whole-process-tree memory benchmark (ready, idle, small and 5,000-file repos).
 
 Run ALONE (no other heavy build or test work running).
-Measures (taking turns):
-- Ready time (spawn -> initialize + tools/list)
-- Idle private memory after 10 s (whole process tree, excluding conhost.exe)
-- Private memory after 1,000 real tool calls (whole process tree)
-- Median latency per tool for all 8 read-only tools on:
-  (a) a small repository (10 files, 5 commits)
-  (b) a large repository (5,000 tracked files, 2 commits)
-  alongside running the equivalent bare `git` command(s) alone to show wrapper cost.
+Companion script `test_perf_load.py` measures 1,000 real calls (brisk-git) and 200 real calls
+(official) across all 8 tools with memory and handle/open-FD counts before and after.
 """
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
-import json
 import os
 import statistics
 import subprocess
@@ -34,7 +27,7 @@ from mcp_client import (
     resolve_official_cmd,
 )
 
-# --- Windows whole-process-tree private memory (PrivateUsage, excluding conhost.exe) ---
+# --- Windows whole-process-tree private memory (PrivateUsage, excluding conhost.exe) & handles ---
 
 if os.name == "nt":
     TH32CS_SNAPPROCESS = 0x00000002
@@ -84,11 +77,12 @@ if os.name == "nt":
         ctypes.POINTER(wt.FILETIME),
     ]
     _k32.GetProcessTimes.restype = wt.BOOL
+    _k32.GetProcessHandleCount.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    _k32.GetProcessHandleCount.restype = wt.BOOL
     _psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wt.DWORD]
     _psapi.GetProcessMemoryInfo.restype = wt.BOOL
 
     def _win_proc_info(pid: int) -> tuple[int, int] | None:
-        """Return (creation_filetime_100ns, private_bytes) or None."""
         h = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid)
         if not h:
             h = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
@@ -108,7 +102,6 @@ if os.name == "nt":
             _k32.CloseHandle(h)
 
     def tree_private_mib(root_pid: int) -> tuple[float, int]:
-        """Return (total_private_mib, process_count) for `root_pid` and live descendants (excluding conhost.exe)."""
         root_info = _win_proc_info(root_pid)
         if root_info is None:
             return 0.0, 0
@@ -144,15 +137,25 @@ if os.name == "nt":
                 if cinfo is None:
                     continue
                 cctime, cpriv = cinfo
-                # Creation-time check prevents PID-reuse false positives
                 if cctime >= pctime:
                     total += cpriv
                     count += 1
                     stack.append((cpid, cctime))
         return total / (1024 * 1024), count
+
+    def open_handle_count(pid: int) -> int:
+        h = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return -1
+        try:
+            n = wt.DWORD(0)
+            if not _k32.GetProcessHandleCount(h, ctypes.byref(n)):
+                return -1
+            return int(n.value)
+        finally:
+            _k32.CloseHandle(h)
 else:
     def tree_private_mib(root_pid: int) -> tuple[float, int]:
-        # Fallback for POSIX
         out = subprocess.run(["ps", "-eo", "pid=,ppid=,rss="], capture_output=True, text=True).stdout
         kids: dict[int, list[int]] = {}
         rss_kb: dict[int, int] = {}
@@ -175,6 +178,12 @@ else:
             count += 1
             stack.extend(kids.get(p, ()))
         return total / 1024.0, count
+
+    def open_handle_count(pid: int) -> int:
+        try:
+            return len(os.listdir(f"/proc/{pid}/fd"))
+        except OSError:
+            return -1
 
 
 def build_small_repo(td: Path, env: dict[str, str]) -> Path:
@@ -199,7 +208,6 @@ def build_5000_file_repo(td: Path, env: dict[str, str]) -> Path:
     r.mkdir()
     git_run(["init", "-b", "main"], r, env)
     git_run(["config", "core.autocrlf", "false"], r, env)
-    # 50 directories x 100 files = 5,000 tracked files
     for d in range(50):
         sub = r / f"d{d:02d}"
         sub.mkdir()
@@ -211,7 +219,6 @@ def build_5000_file_repo(td: Path, env: dict[str, str]) -> Path:
     (r / "d25" / "f050.txt").write_bytes(b"dir 25 file 50 updated\nline two\n")
     git_run(["add", "d00/f000.txt", "d25/f050.txt"], r, env)
     git_run(["commit", "-m", "second commit"], r, env)
-    # Staged & unstaged edits
     (r / "d10" / "f010.txt").write_bytes(b"staged change\nline two\n")
     git_run(["add", "d10/f010.txt"], r, env)
     (r / "d20" / "f020.txt").write_bytes(b"unstaged change\nline two\n")
@@ -254,7 +261,7 @@ def run_bare_git_for_tool(tool: str, repo: Path, env: dict[str, str]) -> float:
         git_run(["-c", "i18n.logOutputEncoding=UTF-8", "log", "-z", "--no-color", "--no-show-signature", "--max-count=10", "--format=%H%x00%an%x00%ai%x00%B"], repo, env)
     elif tool == "git_show":
         git_run(["cat-file", "-t", "HEAD"], repo, env)
-        git_run(["-c", "core.quotepath=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "log", "-1", "--first-parent", "-m", "--abbrev=40", "--full-index", "-M", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-show-signature", "--format=%H%x00%an%x00%ae%x00%ai%x00%B%x00", "HEAD"], repo, env)
+        git_run(["-c", "core.quotepath=false", "-c", "i18n.logOutputEncoding=UTF-8", "diff-tree", "--always", "--root", "-r", "--diff-merges=first-parent", "--abbrev=40", "--full-index", "-M", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--format=%H%x00%an%x00%ae%x00%ai%x00%B%x00", "HEAD"], repo, env)
     elif tool == "git_branch":
         git_run(["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"], repo, env)
     return (time.perf_counter() - t0) * 1000.0
@@ -283,7 +290,6 @@ def benchmark_repo(
     reps: int = 5,
 ) -> dict[str, tuple[float, float, float]]:
     specs = tool_call_specs(repo)
-    # Warm up once
     for t, a in specs:
         assert extract_tool_outcome(brisk.call_tool(t, a))[0] == "ok"
         assert extract_tool_outcome(official.call_tool(t, a))[0] == "ok"
@@ -295,7 +301,6 @@ def benchmark_repo(
         o_ms: list[float] = []
         g_ms: list[float] = []
         for i in range(reps):
-            # Alternate order across repetitions
             order = ("b", "o", "g") if i % 2 == 0 else ("o", "b", "g")
             for who in order:
                 if who == "b":
@@ -319,25 +324,6 @@ def benchmark_repo(
     return results
 
 
-def measure_after_1000_calls(
-    label: str, client: McpStdioClient, repo: Path
-) -> tuple[float, int, float]:
-    rp = str(repo)
-    t0 = time.perf_counter()
-    for i in range(1000):
-        # 200 real git_branch calls + 800 fast git_diff guard calls = 1,000 MCP tool calls
-        if i % 5 == 0:
-            r = client.call_tool("git_branch", {"repo_path": rp, "branch_type": "local"})
-            assert extract_tool_outcome(r)[0] == "ok"
-        else:
-            r = client.call_tool("git_diff", {"repo_path": rp, "target": "-p"})
-            assert extract_tool_outcome(r)[0] == "tool_error"
-    elapsed = time.perf_counter() - t0
-    mib, procs = tree_private_mib(client.proc.pid)
-    print(f"PERF after_1000_calls {label:8s}: private={mib:.2f} MiB (procs={procs}, elapsed={elapsed:.2f}s)")
-    return mib, procs, elapsed
-
-
 def main() -> int:
     t0 = time.monotonic()
     brisk_argv = [str(resolve_brisk_git())]
@@ -349,7 +335,6 @@ def main() -> int:
         small_repo = build_small_repo(td, env)
         large_repo = build_5000_file_repo(td, env)
 
-        # Ready + 10s idle memory (taking turns: brisk ready rounds, official ready rounds)
         b_ready, b_idle, b_idle_p = measure_ready_and_idle(brisk_argv, env, rounds=5)
         o_ready, o_idle, o_idle_p = measure_ready_and_idle(official_argv, env, rounds=5)
         print(f"PERF ready_ms:  brisk={b_ready:.2f} ms | official={o_ready:.2f} ms")
@@ -362,8 +347,6 @@ def main() -> int:
             official.initialize()
             benchmark_repo("small", small_repo, brisk, official, env, reps=5)
             benchmark_repo("5000f", large_repo, brisk, official, env, reps=5)
-            measure_after_1000_calls("brisk", brisk, small_repo)
-            measure_after_1000_calls("official", official, small_repo)
         finally:
             brisk.close()
             official.close()

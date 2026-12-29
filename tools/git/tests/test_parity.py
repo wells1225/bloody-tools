@@ -1,26 +1,14 @@
-"""Parity test: brisk-git vs official mcp-server-git 2026.12.25 on identical temp repos and git.
+"""Parity test (hand-made matrix, user configs, targets, number spellings):
+brisk-git vs official mcp-server-git 2026.12.25 on identical temp repos and git.
 
-Covers:
-- tools/list schema, descriptions, annotations, and order (8 read-only tools)
-- Unknown tool JSON-RPC -32602
-- Full hand-made scenario matrix (empty/unborn, detached HEAD, root, 1-parent, merge, bare,
-  linked worktree, moved/dirty submodules, rename, copy, mode change, symlink where allowed,
-  binary, CRLF, no trailing newline, Latin-1 content, non-UTF-8 / ISO-8859-1 commit messages,
-  empty message, annotated tags / tag of tag / tag of tree / tag of blob, packed refs,
-  branch checked out in 2nd worktree, odd filenames, GIT_DIR in env, literal $NAME / ~, subfolder)
-- All 15 user git config settings
-- All diff/show targets (HEAD~1, ranges, :/, paths, tree, @{u}, ambiguous branch/file, flags, NUL)
-- Seeded randomized repositories and random calls
-- Explicit privacy check that no answer leaks the host username or home directory.
+Companion script `test_parity_random.py` runs the seeded randomized suite separately so
+each script stays comfortably under one minute.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import random
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -67,7 +55,8 @@ class ParityTracker:
         tool: str,
         args: dict[str, Any],
         *,
-        allow_diff_reason: str | None = None,
+        expected_diff: str | None = None,
+        expected_sha: str | None = None,
     ) -> None:
         self.total += 1
         r_b = brisk.call_tool(tool, args)
@@ -80,8 +69,60 @@ class ParityTracker:
         if sb is not None:
             assert_no_host_privacy_leak(json.dumps(sb), self.temp_root, f"{label} brisk structured")
 
+        # Exact verification for each documented expected difference — never a loose catch-all.
+        if expected_diff == "iso8859_cafe":
+            if kb == "ok" and ko == "ok" and sb == so and tb != to and tb.replace("café", "caf\ufffd") == to:
+                self.expected_diffs.append(f"[iso8859_cafe] {label}: exact after replacing 'café'->'caf\\ufffd'")
+                return
+            self.unexpected_diffs.append(
+                f"{label}: iso8859_cafe exact check failed: kb={kb} ko={ko}\n"
+                f"  brisk:    {tb[:240]!r}\n  official: {to[:240]!r}"
+            )
+            return
+
+        if expected_diff == "sha_dirty_show":
+            assert expected_sha is not None
+            if (
+                kb == "tool_error"
+                and tb == "git cat-file failed (exit 128)"
+                and ko == "ok"
+                and isinstance(to, str)
+                and to.startswith(f"commit {expected_sha}\n")
+            ):
+                self.expected_diffs.append(f"[sha_dirty_show] {label}: brisk exit 128, official showed commit {expected_sha[:7]}")
+                return
+            self.unexpected_diffs.append(
+                f"{label}: sha_dirty_show exact check failed: brisk=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
+            )
+            return
+
+        if expected_diff == "head_sub_slash_diff":
+            if (
+                kb == "ok"
+                and isinstance(tb, str)
+                and len(tb) > 0
+                and ko == "tool_error"
+                and "Blob or Tree named '' not found" in str(to)
+            ):
+                self.expected_diffs.append(f"[head_sub_slash_diff] {label}: brisk ok (git diff accepts tree path), official GitPython error")
+                return
+            self.unexpected_diffs.append(
+                f"{label}: head_sub_slash_diff exact check failed: brisk=({kb}, {str(tb)[:120]!r}) official=({ko}, {str(to)[:120]!r})"
+            )
+            return
+
+        if expected_diff == "bool_or_overflow_int":
+            if kb == "tool_error" and ko == "ok":
+                self.expected_diffs.append(f"[bool_or_overflow_int] {label}: brisk refused ({tb!r}), official accepted")
+                return
+            self.unexpected_diffs.append(
+                f"{label}: bool_or_overflow_int exact check failed: brisk=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
+            )
+            return
+
+        assert expected_diff is None, f"Unknown expected_diff kind: {expected_diff!r}"
+
         if kb == "ok" and ko == "ok":
-            # For git_diff_summary, compare parsed JSON text and structuredContent strictly
             if tool == "git_diff_summary":
                 pb = json.loads(tb)
                 po = json.loads(to)
@@ -99,10 +140,8 @@ class ParityTracker:
                     f"  official ({len(to)}): {to[:240]!r}"
                 )
         elif kb == "tool_error" and ko == "tool_error":
-            # Python MCP SDK prefixes ToolError with "Error executing tool <name>: ".
             sdk_prefix = f"Error executing tool {tool}: "
             to_body = to.removeprefix(sdk_prefix)
-            # For flag-injection guards and parameter checks, require exact text parity!
             if (
                 "cannot start with '-'" in to_body
                 or "must be at least" in to_body
@@ -126,10 +165,7 @@ class ParityTracker:
                 f"official=({ko}, {str(to)[:160]!r})"
             )
 
-        if allow_diff_reason:
-            self.expected_diffs.append(f"[{allow_diff_reason}] {detail}")
-        else:
-            self.unexpected_diffs.append(detail)
+        self.unexpected_diffs.append(detail)
 
 
 def check_schema_and_unknown_tool(brisk: McpStdioClient, official: McpStdioClient) -> None:
@@ -168,7 +204,6 @@ def write_bytes(p: Path, data: bytes) -> None:
 
 
 def make_helper_script(td: Path, name: str, body_py: str) -> str:
-    """Create a tiny cross-platform helper script invoked by git config (ext-diff, textconv, pager)."""
     py_exe = sys.executable.replace("\\", "/")
     script = td / f"{name}.py"
     script.write_text(body_py, encoding="utf-8")
@@ -198,7 +233,6 @@ def run_handmade_suite(
     ]:
         tr.compare(f"unborn:{t}:{a.get('scope', a.get('branch_type', ''))}", brisk, official, t, a)
 
-    # Unborn with a staged file (no commits yet)
     write_bytes(r_empty / "first.txt", b"hello\n")
     git_run(["add", "first.txt"], r_empty, env)
     for t, a in [
@@ -216,7 +250,6 @@ def run_handmade_suite(
     if os.name == "nt":
         git_run(["config", "core.filemode", "false"], r, env)
 
-    # Commit 1 (root commit): text, binary, CRLF, no-trailing-newline, Latin-1, empty file, subdir
     write_bytes(r / "a.txt", b"line1\nline2\nline3\nline4\nline5\n")
     write_bytes(r / "crlf.txt", b"one\r\ntwo\r\nthree\r\n")
     write_bytes(r / "nonl.txt", b"no newline here")
@@ -235,7 +268,6 @@ def run_handmade_suite(
         write_bytes(r / 'quote"name.txt', b"quote\n")
         write_bytes(r / "back\\slash.txt", b"backslash\n")
         write_bytes(r / "new\nline.txt", b"newline\n")
-    # Try symlink
     try:
         os.symlink("a.txt", r / "link_to_a")
         notes["symlinks_supported"] = True
@@ -246,7 +278,7 @@ def run_handmade_suite(
     git_run(["commit", "-m", "root commit\n\nsecond paragraph"], r, env)
     c1 = git_run(["rev-parse", "HEAD"], r, env).stdout.decode().strip()
 
-    # Commit 2: rename, copy, mode change, binary modify, empty delete, Latin-1 edit, CRLF edit, empty msg
+    # Commit 2: rename, copy, mode change, binary modify, empty delete, Latin-1, CRLF, empty msg
     (r / "sub" / "nested.txt").rename(r / "sub" / "renamed.txt")
     write_bytes(r / "copy_dst.txt", b"alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n")
     write_bytes(r / "bin.dat", b"\x00\x01\x02\x03\xaa\xbb\xcc\x00")
@@ -288,7 +320,6 @@ def run_handmade_suite(
     c3 = git_run(["rev-parse", "HEAD"], r, env).stdout.decode().strip()
 
     # Commit 3b: raw invalid UTF-8 bytes in commit message WITHOUT an encoding header
-    # Both git (with lossy decode) and GitPython must replace invalid UTF-8 with U+FFFD identically.
     tree_c3 = git_run(["rev-parse", "HEAD^{tree}"], r, env).stdout.decode().strip()
     raw_commit_obj = (
         f"tree {tree_c3}\n"
@@ -335,7 +366,6 @@ def run_handmade_suite(
     )
     c_merge = git_run(["rev-parse", "HEAD"], r, env).stdout.decode().strip()
 
-    # Branch whose name is also a file in the working tree
     git_run(["branch", "ambig", c2], r, env)
     write_bytes(r / "ambig", b"i am a file with same name as a branch\n")
     git_run(["add", "ambig"], r, env)
@@ -349,7 +379,7 @@ def run_handmade_suite(
         },
     )
 
-    # Tags: annotated, tag of tag, tag of tree, tag of blob
+    # Tags + origin + packed refs
     git_run(["tag", "-a", "v1", "-m", "tag commit", c3], r, env)
     git_run(["tag", "-a", "v1-outer", "-m", "tag of tag", "v1"], r, env)
     tree_sha = git_run(["rev-parse", "HEAD^{tree}"], r, env).stdout.decode().strip()
@@ -357,7 +387,6 @@ def run_handmade_suite(
     git_run(["tag", "-a", "t-tree", "-m", "tag of tree", tree_sha], r, env)
     git_run(["tag", "-a", "t-blob", "-m", "tag of blob", blob_sha], r, env)
 
-    # Remote + upstream tracking branch `@{u}` + packed refs
     r_origin = td / "origin.git"
     git_run(["clone", "--bare", str(r), str(r_origin)], td, env)
     git_run(["remote", "add", "origin", str(r_origin)], r, env)
@@ -379,19 +408,15 @@ def run_handmade_suite(
 
     git_run(["-c", "protocol.file.allow=always", "submodule", "add", "../sub_upstream", "deps/submod"], r, env)
     git_run(["commit", "-m", "add submodule"], r, env)
-
-    # Move submodule commit + add local dirty edit inside submodule
     git_run(["checkout", sub_c1], r / "deps" / "submod", env)
     write_bytes(r / "deps" / "submod" / "s.txt", b"sub local dirty\n")
     write_bytes(r / "deps" / "submod" / "untracked_in_sub.txt", b"hi\n")
 
-    # Add staged and unstaged changes in main repo
     write_bytes(r / "staged_new.txt", b"staged line 1\nstaged line 2\n")
     git_run(["add", "staged_new.txt"], r, env)
     write_bytes(r / "a.txt", b"line1\nline2 unstaged\nline3\nline4\nline5\n")
     write_bytes(r / "untracked.txt", b"not tracked\n")
 
-    # Linked worktree with a branch checked out in 2nd worktree
     wt = td / "linked_wt"
     git_run(["worktree", "add", str(wt), "feature"], r, env)
 
@@ -423,8 +448,7 @@ def run_handmade_suite(
         ("git_branch", {"repo_path": str(r), "branch_type": "bogus"}),
         ("git_branch", {"repo_path": str(r), "branch_type": "local", "contains": ""}),
     ]:
-        allow = "git honors commit encoding ISO-8859-1; GitPython replaces with U+FFFD" if (t == "git_log" and "start_timestamp" in a and "end_timestamp" in a) else None
-        tr.compare(f"main:{t}:{a}", brisk, official, t, a, allow_diff_reason=allow)
+        tr.compare(f"main:{t}:{a}", brisk, official, t, a)
 
     tr.compare(
         "main:git_log:full_with_iso8859_commit",
@@ -432,30 +456,67 @@ def run_handmade_suite(
         official,
         "git_log",
         {"repo_path": str(r)},
-        allow_diff_reason="git honors commit encoding ISO-8859-1; GitPython replaces with U+FFFD",
+        expected_diff="iso8859_cafe",
     )
 
-    # Compare git_show across root, c2 (empty msg/rename/copy/mode/binary/del empty), c3 (ISO-8859-1),
-    # raw invalid UTF-8 commit, merge commit, tags, tree, blob, paths, flags, unknown, <sha>-dirty
+    # Number spellings for context_lines and max_count (Review Point 3 & 7)
+    for val in ["3", " 3 ", "3.0", 3.0, 1e2, 3.5, "abc", "", -2**64]:
+        tr.compare(f"num_ctx:{val!r}", brisk, official, "git_diff_unstaged", {"repo_path": str(r), "context_lines": val})
+        exp_log = "iso8859_cafe" if val == 1e2 else None
+        tr.compare(f"num_log:{val!r}", brisk, official, "git_log", {"repo_path": str(r), "max_count": val}, expected_diff=exp_log)
+    # Booleans and >64-bit integers: brisk-git refuses (Point 3 & 10)
+    for val in [True, False, 2**63, 2**64]:
+        tr.compare(
+            f"num_ctx_refused:{val!r}",
+            brisk,
+            official,
+            "git_diff_unstaged",
+            {"repo_path": str(r), "context_lines": val},
+            expected_diff="bool_or_overflow_int",
+        )
+    tr.compare(
+        "num_log_refused:True",
+        brisk,
+        official,
+        "git_log",
+        {"repo_path": str(r), "max_count": True},
+        expected_diff="bool_or_overflow_int",
+    )
+    # False (0) and 2**63 on max_count are both refused by official too (ge=1 / git) or exact match
+    for val in [False, 2**63]:
+        tr.compare(f"num_log_edge:{val!r}", brisk, official, "git_log", {"repo_path": str(r), "max_count": val})
+
+    # git_show including :/text commit searches (Review Point 2 & 7)
     for rev in [
         c1, c2, c3, c_raw_bad_utf8, c_merge, "HEAD", "HEAD~1", "v1", "v1-outer", "t-tree", "t-blob",
+        ":/add feature", ":/fix..bug", ":/!-add feature", ":/nothing_matches_this_xyz",
         "HEAD:a.txt", "HEAD:bin.dat", "HEAD:latin1.txt", "HEAD:./a.txt",
         "HEAD:sub", "HEAD:sub/", "HEAD:./", "HEAD^{tree}",
         "-p", "--format=evil", "", "does-not-exist", "a\x00b", f"{c2}-dirty",
     ]:
-        allow = None
-        if rev in (c3, "v1", "v1-outer"):
-            allow = "git honors commit encoding ISO-8859-1; GitPython replaces with U+FFFD"
+        exp = None
+        sha_arg = None
+        if rev in (c3, "v1", "v1-outer", ":/fix..bug"):
+            exp = "iso8859_cafe"
         elif rev == f"{c2}-dirty":
-            allow = "git rejects <sha>-dirty (GitPython quirk)"
-        tr.compare(f"show:{rev!r}", brisk, official, "git_show", {"repo_path": str(r), "revision": rev}, allow_diff_reason=allow)
+            exp = "sha_dirty_show"
+            sha_arg = c2
+        tr.compare(
+            f"show:{rev!r}",
+            brisk,
+            official,
+            "git_show",
+            {"repo_path": str(r), "revision": rev},
+            expected_diff=exp,
+            expected_sha=sha_arg,
+        )
 
-    # Compare ALL targets in git_diff and git_diff_summary(scope="revision")
+    # All diff & diff_summary targets
     targets = [
         "HEAD~1",
         f"{c1}..{c2}",
         f"{c2}..{c_merge}",
-        f"main...feature",
+        "main...feature",
         f"..{c2}",
         f"{c2}..",
         "..",
@@ -476,18 +537,14 @@ def run_handmade_suite(
         f"{c2}-dirty",
     ]
     for tgt in targets:
-        allow = None
-        if tgt == f"{c2}-dirty":
-            allow = "git rejects <sha>-dirty (GitPython quirk)"
-        elif tgt in ("HEAD:sub/", "HEAD:./a.txt"):
-            allow = "git vs GitPython path-spec diff target"
+        exp = "head_sub_slash_diff" if tgt == "HEAD:sub/" else None
         tr.compare(
             f"diff:{tgt!r}",
             brisk,
             official,
             "git_diff",
             {"repo_path": str(r), "target": tgt},
-            allow_diff_reason=allow,
+            expected_diff=exp,
         )
         tr.compare(
             f"diff_summary:{tgt!r}",
@@ -495,28 +552,31 @@ def run_handmade_suite(
             official,
             "git_diff_summary",
             {"repo_path": str(r), "scope": "revision", "target": tgt},
-            allow_diff_reason=allow,
+            expected_diff=exp,
         )
 
-    # Linked worktree, submodule opened as repo, bare repo, r/.git, detached HEAD, subfolder refused
-    for label, rp in [
-        ("worktree", wt),
-        ("submodule_repo", r / "deps" / "submod"),
-        ("bare", r_origin),
-        ("dotgit_dir", r / ".git"),
-        ("subfolder_refused", r / "sub"),
-        ("nonexistent", td / "does_not_exist"),
-        ("not_a_repo", td),
-    ]:
+    # Repo path variants (including Windows drive-less path `\Users\...\repo_main` from Review Point 4)
+    places_list: list[tuple[str, str]] = [
+        ("worktree", str(wt)),
+        ("submodule_repo", str(r / "deps" / "submod")),
+        ("bare", str(r_origin)),
+        ("dotgit_dir", str(r / ".git")),
+        ("subfolder_refused", str(r / "sub")),
+        ("nonexistent", str(td / "does_not_exist")),
+        ("not_a_repo", str(td)),
+    ]
+    if os.name == "nt" and len(str(r)) > 2 and str(r)[1] == ":":
+        places_list.append(("win_no_drive", str(r)[2:]))
+    for label, rp in places_list:
         for t, extra in [
             ("git_status", {}),
             ("git_diff_unstaged", {}),
             ("git_diff_staged", {}),
-            ("git_log", {"max_count": 3}),
+            ("git_log", {"max_count": 2}),
             ("git_show", {"revision": "HEAD"}),
             ("git_branch", {"branch_type": "all"}),
         ]:
-            tr.compare(f"{label}:{t}", brisk, official, t, {"repo_path": str(rp), **extra})
+            tr.compare(f"{label}:{t}", brisk, official, t, {"repo_path": rp, **extra})
 
     # Detached HEAD repo
     r_det = td / "repo_detached"
@@ -530,7 +590,7 @@ def run_handmade_suite(
     ]:
         tr.compare(f"detached:{t}", brisk, official, t, {"repo_path": str(r_det), **extra})
 
-    # Literal $NAME and ~ paths (never expanded)
+    # Literal $NAME and ~ paths
     for lit_name in ("$LITERAL_VAR", "~"):
         lit_dir = td / lit_name
         lit_dir.mkdir()
@@ -543,7 +603,7 @@ def run_handmade_suite(
     tr.compare("literal_unexpanded_tilde", brisk, official, "git_status", {"repo_path": "~/no_such_repo"})
     tr.compare("literal_unexpanded_var", brisk, official, "git_status", {"repo_path": "$HOME"})
 
-    # 3. GIT_DIR set in server's environment (separate server pair)
+    # 3. GIT_DIR set in server's environment
     r2 = td / "repo_other"
     r2.mkdir()
     git_run(["init", "-b", "other"], r2, env)
@@ -564,7 +624,7 @@ def run_handmade_suite(
         b_gd.close()
         o_gd.close()
 
-    # 4. All 15 user git config settings
+    # 4. User git config settings (including all 5 from Review Point 1) on root, ordinary, and merge commits
     ext_diff_cmd = make_helper_script(
         td, "ext_diff", "import sys; print('EXTERNAL_DIFF_RAN', len(sys.argv))\n"
     )
@@ -580,20 +640,39 @@ def run_handmade_suite(
     git_run(["init", "-b", "main"], r_cfg, env)
     git_run(["config", "core.autocrlf", "false"], r_cfg, env)
     write_bytes(r_cfg / ".gitattributes", b"*.tc diff=tcdrv\n")
-    write_bytes(r_cfg / "f1.txt", b"1\n2\n3\n4\n5\n6\n7\n8\n")
+    write_bytes(r_cfg / "f1.txt", b"".join(f"line {i}\n".encode() for i in range(40)))
     write_bytes(r_cfg / "f2.tc", b"raw1\nraw2\n")
     write_bytes(r_cfg / "über.txt", "über1\n".encode("utf-8"))
     write_bytes(r_cfg / "ren_a.txt", b"alpha\nbeta\ngamma\ndelta\n")
     git_run(["add", "."], r_cfg, env)
-    git_run(["commit", "-m", "cfg base"], r_cfg, env)
-    write_bytes(r_cfg / "f1.txt", b"1\n2\n3\n4X\n5\n6\n7\n8\n")
+    git_run(["commit", "-m", "cfg root"], r_cfg, env)
+    cfg_root = git_run(["rev-parse", "HEAD"], r_cfg, env).stdout.decode().strip()
+
+    # Ordinary commit modifying separated lines (so diff.interHunkContext=20 is exercised)
+    f1_lines = [f"line {i}\n" for i in range(40)]
+    f1_lines[4] = "LINE 4\n"
+    f1_lines[20] = "LINE 20\n"
+    write_bytes(r_cfg / "f1.txt", "".join(f1_lines).encode())
     write_bytes(r_cfg / "f2.tc", b"raw1\nraw2X\n")
     write_bytes(r_cfg / "über.txt", "über2\n".encode("utf-8"))
     (r_cfg / "ren_a.txt").rename(r_cfg / "ren_b.txt")
-    write_bytes(r_cfg / "copy_b.txt", b"1\n2\n3\n4\n5\n6\n7\n8\n")
+    write_bytes(r_cfg / "copy_b.txt", b"".join(f"line {i}\n".encode() for i in range(40)))
     git_run(["add", "-A"], r_cfg, env)
-    git_run(["commit", "-m", "cfg second"], r_cfg, env)
-    write_bytes(r_cfg / "f1.txt", b"1\n2\n3\n4Y\n5\n6\n7\n8\n")
+    git_run(["commit", "-m", "cfg ordinary"], r_cfg, env)
+    cfg_ord = git_run(["rev-parse", "HEAD"], r_cfg, env).stdout.decode().strip()
+
+    # Side branch + merge commit (so log.diffMerges=off/combined is exercised)
+    git_run(["checkout", "-b", "cfg_side", cfg_root], r_cfg, env)
+    write_bytes(r_cfg / "side.txt", b"from side branch\n")
+    git_run(["add", "side.txt"], r_cfg, env)
+    git_run(["commit", "-m", "cfg side"], r_cfg, env)
+    git_run(["checkout", "main"], r_cfg, env)
+    git_run(["merge", "--no-ff", "cfg_side", "-m", "cfg merge"], r_cfg, env)
+    cfg_merge = git_run(["rev-parse", "HEAD"], r_cfg, env).stdout.decode().strip()
+
+    # Leave unstaged and staged changes
+    f1_lines[30] = "LINE 30 UNSTAGED\n"
+    write_bytes(r_cfg / "f1.txt", "".join(f1_lines).encode())
     write_bytes(r_cfg / "f2.tc", b"raw1\nraw2Y\n")
     write_bytes(r_cfg / "staged.txt", b"s1\n")
     git_run(["add", "staged.txt"], r_cfg, env)
@@ -604,6 +683,9 @@ def run_handmade_suite(
         ("core.quotepath=false", [("core.quotepath", "false")]),
         ("diff.noprefix=true", [("diff.noprefix", "true")]),
         ("diff.mnemonicPrefix=true", [("diff.mnemonicPrefix", "true")]),
+        ("diff.srcPrefix=x/", [("diff.srcPrefix", "x/")]),
+        ("diff.dstPrefix=y/", [("diff.dstPrefix", "y/")]),
+        ("diff.interHunkContext=20", [("diff.interHunkContext", "20")]),
         ("diff.context=1", [("diff.context", "1")]),
         ("diff.renames=false", [("diff.renames", "false")]),
         ("diff.renames=copies", [("diff.renames", "copies")]),
@@ -614,6 +696,9 @@ def run_handmade_suite(
         ("status.branch=true", [("status.branch", "true")]),
         ("log.showSignature=true", [("log.showSignature", "true")]),
         ("log.date=short", [("log.date", "short")]),
+        ("log.showRoot=false", [("log.showRoot", "false")]),
+        ("log.diffMerges=off", [("log.diffMerges", "off")]),
+        ("log.diffMerges=combined", [("log.diffMerges", "combined")]),
         ("core.pager", [("core.pager", pager_cmd)]),
         ("core.abbrev=12", [("core.abbrev", "12")]),
     ]
@@ -628,102 +713,21 @@ def run_handmade_suite(
             else:
                 lines.append(f"[{sec}]\n\t{key} = {v}\n")
         gc_path.write_text("".join(lines), encoding="utf-8")
-        for t, extra in [
-            ("git_status", {}),
-            ("git_diff_unstaged", {}),
-            ("git_diff_staged", {}),
-            ("git_diff", {"target": "HEAD~1"}),
-            ("git_diff_summary", {"scope": "unstaged"}),
-            ("git_diff_summary", {"scope": "revision", "target": "HEAD~1"}),
-            ("git_log", {"max_count": 2}),
-            ("git_show", {"revision": "HEAD"}),
-            ("git_branch", {"branch_type": "local"}),
+        for label_t, t, extra in [
+            ("show_root", "git_show", {"revision": cfg_root}),
+            ("show_ord", "git_show", {"revision": cfg_ord}),
+            ("show_merge", "git_show", {"revision": cfg_merge}),
+            ("status", "git_status", {}),
+            ("diff_unstaged", "git_diff_unstaged", {}),
+            ("diff_staged", "git_diff_staged", {}),
+            ("diff", "git_diff", {"target": cfg_ord}),
+            ("diff_summary", "git_diff_summary", {"scope": "revision", "target": f"{cfg_root}..{cfg_merge}"}),
+            ("log", "git_log", {"max_count": 3}),
+            ("branch", "git_branch", {"branch_type": "local"}),
         ]:
-            tr.compare(f"cfg:{cname}:{t}", brisk, official, t, {"repo_path": str(r_cfg), **extra})
+            tr.compare(f"cfg:{cname}:{label_t}", brisk, official, t, {"repo_path": str(r_cfg), **extra})
     gc_path.write_text("", encoding="utf-8")
     return notes
-
-
-def run_random_suite(
-    td: Path, env: dict[str, str], brisk: McpStdioClient, official: McpStdioClient, tr: ParityTracker, budget_s: float = 20.0
-) -> int:
-    rng = random.Random(20261229)
-    repos: list[tuple[Path, list[str], list[str]]] = []
-    for ri in range(4):
-        rp = td / f"rand_repo_{ri}"
-        rp.mkdir()
-        git_run(["init", "-b", "main"], rp, env)
-        git_run(["config", "core.autocrlf", "false"], rp, env)
-        commits: list[str] = []
-        branches = ["main"]
-        for ci in range(5):
-            if ci == 2:
-                git_run(["checkout", "-b", "side"], rp, env)
-                branches.append("side")
-            elif ci == 4:
-                git_run(["checkout", "main"], rp, env)
-            fname = rng.choice(["a.txt", "b.txt", "dir/c.txt", "with space.txt", "bin.dat"])
-            if fname == "bin.dat":
-                data = bytes(rng.randrange(0, 256) for _ in range(32))
-            else:
-                data = "".join(f"line-{k}-{rng.randrange(100)}\n" for k in range(rng.randrange(1, 8))).encode("utf-8")
-            write_bytes(rp / fname, data)
-            git_run(["add", "-A"], rp, env)
-            day = 10 + ci
-            git_run(
-                ["commit", "--allow-empty", "-m", f"rand commit {ri}-{ci}"],
-                rp,
-                env,
-                extra_env={
-                    "GIT_AUTHOR_DATE": f"2026-02-{day:02d}T10:00:00+00:00",
-                    "GIT_COMMITTER_DATE": f"2026-02-{day:02d}T10:00:00+00:00",
-                },
-            )
-            commits.append(git_run(["rev-parse", "HEAD"], rp, env).stdout.decode().strip())
-        # Leave random staged & unstaged modifications
-        write_bytes(rp / "a.txt", b"staged rand\n")
-        git_run(["add", "a.txt"], rp, env)
-        write_bytes(rp / "b.txt", b"unstaged rand\n")
-        repos.append((rp, commits, branches))
-
-    deadline = time.monotonic() + budget_s
-    calls = 0
-    while time.monotonic() < deadline:
-        rp, commits, branches = rng.choice(repos)
-        tool = rng.choice(READ_TOOLS)
-        args: dict[str, Any] = {"repo_path": str(rp)}
-        if tool in ("git_diff_unstaged", "git_diff_staged"):
-            args["context_lines"] = rng.choice([0, 1, 3, 5])
-        elif tool == "git_diff":
-            c_a = rng.choice(commits + branches + ["HEAD", "HEAD~1"])
-            c_b = rng.choice(commits + branches + ["HEAD"])
-            args["target"] = rng.choice([c_a, f"{c_a}..{c_b}", f"{c_a}...{c_b}", f"..{c_b}", f"{c_a}.."])
-            args["context_lines"] = rng.choice([0, 3])
-        elif tool == "git_diff_summary":
-            scope = rng.choice(["unstaged", "staged", "revision"])
-            args["scope"] = scope
-            if scope == "revision":
-                c_a = rng.choice(commits + branches + ["HEAD~1"])
-                c_b = rng.choice(commits + branches + ["HEAD"])
-                args["target"] = rng.choice([c_a, f"{c_a}..{c_b}"])
-        elif tool == "git_log":
-            args["max_count"] = rng.choice([1, 2, 5, 10])
-            if rng.random() < 0.3:
-                args["start_timestamp"] = rng.choice(["2026-02-11T00:00:00Z", "2026-02-20T00:00:00Z"])
-            if rng.random() < 0.3:
-                args["end_timestamp"] = "2026-02-13T23:59:59Z"
-        elif tool == "git_show":
-            c_a = rng.choice(commits + branches + ["HEAD", "HEAD:a.txt", "HEAD^{tree}"])
-            args["revision"] = c_a
-        elif tool == "git_branch":
-            args["branch_type"] = rng.choice(["local", "remote", "all"])
-            if rng.random() < 0.3:
-                args["contains"] = rng.choice(commits)
-            if rng.random() < 0.3:
-                args["not_contains"] = rng.choice(commits)
-        tr.compare(f"rand#{calls}:{tool}", brisk, official, tool, args)
-        calls += 1
-    return calls
 
 
 def main() -> int:
@@ -739,7 +743,6 @@ def main() -> int:
             check_schema_and_unknown_tool(brisk, official)
             tr = ParityTracker(td)
             notes = run_handmade_suite(td, env, brisk, official, tr)
-            rand_calls = run_random_suite(td, env, brisk, official, tr, budget_s=20.0)
         finally:
             brisk.close()
             official.close()
@@ -748,8 +751,8 @@ def main() -> int:
         print(
             f"PARITY summary: total={tr.total} exact_ok={tr.exact_ok} both_err={tr.both_err} "
             f"expected_diffs={len(tr.expected_diffs)} unexpected_diffs={len(tr.unexpected_diffs)} "
-            f"rand_calls={rand_calls} symlinks={notes['symlinks_supported']} "
-            f"posix_names={notes['posix_special_names']} elapsed={elapsed:.1f}s"
+            f"symlinks={notes['symlinks_supported']} posix_names={notes['posix_special_names']} "
+            f"elapsed={elapsed:.1f}s"
         )
         for d in tr.expected_diffs:
             print("EXPECTED_DIFF:", d)
