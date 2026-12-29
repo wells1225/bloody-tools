@@ -2,6 +2,8 @@
 
 One Rust executable for searching code, reading logs, editing files, querying JSON, and checking server memory. Run a command and exit, or reuse one process over stdio. Brisk opens no network listener. Its optional MCP adapters start on the first specialist call and stop when idle.
 
+Already use MCP servers? Start with [`brisk setup`](docs/setup.md) to choose which tools Brisk can run. Setup requires Brisk 0.4.0. [Build from source](#build-and-verify) while the packaged version is 0.3.0.
+
 Brisk 0.3 adds a [faster launch profile for Gateway and Warden](docs/prepare.md) and four [Blood data commands](docs/blood.md). Run CSV statistics, read TOML, sort lines, or group JSON arrays. The optional [Blood Browser](docs/browser.md) still runs one page at a time. The core needs no Blood installation.
 
 ## Try the packaged executable

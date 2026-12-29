@@ -1,0 +1,54 @@
+# Move existing MCP tools behind Brisk
+
+Use Brisk 0.4.0 or later. Start in the workspace where you want to use the tools. Set `--root DIR` to use another workspace.
+
+## Choose tools in a terminal
+
+1. Run `brisk setup`. Check each server's source, alias, and status. Listing starts no programs.
+2. Enter the numbers of servers you trust. Brisk starts each selected server to read its identity and tools. A package launcher such as `npx` may download and run code.
+3. Enter tool numbers for each server. Use a list or range such as `1,3-5`. Press Enter to skip. There is no select-all word. Servers provide their own descriptions and hints. A read-only hint does not enforce read-only access.
+4. Check the selection and output directory. Confirm to write the manifest. Brisk starts the selected servers again to [index the approved tools](backends.md) and verify their identities.
+
+Setup never changes client settings. Finish the switch in this order.
+
+1. Connect Brisk. Merge the printed JSON or TOML entry into your client settings. Set the listed environment variables where Brisk runs.
+2. Check that you can call a selected tool through Brisk. Tool names use `alias__tool`.
+3. Remove the original entries named by setup. You save memory only once the client stops launching those servers itself.
+
+Brisk closes a server when its idle time expires or you use another server. A server that keeps a login or an open page between calls is a poor fit.
+
+## Use scripts or agents
+
+Use the same root and source flags on each run. Replace the sample names with aliases and tool names from the output.
+
+```sh
+brisk setup --json
+brisk setup --inspect docs --inspect issues --json
+brisk setup --pick docs=search,read --pick issues=list --json
+```
+
+Listing never prompts with `--json` or when either input or output is redirected. `--inspect` starts only the named servers. `--pick` needs explicit tool names and writes without a prompt. Setup runs only on the CLI.
+
+Check `notices` for missing or malformed sources. Each row in `servers` gives the alias, original names and sources, and status. Identical launch settings share an alias. Different launches with the same name get numbered aliases. `start_ms` measures startup through tool discovery.
+
+A failed probe does not prevent later probes. If any selection fails, setup exits nonzero. Successful selections can still produce a complete pair. Check `written` for the newest paths and client entries. If indexing fails, setup removes the new manifest and keeps earlier pairs.
+
+## Choose sources
+
+- Claude Code uses `~/.claude.json`, or `.claude.json` under `CLAUDE_CONFIG_DIR`. Brisk reads user-level `mcpServers` and the project entry for the resolved workspace.
+- Codex uses `~/.codex/config.toml`, or `config.toml` under `CODEX_HOME`. Brisk reads `mcp_servers` and skips disabled entries.
+- Add `--from FILE` for a JSON file with a top-level `mcpServers` object. You can repeat the flag. This works with Cursor and Claude Desktop. Brisk reports a workspace `.mcp.json` without reading it. Review it before passing `--from .mcp.json`.
+
+Each source can be up to 8 MiB. Brisk supports local stdio servers. Use absolute command paths or names on a trusted PATH. Set an absolute working directory if the server needs one. Otherwise Brisk starts it in the workspace.
+
+On Windows the launcher must be an `.exe`. Brisk converts `npx`, `npx.cmd`, and `cmd /c npx` to the same installation's `node.exe` and `npx-cli.js`. It never launches through `cmd.exe`. For `npx` and `uvx`, the timeout and idle time are both 60 seconds. Other servers use a 15-second timeout and a 5-second idle time.
+
+## Protect credentials and output
+
+Brisk imports environment variable names into `pass_env`. It ignores the values and headers in client files. If startup fails, check for missing variables in the environment that launches Brisk.
+
+Review arguments before setup. The manifest and catalog store them. Brisk skips unresolved `${...}` references in commands and arguments. It also skips arguments with common secret flags, assignments, key prefixes, or credentials in URLs. This check is best effort. Keep secrets out of arguments and tool schemas.
+
+Choose a trusted directory outside the workspace with `--out DIR`. The default is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user.
+
+Each run writes a numbered pair such as `manifest-1.json` and `catalog-1.json`. Brisk never overwrites an existing pair. For advanced settings or servers without client entries, [prepare a manifest manually](backends.md#prepare-a-trusted-manifest).

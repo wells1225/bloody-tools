@@ -4,6 +4,8 @@ Use one process per trusted workspace. Launch that process as a low-privilege us
 
 ## Connect an MCP client
 
+If you already use local MCP servers, [run `brisk setup` in a terminal](setup.md) first. It prints client entries for the tools you choose. Agents can use the CLI with `--json`. Setup is unavailable in MCP, RPC, and `call`.
+
 1. Choose `brisk` on Linux or `brisk.exe` on Windows. Give the client an absolute executable path and an argument array.
 2. Set `--root` to your project. Keep the default read-only native tools for the first run.
 3. Start the session and run the client's tool discovery. A native compact session lists `brisk_help` and `brisk_run`.
