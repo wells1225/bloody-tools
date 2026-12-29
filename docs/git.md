@@ -47,7 +47,7 @@ Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 
 ## `git` starts per tool and runtime rules
 
-Repository checks (`open_repo`) and leading-`-` flag-injection guards run in-process with **0** `git` starts. A folder is opened only when GitPython's `_LiteralRepo(..., expand_vars=False)` would open it: subdirectories of a repository are refused (no upward search), `~` and `$NAME` are taken literally, and bare repositories, linked worktrees, submodules, and `.git` directories work.
+Repository checks (`open_repo`) and leading-`-` flag-injection guards run in-process with **0** `git` starts. A folder is opened only when GitPython's `_LiteralRepo(..., expand_vars=False)` would open it: subdirectories of a repository are refused (no upward search), `~` and `$NAME` are taken literally, drive-less rooted Windows paths (`\path`) inherit the current drive, and bare repositories, linked worktrees, submodules, and `.git` directories work.
 
 | Tool | `git` starts per call | Commands run |
 | --- | ---: | --- |
@@ -57,7 +57,7 @@ Repository checks (`open_repo`) and leading-`-` flag-injection guards run in-pro
 | `git_diff` | 1 | `git diff <target> --` |
 | `git_diff_summary` | 1 | `git diff --numstat -z ...` |
 | `git_log` | 1 | `git log -z ...` |
-| `git_show` | 2 | `git cat-file -t`, then `git cat-file blob` / `git ls-tree -z` / `git log -1 --first-parent -m -p` |
+| `git_show` | 2 (1 for `:/text`) | `git cat-file -t` (skipped for `:/text`), then `git cat-file blob` / `git ls-tree -z` / `git diff-tree --always --root -r --diff-merges=first-parent -p` |
 | `git_branch` | 1 | `git for-each-ref` |
 
 Runtime behavior:
@@ -73,38 +73,44 @@ Runtime behavior:
 1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-git", "version": "0.1.0" }`, and `--version` prints `brisk-git 0.1.0 (compatible with mcp-server-git 2026.12.25)`.
 2. **Part 1 scope:** Only the eight read-only tools are present; `--repository` is refused at startup; `git_remote`, write tools, and prompts are absent.
 3. **No `git` stderr in tool errors:** Failed `git` commands return `git <command> failed (exit N)` without `git`'s stderr text (and without Python MCP SDK's `"Error executing tool <name>: "` prefix). All flag-injection guard messages and parameter validation messages match `server.py`.
-4. **Commit messages with an explicit `encoding` header (e.g. `ISO-8859-1`):** `git log` / `git show` with `-c i18n.logOutputEncoding=UTF-8` transcodes the declared commit encoding to UTF-8 (for example, `café`), whereas GitPython ignores the `encoding` header and replaces non-UTF-8 bytes with `U+FFFD`. Commits with raw invalid UTF-8 and no `encoding` header produce `U+FFFD` in both.
-5. **Revisions resolved by `git` rather than GitPython:**
+4. **Missing and non-repository folder texts:** The texts for a missing folder (`Repository path does not exist: ...`) and for a folder that is not a repository (`Not a valid Git repository: ...`) differ from GitPython's messages.
+5. **Commit messages with an explicit `encoding` header (e.g. `ISO-8859-1`):** `git log` / `git diff-tree` with `-c i18n.logOutputEncoding=UTF-8` transcodes the declared commit encoding to UTF-8 (for example, `café`), whereas GitPython ignores the `encoding` header and replaces non-UTF-8 bytes with `U+FFFD`. Commits with raw invalid UTF-8 and no `encoding` header produce `U+FFFD` in both.
+6. **Revision syntax read as `git` reads it:**
+   - `^rev`, `rev^!`, `rev^@`, `rev^-`, and a full commit ID with extra characters are read as `git` reads them; the official server refuses them.
    - `<sha>-dirty` is rejected by `git` (GitPython's `rev_parse` accepts it in `git_show`).
    - `HEAD:sub/` in `git_diff` / `git_diff_summary(scope="revision")` is accepted by `git diff` (GitPython's `rev_parse` rejects a trailing slash on a diff target).
-6. **Stdio transport only:** `--transport stdio` is accepted; `--transport streamable-http` and unknown options exit `1`.
-7. **Quiet, non-blocking stderr and closed stdout:** Nothing is written to stderr on a healthy piped start; CLI startup errors use the shared bounded background stderr writer; any failed stdout write other than `WouldBlock` ends quietly with exit code `0`.
-8. **Protocol versions and message limit:** Negotiates MCP `2025-06-18`, `2025-11-25`, and `2026-07-28`; inbound JSON-RPC lines over `10 MiB` receive `-32600`; unknown tool names return `-32602` (`"unknown tool: <name>"`); schema validation errors return concise one-line `isError` text.
+7. **`:/x..-y` target guard:** `:/x..-y` is refused even when a commit message matches, because the flag-injection range check runs before `git`.
+8. **Non-ASCII binary file names in `git_show`:** `git_show` prints the readable name in `Binary files ... differ` when a name is not ASCII (`-c core.quotepath=false`); the official server prints `git`'s octal-escaped form.
+9. **Boolean and out-of-range integer arguments:** Whole numbers in string or decimal/exponent form (`"3"`, `" 3 "`, `"3.0"`, `3.0`, `1e2`) are accepted for `context_lines` and `max_count`, but `true` and `false` are refused as numbers, and so are numbers beyond 64 bits.
+10. **`.git` marked `bare = true` without format version:** A `.git` folder marked `bare = true` with no repository format version, opened from its parent, gets `git`'s own answer rather than GitPython's error.
+11. **Stdio transport only:** `--transport stdio` is accepted; `--transport streamable-http` and unknown options exit `1`.
+12. **Quiet, non-blocking stderr and closed stdout:** Nothing is written to stderr on a healthy piped start; CLI startup errors use the shared bounded background stderr writer; any failed stdout write other than `WouldBlock` ends quietly with exit code `0`.
+13. **Protocol versions and message limit:** Negotiates MCP `2025-06-18`, `2025-11-25`, and `2026-07-28`; inbound JSON-RPC lines over `10 MiB` receive `-32600`; unknown tool names return `-32602` (`"unknown tool: <name>"`); schema validation errors return concise one-line `isError` text.
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/git/tests/test_perf.py` running alone on Windows x64 (`git version 2.55.0.windows.3`, `brisk-git.exe` generic `--release`, `1,127,936` bytes) against `mcp-server-git` `2026.12.25` started with plain Python `3.11.9` (`python -X utf8 -m mcp_server_git`), taking turns. Memory is **private memory** (`PrivateUsage`) of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking). Bare `git` runs the same `git` command(s) directly so wrapper cost is visible.
+Measured with `tools/git/tests/test_perf.py` and `tools/git/tests/test_perf_load.py`, each running alone on Windows x64 (`git version 2.55.0.windows.3`, `brisk-git.exe` generic `--release`, `1,130,496` bytes) against `mcp-server-git` `2026.12.25` started with plain Python `3.11.9` (`python -X utf8 -m mcp_server_git`), taking turns. Memory is **private memory** (`PrivateUsage`) of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking). Bare `git` runs the same `git` command(s) directly so wrapper cost is visible.
 
 | Metric | `brisk-git` | Official `2026.12.25` (Python 3.11.9) |
 | --- | ---: | ---: |
-| Ready (median of 5) | 3.89 ms | 710.49 ms |
-| Idle memory (10 s, private, process tree) | 2.27 MiB (1 proc) | 60.71 MiB (2 procs) |
-| After 1,000 calls (private, process tree) | 3.45 MiB (5.02 s) | 60.37 MiB (47.74 s) |
+| Ready (median of 5) | 3.90 ms | 693.16 ms |
+| Idle memory (10 s, private, process tree) | 2.29 MiB (1 proc) | 60.64 MiB (2 procs) |
+| Real calls across all 8 tools (`test_perf_load.py`) | 1,000 real calls in 29.29 s; private 3.41 -> 3.54 MiB; handles 69 -> 69 | 200 real calls in 18.70 s; private 60.18 -> 60.18 MiB; handles 56 -> 56 |
 
 Per-call median latency (5 alternating rounds) on a small repository (10 files, 5 commits) and a 5,000-file repository (2 commits):
 
 | Tool | Small: `brisk-git` | Small: official | Small: bare `git` | 5,000 files: `brisk-git` | 5,000 files: official | 5,000 files: bare `git` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `git_status` | 26.83 ms | 74.60 ms | 22.71 ms | 50.31 ms | 88.75 ms | 46.34 ms |
-| `git_diff_unstaged` | 28.84 ms | 77.64 ms | 24.40 ms | 46.88 ms | 84.44 ms | 41.98 ms |
-| `git_diff_staged` | 28.30 ms | 70.08 ms | 22.05 ms | 26.50 ms | 63.64 ms | 22.04 ms |
-| `git_diff` (`HEAD~1`) | 28.08 ms | 113.40 ms | 24.21 ms | 48.18 ms | 131.08 ms | 42.91 ms |
-| `git_diff_summary` (`HEAD~1`) | 28.45 ms | 110.69 ms | 22.91 ms | 46.91 ms | 131.87 ms | 42.39 ms |
-| `git_log` | 25.59 ms | 108.22 ms | 21.00 ms | 24.88 ms | 108.34 ms | 22.06 ms |
-| `git_show` (`HEAD`) | 51.53 ms | 124.93 ms | 42.82 ms | 49.89 ms | 115.24 ms | 42.47 ms |
-| `git_branch` (`all`) | 24.85 ms | 85.65 ms | 19.87 ms | 24.99 ms | 85.31 ms | 20.61 ms |
+| `git_status` | 26.75 ms | 64.67 ms | 22.61 ms | 50.92 ms | 89.93 ms | 45.76 ms |
+| `git_diff_unstaged` | 25.92 ms | 64.71 ms | 21.53 ms | 45.91 ms | 84.72 ms | 40.96 ms |
+| `git_diff_staged` | 26.82 ms | 61.52 ms | 20.92 ms | 26.39 ms | 63.81 ms | 21.78 ms |
+| `git_diff` (`HEAD~1`) | 28.17 ms | 111.69 ms | 23.67 ms | 46.71 ms | 130.90 ms | 43.50 ms |
+| `git_diff_summary` (`HEAD~1`) | 27.38 ms | 109.60 ms | 23.37 ms | 46.86 ms | 129.93 ms | 42.32 ms |
+| `git_log` | 25.37 ms | 110.99 ms | 21.72 ms | 25.38 ms | 108.64 ms | 21.75 ms |
+| `git_show` (`HEAD`) | 52.61 ms | 125.66 ms | 43.23 ms | 57.11 ms | 137.03 ms | 48.19 ms |
+| `git_branch` (`all`) | 24.67 ms | 84.89 ms | 21.32 ms | 26.56 ms | 98.85 ms | 22.16 ms |
 
-`brisk-git` adds roughly 3–6 ms over bare `git` on 1-start tools and 7–9 ms on 2-start `git_show`; the larger gap against the official server comes from Python/GitPython overhead and extra `git` starts per call. Linux and macOS measurements have not been run yet.
+`brisk-git` adds roughly 3–6 ms over bare `git` on 1-start tools and 9 ms on 2-start `git_show`; the larger gap against the official server comes from Python/GitPython overhead and extra `git` starts per call. Linux and macOS measurements have not been run yet.
 
 ## Credit and notices
 
