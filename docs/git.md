@@ -60,7 +60,8 @@ Before each tool call:
 - `git` runs in exactly the path that was checked.
 - Anything that cannot be resolved, read, or compared is refused.
 - A path outside gets the same refusal whether it exists or not.
-- On Windows, a network path on another computer is refused without asking that computer, because asking can send it your login. Paths that Windows opens under another name (`\\?\` and `\\.\` forms, a part ending in a dot or a space, `name:stream`) are refused too.
+- A missing path inside the root is not refused as outside: it answers `Repository path does not exist: ...`, on every system. (`brisk-git` resolves a path the same way everywhere: the part that exists is resolved, and the rest is added as written.)
+- On Windows, a network path on another computer is refused without asking that computer, because asking can send it your login. This covers the path as the call writes it. A link inside the root that leads to another computer is followed, as in the official server. Paths that Windows opens under another name (`\\?\` and `\\.\` forms, a part ending in a dot or a space, `name:stream`) are refused too.
 
 What it does not do:
 
@@ -69,6 +70,7 @@ What it does not do:
 - Other repositories inside the root can be read.
 - Someone who can change folders while a call runs could swap one between the check and the start of `git`. The official server has the same gap.
 - The folder identity is a number that a file system may give to a new folder after the old one is deleted. `brisk-git` cannot notice that.
+- `--repository` has been tested on Windows only so far. The Linux build compiles but has not been run.
 - On Windows only symbolic links and junctions count as links.
 
 ## `git` never climbs to a parent repository
@@ -150,7 +152,7 @@ Runtime behavior:
 16. **`git` cannot climb to a parent repository:** The official server sets no `GIT_CEILING_DIRECTORIES`.
 17. **`--repository` at the start:** Every refusal exits `1` with one line; the official server exits `0` for some. A repeated `--repository` is refused; the official server uses the last one. `-rpath` without a space is refused. `brisk-git` also refuses a root without a folder identity, one whose parent path holds a list separator, one written as `\\?\` or `\\.\`, and a bare repository whose configuration does not say `bare = true`.
 18. **No `instructions` with `--repository`:** The official server names the allowed repository in its `initialize` answer.
-19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused.
+19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused. A path that cannot be resolved, such as a link that leads to itself, gets the refusal for an outside path; the official server answers `Invalid path: ...`, which tells that something is there.
 
 ## Tests
 

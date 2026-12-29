@@ -296,11 +296,17 @@ def test_paths_match_official(box: Box) -> None:
     link(root / "up", td)
     link(root / "inside", nested)
     link(root / "loop", root / "loop")
+    link(root / "to nothing", td / "gone" / "x")
+    link(root / "to nothing inside", root / "gone")
     escapes = [root / "escape", root / "up" / "other", root / "up" / "missing"]
+    escapes += [root / "to nothing", root / "to nothing" / "x", root / "missing" / ".." / ".." / "other"]
     if WINDOWS:
         junction(root / "junction", other)
         junction(root / "junction up", td)
-        escapes += [root / "junction", root / "junction up" / "other"]
+        (td / "gone too").mkdir()
+        junction(root / "junction to nothing", td / "gone too")
+        os.rmdir(td / "gone too")
+        escapes += [root / "junction", root / "junction up" / "other", root / "junction to nothing"]
 
     with Pair(box, "--repository", root, cwd=root) as pair:
         show = {"revision": "HEAD:f.txt"}
@@ -326,12 +332,18 @@ def test_paths_match_official(box: Box) -> None:
             assert b[0] == o[0] == "tool_error" and "outside" not in b[1] + o[1], (b, o)
             assert str(path) in b[1] and str(path) in o[1], (b, o)
 
+        # A link to a missing folder inside.
+        b = pair.brisk.ask("git_status", root / "to nothing inside")
+        assert b == ("tool_error", f"Repository path does not exist: {root / 'gone'}"), b
+
         # The path after the link and `..` must be the path that was checked.
         for path in (root / "escape" / ".." / "x", root / "escape" / ".." / "other"):
             for server in (pair.brisk, pair.official):
                 kind, text = server.ask("git_show", f"{path}", **show)
                 assert kind == "tool_error" and OTHER_TEXT not in text, (path, text)
+        # The official server says "Invalid path" here, which tells that the path is there.
         assert pair.brisk.ask("git_status", root / "loop") == outside(root / "loop", root)
+        assert pair.official.ask("git_status", root / "loop") == ("tool_error", f"Invalid path: {root / 'loop'}")
 
         # The one check covers each tool and comes before every other answer.
         for tool, arguments in TOOLS.items():
@@ -433,6 +445,7 @@ def test_git_stays_in_the_named_folder(box: Box) -> None:
     starts: list[tuple[list[Any], dict[str, str]]] = [
         ([], {}),
         ([], {"GIT_CEILING_DIRECTORIES": str(inner)}),
+        ([], {"git_ceiling_directories": str(inner)}),
         (["--repository", outer], {"GIT_CEILING_DIRECTORIES": str(box.td)}),
         (["--repository", inner], {}),
     ]
