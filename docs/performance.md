@@ -20,6 +20,29 @@ The memory, process and shutdown rows use the alternating workload. Job commit a
 
 With two seconds between calls, repeat switches fell from 46.55 to 2.23 ms across six pairs of four calls. With eight seconds between calls, both limits needed cold starts. The five-second idle timers had expired. Medians were 52.4 and 51.0 ms across five pairs.
 
+### Two servers launched with `npx`
+
+On a Windows 11 x64 PC with a Ryzen 7 9800X3D and 32 GiB of RAM, [setup](setup.md) indexed `echo` from `@modelcontextprotocol/server-everything` 2.5.1 and `read_graph` from `@modelcontextprotocol/server-memory` 2.2.4. These tests used Node 24.20.0, npm 11.19.0 and a populated npm cache.
+
+After listing tools, two directly connected servers used **332.0 MiB** of private memory across eight processes (330.4 to 333.0 MiB). Brisk listed the selected tools without starting either server. Brisk and its console host used **2,172 KiB** together (2,160 to 2,172 KiB). These are medians from five alternating pairs. Each sample included the entire process tree three seconds after discovery. To save that memory, the client must stop launching the original servers separately.
+
+Setup set `max_live` to 2. Both servers stayed open after their first calls. Changing only that setting to 1 saved memory but required a fresh launch on every switch.
+
+| Measure | One server open | Two servers open |
+| --- | ---: | ---: |
+| First call to each server, median | 850 ms | 807 ms |
+| Repeat switch, median | 813.18 ms | 0.52 ms |
+| Repeat switch, full range | 744.05 to 959.54 ms | 0.35 to 1.01 ms |
+| Private memory after work, full range | 151.3 to 182.7 MiB | 333.0 to 334.4 MiB |
+
+Four matched pairs rotated the profile order and starting server. Each session checked eight replies. Calls three through eight gave 24 repeat switches per setting. Memory includes Brisk, server processes and console hosts three seconds after the last call. With one server open, the total depended on which server ran last.
+
+In a separate session with both servers open, ten immediate repeats of the same tool took a median 0.52 ms. After 64 seconds without a request, both servers had closed. Their next calls took 971 ms and 915 ms. Closing the session left no helpers running.
+
+### One JSON lookup
+
+On the same PC, reading `/build/name` from a small JSON file took a median **5.24 ms** with Brisk and **29.07 ms** with Node 24.20.0. Each program ran once before 45 checked trials that included startup, output and exit. A running `brisk rpc` session returned the same field in a median **165 µs** across 4,500 checked requests.
+
 ## Brisk 0.3.0 results
 
 **Use the [prepared Gateway and Warden profile](prepare.md) for faster switching.** With the browser and all four data tools available, median switch time fell from **89.51 to 49.85 ms** on the Windows test PC. That is **44.3% less time**. Median peak memory committed by the Windows job fell **23.5%**, from 37.34 to 28.56 MiB. The add-ons were enabled for these measurements. Their separate execution costs appear below.
@@ -119,7 +142,7 @@ The [browser](browser.md) has the largest optional memory cost. In a session wit
 
 ## Native tools and MCP
 
-Each CLI case had one first run followed by 45 checked trials. Timings include process startup, response and exit. Peak working set is the median of the individual process peaks and includes shared pages. These standalone tests omit the outer job counters used in the specialist comparison.
+Each Brisk 0.3.0 CLI case had one first run followed by 45 checked trials. Timings include process startup, response and exit. Peak working set is the median of the individual process peaks and includes shared pages. These standalone tests omit the outer job counters used in the specialist comparison.
 
 | Operation | Median, ms | Peak working set, KiB |
 | --- | ---: | ---: |
