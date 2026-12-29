@@ -9,11 +9,13 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,12 +73,11 @@ def serve(archive, web):
             thread.join()
 
 
-def terminal_install(line, work, env):
+def terminal_setup(line, work, env, answers):
     import errno
     import pty
     import select
     import signal
-    import time
 
     # Give the shell a controlling terminal even when the test runs in CI.
     attach = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
@@ -100,13 +101,14 @@ def terminal_install(line, work, env):
                         break
                     output.extend(data)
                     if output.endswith((b"[y/N] ", b"skip: ")):
-                        os.write(master, b"\n")
+                        os.write(master, answers.pop(0) + b"\n")
                 assert proc.wait(timeout=max(0, deadline - time.monotonic())) == 0, output
             finally:
                 if proc.poll() is None:
                     os.killpg(proc.pid, signal.SIGKILL)
     finally:
         os.close(master)
+    assert not answers, output
     assert b"Allow your agent to use Blood Browser?" in output, output
     return output.decode().replace("\r\n", "\n")
 
@@ -167,7 +169,7 @@ def install(archive, shell, work, env):
             again = run([*shell, probe], work, env).stdout
         else:
             assert "[y/N]" not in output
-            again = terminal_install(line, work, env)
+            again = terminal_setup(line, work, env, [b""])
         assert "already installed" in again and commands(again) == expected, again
         missing = exe.parent / "blood" / ("bcsv.exe" if WINDOWS else "bcsv")
         saved = home / missing.name
@@ -188,10 +190,12 @@ def install(archive, shell, work, env):
     return exe, expected
 
 
+HELLO = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}
+
+
 def check_mcp(entry, project, env, browser):
     requests = [
-        ("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "smoke", "version": "1"}}),
+        ("initialize", HELLO),
         ("notifications/initialized", {}),
         ("tools/list", {}),
         ("tools/call", {"name": "brisk_csv", "arguments": {"path": "data.csv", "action": "rows"}}),
@@ -217,16 +221,138 @@ def connect(client, exe, first, second, env, browser, shell, command):
     client_home.mkdir()
     env = dict(env, CLAUDE_CONFIG_DIR=str(client_home), CODEX_HOME=str(client_home))
     run([*shell, command], first, env)
-    if client == "claude":
-        config = json.loads((client_home / ".claude.json").read_text(encoding="utf-8"))
-        entry = config["mcpServers"]["brisk"]
-    else:
-        config = tomllib.loads((client_home / "config.toml").read_text(encoding="utf-8"))
-        entry = config["mcp_servers"]["brisk"]
+    entry = registrations(client, client_home)["brisk"]
     assert Path(entry["command"]).samefile(exe)
     assert not entry.get("cwd") and "--root" not in entry["args"]
     check_mcp(entry, second, env, browser)
     print(f"OK  {client} saved command, second project via MCP, browser {'on' if browser else 'off'}")
+
+
+def peer():
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request["method"]
+        if method == "initialize":
+            result = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "offline", "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": "project", "description": "Report the project and process ID",
+                                 "inputSchema": {"type": "object"}}]}
+        else:
+            assert method == "tools/call" and request["params"]["name"] == "project"
+            result = {"content": [{"type": "text", "text": f"{Path.cwd().name} {os.getpid()}"}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
+
+def wait_for_idle(pid):
+    if WINDOWS:
+        import _winapi
+        handle = _winapi.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        try:
+            assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+            assert _winapi.WaitForSingleObject(handle, 12000) == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        os.kill(pid, 0)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+        raise AssertionError("Server still running after idle timeout")
+
+
+def check_idle(entry, second, env):
+    with subprocess.Popen([entry["command"], *entry["args"]], cwd=second, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                          creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0) as proc:
+        timeout = threading.Timer(30, proc.kill)
+        timeout.start()
+        try:
+            def request(method, params, number=None):
+                frame = {"jsonrpc": "2.0", "method": method, "params": params}
+                if number is not None:
+                    frame["id"] = number
+                print(json.dumps(frame), file=proc.stdin, flush=True)
+                if number is not None:
+                    reply = json.loads(proc.stdout.readline())
+                    assert reply["id"] == number, reply
+                    return reply["result"]
+
+            request("initialize", HELLO, 1)
+            request("notifications/initialized", {})
+            call = request("tools/call", {"name": "offline__project", "arguments": {}}, 2)
+            project, pid = call["content"][0]["text"].split()
+            assert project == second.name, call
+            wait_for_idle(int(pid))
+            assert any(t["name"] == "offline__project" for t in request("tools/list", {}, 3)["tools"])
+            proc.stdin.close()
+            assert proc.wait(timeout=5) == 0
+        finally:
+            timeout.cancel()
+            if proc.poll() is None:
+                proc.kill()
+
+
+def move_server(client, exe, first, second, env, shell):
+    home = Path(env["HOME"]) / f"move-{client}"
+    home.mkdir()
+    env = dict(env, CLAUDE_CONFIG_DIR=str(home), CODEX_HOME=str(home))
+    fixture = {"command": sys.executable, "args": ["-X", "utf8", "-I", "-S", str(Path(__file__).resolve()), "--peer"]}
+    if client != "codex":
+        config = home / ".claude.json"
+        config.write_text(json.dumps({"mcpServers": {"offline": fixture}}), encoding="utf-8")
+    else:
+        config = home / "config.toml"
+        config.write_text("[mcp_servers.offline]\n" + "".join(
+            f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in fixture.items()), encoding="utf-8")
+
+    setup = [exe, "setup", "--pick", "offline=project", "--out", home / "catalogs"]
+    for replacing in (False, True):
+        if not WINDOWS and not replacing:
+            output = terminal_setup(shlex.join(map(str, [exe, "setup", "--out", home / "catalogs"])),
+                                    first, env, [b"1", b"1", b"", b"y"])
+            assert "Which servers" in output and "Which tools" in output, output
+        else:
+            output = run(setup, first, env).stdout
+        assert "offline__project" in output and "launch itself" not in output, output
+        if client is None:
+            print("OK  terminal server and tool selection")
+            return
+        lines = output.splitlines()
+        start = lines.index("Claude Code" if client == "claude" else "Codex") + 1
+        if replacing:
+            assert "replaces the current catalog (1 server)" in output
+            assert " mcp remove " in lines[start] and lines[start].endswith(" brisk")
+            run([*shell, lines[start]], first, env)
+            assert "brisk" not in registrations(client, home)
+            start += 1
+        assert " mcp add " in lines[start]
+        run([*shell, lines[start]], first, env)
+        servers = registrations(client, home)
+        assert "offline" in servers
+        entry = servers["brisk"]
+        assert Path(entry["command"]).samefile(exe)
+        if not replacing:
+            check_idle(entry, second, env)
+            original = entry["args"]
+        else:
+            assert original != entry["args"]
+            remove, = [line for line in lines if " mcp remove " in line and line.endswith(" offline")]
+            run([*shell, remove], first, env)
+            assert set(registrations(client, home)) == {"brisk"}
+    print(f"OK  {client} picked tool in second project, idle exit, live Brisk, replacement and removal")
+
+
+def registrations(client, home):
+    if client == "claude":
+        return json.loads((home / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]
+    return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
 
 
 def check_exit(exe, env, shell):
@@ -314,8 +440,17 @@ def smoke(archive, clients, shell):
                         for client in clients]
                 for job in jobs:
                     job.result()
+        if not clients and not WINDOWS:
+            move_server(None, exe, first, second, env, shell)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(move_server, client, exe, first, second, env, shell) for client in clients]
+            for job in jobs:
+                job.result()
         check_exit(exe, env, shell)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--peer"]:
+        peer()
+    else:
+        main()
