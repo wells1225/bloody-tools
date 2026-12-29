@@ -879,7 +879,20 @@ priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails {
     for msg in move items {
         let frame = msg.bytes
         frame.push_byte(10u8)
-        std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
+        try {
+            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                // On macOS, Node.js connects child stdio via a socket rather than a pipe;
+                // F_SETNOSIGPIPE inside write_out_no_sigpipe returns EINVAL (IoKind.Invalid)
+                // after the peer has closed its end. Treat that as BrokenPipe for stdout writes
+                // on macOS only; every other error stays an error.
+                if (std.os.target() is .MacOs) && (kind is .Invalid) {
+                    fail std.sys.IoError { kind: .BrokenPipe, path: move path }
+                }
+                fail std.sys.IoError { kind: kind, path: move path }
+            }
+        }
     }
 }
 
