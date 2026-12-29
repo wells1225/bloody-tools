@@ -1,4 +1,7 @@
-use super::super::{Server, idle, timeout};
+use super::{
+    super::{Server, idle, timeout},
+    bundled::{BundledTool, OfficialMatch, match_official},
+};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
     collections::BTreeMap,
@@ -30,18 +33,38 @@ enum EnvVar {
     },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Launch {
     command: PathBuf,
     args: Vec<String>,
     cwd: Option<PathBuf>,
     pub env: Vec<String>,
     slow: bool,
+    timeout_override: Option<u64>,
+    pub official: Option<OfficialMatch>,
 }
 
 type Check<T> = Result<T, &'static str>;
 
 impl Launch {
+    pub fn bundled(
+        tool: &'static BundledTool,
+        command: PathBuf,
+        args: Vec<String>,
+        cwd: Option<PathBuf>,
+        env: Vec<String>,
+    ) -> Self {
+        Self {
+            command,
+            args,
+            cwd,
+            env,
+            slow: false,
+            timeout_override: Some(tool.timeout_ms),
+            official: None,
+        }
+    }
+
     pub fn server(&self) -> Server {
         Server {
             server_name: String::new(),
@@ -52,13 +75,19 @@ impl Launch {
             node_compile_cache: None,
             node_bundle_sha256: None,
             idle_ms: if self.slow { 60000 } else { idle() },
-            timeout_ms: if self.slow { 60000 } else { timeout() },
+            timeout_ms: self
+                .timeout_override
+                .unwrap_or_else(|| if self.slow { 60000 } else { timeout() }),
             allow: vec![],
             cache_gateway: false,
             warden_workspace: false,
             actions: BTreeMap::new(),
             tools: BTreeMap::new(),
         }
+    }
+
+    pub fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
     }
 }
 
@@ -296,6 +325,7 @@ impl Entry {
         if base(Path::new(&self.command)).eq_ignore_ascii_case("brisk") {
             return Err(SELF_LAUNCH);
         }
+        let official = match_official(&self.command, &self.args);
         let args = self.args;
         #[cfg(windows)]
         let mut args = args;
@@ -323,6 +353,8 @@ impl Entry {
             cwd: self.cwd,
             env,
             slow,
+            timeout_override: None,
+            official,
         })
     }
 }

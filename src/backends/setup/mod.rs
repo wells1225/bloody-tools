@@ -1,3 +1,4 @@
+mod bundled;
 mod choose;
 mod launch;
 mod output;
@@ -7,6 +8,11 @@ pub(crate) use output::shell_command;
 
 use super::{Client, Manifest, Request, Server, valid_name};
 use crate::{Error, Result, blood::Browser};
+use bundled::{
+    NotesCommit, NotesDecision, NotesPlan, ToolId, plan_memory_notes, resolve_binary,
+    switch_question,
+};
+use launch::Launch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sources::{Candidate, Inventory, Outcome};
@@ -19,13 +25,14 @@ use std::{
     time::Instant,
 };
 
-const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--allow-browser] [--json]
-brisk setup --inspect NAME [--inspect NAME ...]
-brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...]
+const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--allow-browser] [--own-tools] [--json]
+brisk setup --inspect NAME [--inspect NAME ...] [--own-tools]
+brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...] [--own-tools]
 
 Use the server name or its listed alias. Inspecting or picking starts the server.
 Without --root, Brisk follows the client project. Use --root DIR to pin it.
 Bundled data tools work by default. --allow-browser enables unaudited browsing for trusted pages only.
+--own-tools switches matching official Memory, Sequential Thinking, or Time entries to Brisk's included programs.
 Use --json to list without prompts. Setup never changes client settings.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
@@ -43,6 +50,7 @@ struct Options {
     out: Option<PathBuf>,
     inspect: Vec<String>,
     picks: BTreeMap<String, Vec<String>>,
+    own_tools: bool,
 }
 
 impl Options {
@@ -50,6 +58,10 @@ impl Options {
         let mut opts = Self::default();
         let mut it = words.iter();
         while let Some(word) = it.next() {
+            if word == "--own-tools" {
+                opts.own_tools = true;
+                continue;
+            }
             let (flag, value) = match word.split_once('=') {
                 Some(pair) => pair,
                 None => (
@@ -105,10 +117,26 @@ struct Inspection {
     tools: Vec<Tool>,
 }
 
-fn inspect(candidate: &Candidate, root: &Path, row: &mut Value) -> Option<Inspection> {
-    let Outcome::Ready(launch) = &candidate.outcome else {
-        return None;
-    };
+fn has_env_var(env_names: &[String], target: &str) -> bool {
+    env_names.iter().any(|name| {
+        #[cfg(windows)]
+        {
+            name.eq_ignore_ascii_case(target)
+        }
+        #[cfg(not(windows))]
+        {
+            name == target
+        }
+    })
+}
+
+fn inspect_launch(
+    alias: &str,
+    launch: &Launch,
+    expected_server_name: Option<&str>,
+    root: &Path,
+    row: &mut Value,
+) -> Option<Inspection> {
     let mut server = launch.server();
     let start = Instant::now();
     let client = Client::start(Arc::new(server.clone()), root, None);
@@ -123,13 +151,21 @@ fn inspect(candidate: &Candidate, root: &Path, row: &mut Value) -> Option<Inspec
     });
     match result {
         Ok(snapshot) => {
+            if let Some(expected) = expected_server_name
+                && snapshot.name != expected
+            {
+                row["status"] = json!("failed");
+                row["reason"] = json!(format!(
+                    "Expected bundled server '{}' but got '{}'",
+                    expected, snapshot.name
+                ));
+                return None;
+            }
             server.server_name = snapshot.name;
             let tools: Vec<_> = snapshot
                 .tools
                 .into_values()
-                .filter(|tool| {
-                    valid_name(&tool.name) && tool.name.len() + candidate.alias.len() + 2 <= 128
-                })
+                .filter(|tool| valid_name(&tool.name) && tool.name.len() + alias.len() + 2 <= 128)
                 .collect();
             row["server_name"] = json!(server.server_name);
             row["tools"] = json!(tools);
@@ -154,6 +190,187 @@ fn inspect(candidate: &Candidate, root: &Path, row: &mut Value) -> Option<Inspec
             None
         }
     }
+}
+
+struct Prepared {
+    launch: Launch,
+    expected_server_name: Option<&'static str>,
+    notes_plan: Option<NotesPlan>,
+    fallback_launch: Option<Launch>,
+    local_timezone: Option<String>,
+}
+
+/// Resolve whether a selected candidate runs as Brisk's bundled program (with any deferred
+/// Memory notes plan) or as its original client launch. Nothing is created or copied here.
+#[allow(clippy::too_many_arguments)]
+fn prepare_candidate(
+    candidate: &Candidate,
+    bundled_dir: Option<&Path>,
+    interactive: bool,
+    own_tools: bool,
+    json: bool,
+    notices: &mut Vec<String>,
+    w: &mut impl Write,
+) -> Result<Option<Prepared>> {
+    let Outcome::Ready(orig_launch) = &candidate.outcome else {
+        return Ok(None);
+    };
+
+    // Standalone bundled row (B1): already points to Brisk's included binary.
+    if let Some(tool) = candidate.bundled {
+        let Some(exe) = resolve_binary(bundled_dir, tool) else {
+            return Ok(None);
+        };
+        if tool.id == ToolId::Memory {
+            match plan_memory_notes(false, false) {
+                NotesDecision::Ready {
+                    plan,
+                    notices: extra,
+                } => {
+                    let mut args = vec![];
+                    if let Some(file) = &plan.file {
+                        args.push("--file".into());
+                        args.push(sources::client_path(file).display().to_string());
+                    }
+                    for n in extra {
+                        if !json {
+                            writeln!(w, "{n}")?;
+                        }
+                        notices.push(n);
+                    }
+                    let launch = Launch::bundled(tool, exe, args, None, vec![]);
+                    return Ok(Some(Prepared {
+                        launch,
+                        expected_server_name: Some(tool.server_name),
+                        notes_plan: Some(plan),
+                        fallback_launch: None,
+                        local_timezone: None,
+                    }));
+                }
+                NotesDecision::RefuseSwitch(msg) => {
+                    if !json {
+                        writeln!(w, "{msg}")?;
+                    }
+                    notices.push(msg);
+                    return Ok(None);
+                }
+            }
+        }
+        return Ok(Some(Prepared {
+            launch: orig_launch.clone(),
+            expected_server_name: Some(tool.server_name),
+            notes_plan: None,
+            fallback_launch: None,
+            local_timezone: None,
+        }));
+    }
+
+    // Client entry matching an official server (B2): ask in terminal, or switch on --own-tools.
+    if let Some(matched) = &orig_launch.official
+        && let Some(exe) = resolve_binary(bundled_dir, matched.tool())
+    {
+        let tool = matched.tool();
+        let has_mem_env = has_env_var(&orig_launch.env, "MEMORY_FILE_PATH");
+        let want_switch = if interactive {
+            let q = switch_question(matched, has_mem_env);
+            choose::confirm(w, &q)?
+        } else {
+            own_tools
+        };
+
+        if want_switch {
+            match tool.id {
+                ToolId::Memory => match plan_memory_notes(true, has_mem_env) {
+                    NotesDecision::Ready {
+                        plan,
+                        notices: extra,
+                    } => {
+                        let mut args = vec![];
+                        if let Some(file) = &plan.file {
+                            args.push("--file".into());
+                            args.push(sources::client_path(file).display().to_string());
+                        }
+                        for n in extra {
+                            if !json {
+                                writeln!(w, "{n}")?;
+                            }
+                            notices.push(n);
+                        }
+                        let launch = Launch::bundled(
+                            tool,
+                            exe,
+                            args,
+                            orig_launch.cwd().map(Path::to_path_buf),
+                            orig_launch.env.clone(),
+                        );
+                        return Ok(Some(Prepared {
+                            launch,
+                            expected_server_name: Some(tool.server_name),
+                            notes_plan: Some(plan),
+                            fallback_launch: None,
+                            local_timezone: None,
+                        }));
+                    }
+                    NotesDecision::RefuseSwitch(msg) => {
+                        if !json {
+                            writeln!(w, "{msg}")?;
+                        }
+                        notices.push(msg);
+                        // Keep the official server.
+                    }
+                },
+                ToolId::Thinking => {
+                    let launch = Launch::bundled(
+                        tool,
+                        exe,
+                        vec![],
+                        orig_launch.cwd().map(Path::to_path_buf),
+                        orig_launch.env.clone(),
+                    );
+                    return Ok(Some(Prepared {
+                        launch,
+                        expected_server_name: Some(tool.server_name),
+                        notes_plan: None,
+                        fallback_launch: None,
+                        local_timezone: None,
+                    }));
+                }
+                ToolId::Time => {
+                    let mut args = vec![];
+                    if let Some(tz) = &matched.local_timezone {
+                        args.push("--local-timezone".into());
+                        args.push(tz.clone());
+                    }
+                    let launch = Launch::bundled(
+                        tool,
+                        exe,
+                        args,
+                        orig_launch.cwd().map(Path::to_path_buf),
+                        orig_launch.env.clone(),
+                    );
+                    return Ok(Some(Prepared {
+                        launch,
+                        expected_server_name: Some(tool.server_name),
+                        notes_plan: None,
+                        // B5: If brisk-time refuses --local-timezone, fall back to official.
+                        fallback_launch: matched
+                            .local_timezone
+                            .as_ref()
+                            .map(|_| orig_launch.clone()),
+                        local_timezone: matched.local_timezone.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(Some(Prepared {
+        launch: orig_launch.clone(),
+        expected_server_name: None,
+        notes_plan: None,
+        fallback_launch: None,
+        local_timezone: None,
+    }))
 }
 
 fn clean(text: &str) -> String {
@@ -184,8 +401,9 @@ fn listing(candidate: &Candidate) -> Value {
 }
 
 fn show_list(w: &mut impl Write, inventory: &Inventory, ready: &[&Candidate]) -> Result<()> {
-    if !ready.is_empty() {
-        let count = match ready.len() {
+    let client_count = ready.iter().filter(|c| c.bundled.is_none()).count();
+    if client_count > 0 {
+        let count = match client_count {
             1 => "this tool server".to_owned(),
             n => format!("these {n} tool servers"),
         };
@@ -193,30 +411,47 @@ fn show_list(w: &mut impl Write, inventory: &Inventory, ready: &[&Candidate]) ->
             w,
             "Your agent keeps {count} running. Brisk can open each one when needed and close it when idle."
         )?;
-        for (i, candidate) in ready.iter().enumerate() {
-            let sources = candidate
-                .origins
-                .iter()
-                .map(|o| o.label())
-                .collect::<Vec<_>>()
-                .join(", ");
-            write!(w, "{}. {sources}", i + 1)?;
-            if candidate.origins.iter().any(|o| o.name != candidate.alias) {
-                write!(w, "  alias: {}", candidate.alias)?;
-            }
-            if let Outcome::Ready(launch) = &candidate.outcome
-                && !launch.env.is_empty()
-            {
-                write!(w, "  needs {}", launch.env.join(", "))?;
-            }
-            writeln!(w)?;
-        }
+    } else if !ready.is_empty() {
         writeln!(
             w,
-            "Keep servers that need a login or an open page between calls connected directly."
+            "Brisk works without other servers. You can also turn on these included tools:"
         )?;
     } else {
         writeln!(w, "Brisk works without other servers.")?;
+    }
+
+    if !ready.is_empty() {
+        for (i, candidate) in ready.iter().enumerate() {
+            if let Some(tool) = candidate.bundled {
+                write!(w, "{}. {}", i + 1, tool.row_label)?;
+                if candidate.alias != tool.alias {
+                    write!(w, "  alias: {}", candidate.alias)?;
+                }
+            } else {
+                let sources = candidate
+                    .origins
+                    .iter()
+                    .map(|o| o.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(w, "{}. {sources}", i + 1)?;
+                if candidate.origins.iter().any(|o| o.name != candidate.alias) {
+                    write!(w, "  alias: {}", candidate.alias)?;
+                }
+                if let Outcome::Ready(launch) = &candidate.outcome
+                    && !launch.env.is_empty()
+                {
+                    write!(w, "  needs {}", launch.env.join(", "))?;
+                }
+            }
+            writeln!(w)?;
+        }
+        if client_count > 0 {
+            writeln!(
+                w,
+                "Keep servers that need a login or an open page between calls connected directly."
+            )?;
+        }
     }
     for candidate in &inventory.servers {
         if let Outcome::Skipped(reason) = candidate.outcome
@@ -271,7 +506,8 @@ pub(crate) fn run(
     w: &mut impl Write,
 ) -> Result<u8> {
     let opts = Options::parse(words)?;
-    let inventory = Inventory::load(root, &opts.files, json);
+    let bundled_dir = crate::blood::bundled_dir(connection.blood, root);
+    let mut inventory = Inventory::load(root, &opts.files, json, bundled_dir.as_deref());
     let list = opts.inspect.is_empty() && opts.picks.is_empty();
     let interactive = list && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
     let workspace = sources::client_path(root).to_string_lossy();
@@ -326,6 +562,8 @@ pub(crate) fn run(
     let mut examples = Vec::new();
     let mut failed = false;
     let mut servers = BTreeMap::new();
+    let mut notes_plans: BTreeMap<String, NotesPlan> = BTreeMap::new();
+    let mut extra_notices: Vec<String> = Vec::new();
     let destination = if !opts.picks.is_empty() || (interactive && !selected.is_empty()) {
         Some(output::destination(opts.out.clone(), root)?)
     } else {
@@ -334,8 +572,56 @@ pub(crate) fn run(
     for candidate in &inventory.servers {
         let mut row = listing(candidate);
         if selected.contains(&candidate.alias) {
-            let result = inspect(candidate, root, &mut row);
+            let prepared = prepare_candidate(
+                candidate,
+                bundled_dir.as_deref(),
+                interactive,
+                opts.own_tools,
+                json,
+                &mut extra_notices,
+                w,
+            )?;
+            let mut active_notes: Option<NotesPlan> = None;
+            let result = if let Some(prep) = prepared {
+                let first = inspect_launch(
+                    &candidate.alias,
+                    &prep.launch,
+                    prep.expected_server_name,
+                    root,
+                    &mut row,
+                );
+                if first.is_some() {
+                    active_notes = prep.notes_plan;
+                    first
+                } else if let Some(fallback) = prep.fallback_launch {
+                    // B5: brisk-time refused --local-timezone; keep official server and probe it.
+                    let tz_name = prep.local_timezone.as_deref().unwrap_or_default();
+                    let msg = format!(
+                        "brisk-time refused --local-timezone {tz_name}; keeping the official server."
+                    );
+                    if !json {
+                        writeln!(w, "{msg}")?;
+                    }
+                    extra_notices.push(msg);
+                    row["status"] = json!("ready");
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.remove("reason");
+                    }
+                    inspect_launch(&candidate.alias, &fallback, None, root, &mut row)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if let Some(mut inspection) = result {
+                if let Some(plan) = &active_notes {
+                    let line = plan.display_line();
+                    row["notes"] = json!(line);
+                    if !json && opts.picks.is_empty() {
+                        writeln!(w, "{line}")?;
+                    }
+                }
                 if !json && opts.picks.is_empty() {
                     writeln!(w, "\nTools from {}", candidate.alias)?;
                     show_tools(w, &inspection.tools)?;
@@ -370,6 +656,9 @@ pub(crate) fn run(
                     }
                 }
                 if !inspection.server.allow.is_empty() {
+                    if let Some(plan) = active_notes {
+                        notes_plans.insert(candidate.alias.clone(), plan);
+                    }
                     servers.insert(candidate.alias.clone(), inspection.server);
                 }
             } else {
@@ -379,13 +668,14 @@ pub(crate) fn run(
                         w,
                         "{}: {}",
                         candidate.alias,
-                        row["reason"].as_str().unwrap()
+                        row["reason"].as_str().unwrap_or("unavailable")
                     )?;
                 }
             }
         }
         rows.push(row);
     }
+    inventory.notices.extend(extra_notices);
     if interactive
         && matches!(connection.browser, Browser::Off)
         && Browser::Bundled.resolve(root, false).is_ok()
@@ -400,10 +690,14 @@ pub(crate) fn run(
     if let Some(dir) = destination
         && !servers.is_empty()
     {
+        let notes_lines: Vec<String> = notes_plans.values().map(NotesPlan::display_line).collect();
         if interactive {
             writeln!(w, "\nWrite to {}", sources::client_path(&dir).display())?;
             for (alias, server) in &servers {
                 writeln!(w, "{alias} = {}", server.allow.join(", "))?;
+            }
+            for line in &notes_lines {
+                writeln!(w, "{line}")?;
             }
             if !choose::confirm(
                 w,
@@ -414,12 +708,35 @@ pub(crate) fn run(
                 return Ok(0);
             }
         }
+        // B7: Only create the notes folder and copy notes AFTER the final confirmation (or --pick).
+        let mut commits = Vec::new();
+        for plan in notes_plans.values() {
+            match NotesCommit::apply(plan) {
+                Ok(c) => commits.push(c),
+                Err(e) => {
+                    for mut c in commits {
+                        c.rollback();
+                    }
+                    return Err(e);
+                }
+            }
+        }
         let manifest = Manifest {
             version: 1,
             max_live: servers.len().min(4),
             servers,
         };
-        let pair = output::write(&dir, root, &manifest, &inventory, &connection)?;
+        let pair = match output::write(&dir, root, &manifest, &inventory, &connection, notes_lines)
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                // B7: Roll back only what this run created; never touch pre-existing notes.
+                for mut c in commits {
+                    c.rollback();
+                }
+                return Err(e);
+            }
+        };
         if !json {
             pair.print(w)?;
         }
@@ -439,6 +756,9 @@ pub(crate) fn run(
                 .chain(opts.out.as_deref().map(|p| ("--out", p)))
             {
                 write!(w, " {flag} {}", output::quote(&path.to_string_lossy()))?;
+            }
+            if opts.own_tools {
+                write!(w, " --own-tools")?;
             }
             writeln!(w, " {}", examples.join(" "))?;
         }

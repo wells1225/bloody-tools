@@ -18,6 +18,8 @@ pub(super) struct Written {
     catalog: PathBuf,
     indexed: usize,
     pass_env: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
     #[serde(flatten)]
     pub entries: Entries,
     steps: Vec<String>,
@@ -110,6 +112,9 @@ fn next_pair(dir: &Path) -> Result<(PathBuf, PathBuf)> {
 
 impl Written {
     pub fn print(&self, w: &mut impl Write) -> Result<()> {
+        for note in &self.notes {
+            writeln!(w, "{note}")?;
+        }
         self.entries.print_commands(w)?;
         if self.file_entry && self.pass_env.is_empty() {
             writeln!(
@@ -118,7 +123,12 @@ impl Written {
                 self.entries.claude
             )?;
         }
-        writeln!(w, "\n{}\n\n{}", self.steps[1], self.steps[2])?;
+        writeln!(w, "\n{}", self.steps[1])?;
+        if let Some(step3) = self.steps.get(2)
+            && step3.starts_with("3. ")
+        {
+            writeln!(w, "\n{step3}")?;
+        }
         writeln!(
             w,
             "\nFor settings and file paths, use --pick NAME=TOOL --json."
@@ -394,6 +404,7 @@ pub(super) fn write(
     manifest: &Manifest,
     inventory: &Inventory,
     connection: &super::Connection<'_>,
+    notes: Vec<String>,
 ) -> Result<Written> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -428,16 +439,18 @@ pub(super) fn write(
         .map(|(alias, server)| format!("{alias}__{}", server.allow[0]))
         .collect::<Vec<_>>()
         .join(", ");
-    let steps = vec![
+    let mut steps = vec![
         "1. Connect Brisk with the entry above for your client.".into(),
         format!(
             "2. Restart your client and test one tool from each server.\n   \"Use {tools} through Brisk. Ask me for any inputs you need.\""
         ),
-        format!(
-            "3. Remove only the servers whose tool worked in that client.\nSave a private copy first, including any environment values, headers or tokens.\n{originals}"
-        ),
-        "Set max_live to 1 in the manifest and re-index to use the least memory.".into(),
     ];
+    if !originals.is_empty() {
+        steps.push(format!(
+            "3. Remove only the servers whose tool worked in that client.\nSave a private copy first, including any environment values, headers or tokens.\n{originals}"
+        ));
+    }
+    steps.push("Set max_live to 1 in the manifest and re-index to use the least memory.".into());
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
     let bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|_| Error::invalid("Cannot encode manifest"))?;
@@ -459,6 +472,7 @@ pub(super) fn write(
         catalog: catalog.to_path_buf(),
         indexed,
         pass_env,
+        notes,
         entries,
         steps,
         file_entry,

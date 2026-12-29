@@ -862,6 +862,11 @@ fn main() {
     match env::args().nth(1).as_deref() {
         Some("--peer") => return fixture::peer(),
         Some(path) if path.ends_with("npx-cli.js") => return fixture::peer(),
+        Some("mcp-server-time") => return fixture::peer(),
+        Some(a) if a.starts_with("mcp-server-time==") => return fixture::peer(),
+        Some("-m") if env::args().nth(2).as_deref() == Some("mcp_server_time") => {
+            return fixture::peer();
+        }
         Some("--bad") => {
             eprintln!("SENTINEL-stderr");
             println!("SENTINEL-invalid-response");
@@ -872,6 +877,37 @@ fn main() {
                 fs::write("mode", "wrong").unwrap();
             }
             return fixture::peer();
+        }
+        Some("--slow-counter") => {
+            // Counts each tools/call invocation in work/timeout_calls and sleeps longer than timeout.
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines() {
+                let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let id = &msg["id"];
+                let reply = match msg["method"].as_str().unwrap() {
+                    "initialize" => json!({"jsonrpc":"2.0","id":id,"result":{
+                        "protocolVersion":"2024-11-05","capabilities":{"tools":{}},
+                        "serverInfo":{"name":"slow-counter","version":"1.0"}}}),
+                    "notifications/initialized" => continue,
+                    "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[
+                        {"name":"slow_op","inputSchema":{"type":"object"},"description":"slow"}
+                    ]}}),
+                    "tools/call" => {
+                        let mut f = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open("timeout_calls")
+                            .unwrap();
+                        writeln!(f, "call").unwrap();
+                        f.sync_all().unwrap();
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"late"}]}})
+                    }
+                    _ => continue,
+                };
+                println!("{reply}");
+            }
+            return;
         }
         _ => {}
     }
@@ -891,4 +927,923 @@ fn main() {
     println!("ok: identity drift, rollback and bounded sources");
     cli_only();
     println!("ok: no setup via call, rpc or mcp");
+    bundled_listing_and_collisions();
+    bundled_official_switching_and_secret_safety();
+    bundled_time_local_timezone();
+    bundled_memory_notes_and_rollback();
+    println!("ok: bundled setup rules (B1-B8)");
+    bundled_real_e2e_and_all_tools();
+    bundled_memory_lock_wait_and_no_retry();
+    println!("ok: bundled real programs end-to-end and lock-wait/no-retry");
+}
+
+// --- Stage 2 bundled tools helpers & tests ---
+
+fn built_own_tool(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+    if let Some(dir) = env::var_os("BRISK_OWN_TOOLS_DIR") {
+        let p = PathBuf::from(dir).join(&file);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(&file);
+    p.is_file().then_some(p)
+}
+
+struct BundledSandbox {
+    sandbox: Sandbox,
+    brisk_exe: PathBuf,
+    blood_dir: PathBuf,
+}
+
+impl BundledSandbox {
+    /// Create a sandbox with a copied `brisk` executable and `<install>/blood/` beside it,
+    /// populated with the real `brisk-memory`, `brisk-thinking`, and `brisk-time` binaries.
+    fn new() -> Option<Self> {
+        let mem = built_own_tool("brisk-memory")?;
+        let thk = built_own_tool("brisk-thinking")?;
+        let tim = built_own_tool("brisk-time")?;
+        let sandbox = Sandbox::new();
+        let install = sandbox.path("install");
+        let blood = install.join("blood");
+        fs::create_dir_all(&blood).unwrap();
+        let src_brisk =
+            env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());
+        let brisk_exe = install.join(format!("brisk{}", env::consts::EXE_SUFFIX));
+        fs::copy(src_brisk, &brisk_exe).unwrap();
+        for (name, src) in [
+            ("brisk-memory", mem),
+            ("brisk-thinking", thk),
+            ("brisk-time", tim),
+        ] {
+            fs::copy(
+                src,
+                blood.join(format!("{name}{}", env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
+        Some(Self {
+            sandbox,
+            brisk_exe,
+            blood_dir: blood,
+        })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.sandbox.path(name)
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.brisk_exe);
+        cmd.current_dir(self.sandbox.0.path())
+            .env("HOME", self.sandbox.0.path())
+            .env("USERPROFILE", self.sandbox.0.path())
+            .env("LOCALAPPDATA", self.sandbox.0.path())
+            .env("XDG_CONFIG_HOME", self.sandbox.0.path())
+            .env("XDG_DATA_HOME", self.sandbox.0.path())
+            .env("CLAUDE_CONFIG_DIR", self.path("claude"))
+            .env("CODEX_HOME", self.path("codex"))
+            .env("PATH", self.path("bin"))
+            .env_remove("npm_config_cache")
+            .env_remove("NPM_CONFIG_CACHE")
+            .env_remove("NPM_CONFIG_USERCONFIG")
+            .env_remove("MEMORY_FILE_PATH")
+            .env_remove("TZ")
+            .args(["--root", "work"]);
+        cmd
+    }
+
+    fn run_with_env(&self, args: &[&str], extra_env: &[(&str, &str)], input: &str) -> Output {
+        let mut cmd = self.command();
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        check_safe(&output.stdout);
+        check_safe(&output.stderr);
+        output
+    }
+
+    fn setup_json(&self, args: &[&str], extra_env: &[(&str, &str)]) -> Value {
+        let full: Vec<&str> = ["setup", "--json"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let out = self.run_with_env(&full, extra_env, "");
+        let v: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("bad json: {out:?}"));
+        assert_eq!(out.status.success(), v["ok"], "{v}");
+        v
+    }
+
+    fn install_fake_launchers(&self) {
+        let bin = self.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = env::current_exe().unwrap();
+        for name in ["uvx", "python", "python3", "py"] {
+            let p = bin.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&exe, &p).unwrap();
+            #[cfg(windows)]
+            fs::copy(&exe, &p).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            fs::copy(&exe, bin.join("node.exe")).unwrap();
+            fs::create_dir_all(bin.join("node_modules/npm/bin")).unwrap();
+            fs::write(bin.join("node_modules/npm/bin/npx-cli.js"), "").unwrap();
+            fs::write(bin.join("npx.cmd"), "").unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(&exe, bin.join("npx")).unwrap();
+        }
+    }
+
+    fn default_memory_path(&self) -> PathBuf {
+        self.sandbox
+            .0
+            .path()
+            .join("brisk-memory")
+            .join("memory.jsonl")
+    }
+
+    fn fake_npm_npx_dir(&self) -> PathBuf {
+        #[cfg(windows)]
+        {
+            self.sandbox.0.path().join("npm-cache").join("_npx")
+        }
+        #[cfg(not(windows))]
+        {
+            self.sandbox.0.path().join(".npm").join("_npx")
+        }
+    }
+}
+
+fn bundled_listing_and_collisions() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built brisk-memory/brisk-thinking/brisk-time binaries not found in target/");
+    };
+    // B1: No client servers -> all 3 bundled rows appear in table order
+    let text = String::from_utf8(bs.run_with_env(&["setup"], &[], "").stdout).unwrap();
+    assert!(text.contains("Brisk works without other servers."));
+    assert!(text.contains("1. Memory (included with Brisk, no Node needed)"));
+    assert!(text.contains("2. Sequential Thinking (included with Brisk, no Node needed)"));
+    assert!(text.contains("3. Time (included with Brisk, no Python needed)"));
+
+    let report = bs.setup_json(&[], &[]);
+    let aliases: Vec<&str> = report["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["alias"].as_str().unwrap())
+        .collect();
+    assert_eq!(aliases, vec!["memory", "sequential-thinking", "time"]);
+
+    // B1: --inspect memory works directly in JSON and creates NOTHING in brisk-memory/
+    let inspected = bs.setup_json(&["--inspect", "memory"], &[]);
+    assert_eq!(row(&inspected, "memory")["server_name"], "brisk-memory");
+    assert!(!bs.default_memory_path().parent().unwrap().exists());
+
+    // B1 collision: an unrelated server named "memory" takes alias "memory", so bundled gets "memory-2"
+    let exe = env::current_exe().unwrap();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{"memory":{"command":exe,"args":["--peer"]}}}).to_string(),
+    )
+    .unwrap();
+    let collided = bs.setup_json(&[], &[]);
+    assert_eq!(
+        row(&collided, "memory")["origins"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        row(&collided, "memory-2")["origins"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(row(&collided, "memory-2")["status"], "ready");
+
+    // B3: When a matching official server is already in the list, the extra bundled row is left out
+    bs.install_fake_launchers();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "my-mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]},
+            "my-time":{"command":"uvx","args":["mcp-server-time"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let replaced_list = bs.setup_json(&[], &[]);
+    let aliases2: Vec<&str> = replaced_list["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["alias"].as_str().unwrap())
+        .collect();
+    assert_eq!(aliases2, vec!["my-mem", "my-time", "sequential-thinking"]);
+}
+
+fn bundled_official_switching_and_secret_safety() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built own-tools binaries missing");
+    };
+    bs.install_fake_launchers();
+    // Official memory (with MEMORY_FILE_PATH + neighbor secret), official thinking (pinned),
+    // and non-matching npx with extra flag (must stay ordinary!)
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "notes":{
+                "command":"npx",
+                "args":["-y","@modelcontextprotocol/server-memory@0.6.2"],
+                "env":{
+                    "MEMORY_FILE_PATH":"SENTINEL-in-claude-json",
+                    "NEIGHBOR_API_KEY":"SENTINEL-neighbor-in-claude"
+                }
+            },
+            "think":{
+                "command":"npx",
+                "args":["-y","@modelcontextprotocol/server-sequential-thinking"],
+                "env":{"MAX_THOUGHT_HISTORY":"SENTINEL-hist","DISABLE_THOUGHT_LOGGING":"SENTINEL-log"}
+            },
+            "custom-mem":{
+                "command":"npx",
+                "args":["-y","@modelcontextprotocol/server-memory","--custom-flag"]
+            }
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    // Without --own-tools, official launches stay as official (our fake peer reports "test-peer")
+    let keep_official = bs.setup_json(&["--inspect", "think"], &[]);
+    assert_eq!(row(&keep_official, "think")["server_name"], "test-peer");
+
+    // Non-matching extra-flag memory stays ordinary even WITH --own-tools
+    let extra_stays = bs.setup_json(&["--inspect", "custom-mem", "--own-tools"], &[]);
+    assert_eq!(row(&extra_stays, "custom-mem")["server_name"], "test-peer");
+
+    // With --own-tools: switches notes -> brisk-memory and think -> brisk-thinking, preserves aliases & pass_env,
+    // and NEVER leaks MEMORY_FILE_PATH or NEIGHBOR_API_KEY values into stdout, stderr, manifest, or catalog!
+    let secret_mem_path = bs.path("SENTINEL-secret-notes.jsonl");
+    let extra_env = [
+        ("MEMORY_FILE_PATH", secret_mem_path.to_str().unwrap()),
+        ("NEIGHBOR_API_KEY", "SENTINEL-neighbor-live"),
+    ];
+    let out = bs.run_with_env(
+        &[
+            "setup",
+            "--json",
+            "--own-tools",
+            "--pick",
+            "notes=create_entities,read_graph",
+            "--pick",
+            "think=sequentialthinking",
+        ],
+        &extra_env,
+        "",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row(&report, "notes")["server_name"], "brisk-memory");
+    assert_eq!(row(&report, "think")["server_name"], "brisk-thinking");
+    assert_eq!(
+        row(&report, "notes")["notes"],
+        "Memory notes: from MEMORY_FILE_PATH"
+    );
+
+    let manifest_bytes = fs::read(report["written"]["manifest"].as_str().unwrap()).unwrap();
+    let catalog_bytes = fs::read(report["written"]["catalog"].as_str().unwrap()).unwrap();
+    check_safe(&manifest_bytes);
+    check_safe(&catalog_bytes);
+
+    let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    let notes_entry = &manifest["servers"]["notes"];
+    assert_eq!(notes_entry["server_name"], "brisk-memory");
+    assert_eq!(notes_entry["args"], json!([])); // MEMORY_FILE_PATH supplied -> no --file
+    assert_eq!(notes_entry["timeout_ms"], 70000);
+    assert_eq!(
+        notes_entry["pass_env"],
+        json!(["MEMORY_FILE_PATH", "NEIGHBOR_API_KEY"])
+    );
+    let think_entry = &manifest["servers"]["think"];
+    assert_eq!(think_entry["server_name"], "brisk-thinking");
+    assert_eq!(
+        think_entry["pass_env"],
+        json!(["DISABLE_THOUGHT_LOGGING", "MAX_THOUGHT_HISTORY"])
+    );
+}
+
+fn bundled_time_local_timezone() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built own-tools binaries missing");
+    };
+    bs.install_fake_launchers();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "good-tz":{"command":"uvx","args":["mcp-server-time==2026.12.25","--local-timezone","America/New_York"]},
+            "bad-tz":{"command":"python3","args":["-m","mcp_server_time","--local-timezone=Mars/Olympus"]},
+            "plain-time":{"command":"py","args":["-m","mcp_server_time"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    // Good --local-timezone switches to brisk-time with flag passed unchanged, and answers in America/New_York
+    let picked = bs.setup_json(
+        &[
+            "--own-tools",
+            "--pick",
+            "good-tz=get_current_time",
+            "--pick",
+            "plain-time=get_current_time",
+        ],
+        &[],
+    );
+    assert_eq!(row(&picked, "good-tz")["server_name"], "brisk-time");
+    assert_eq!(row(&picked, "plain-time")["server_name"], "brisk-time");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(picked["written"]["manifest"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["servers"]["good-tz"]["args"],
+        json!(["--local-timezone", "America/New_York"])
+    );
+    assert_eq!(manifest["servers"]["plain-time"]["pass_env"], json!([]));
+
+    let catalog = picked["written"]["catalog"].as_str().unwrap();
+    let r_ny = bs.run_with_env(
+        &[
+            "--catalog",
+            catalog,
+            "--json",
+            "good-tz__get_current_time",
+            "{}",
+        ],
+        &[],
+        "",
+    );
+    assert!(r_ny.status.success(), "{r_ny:?}");
+    let v_ny: Value = serde_json::from_slice(&r_ny.stdout).unwrap();
+    assert_eq!(
+        v_ny["data"]["structuredContent"]["timezone"],
+        "America/New_York"
+    );
+
+    // Time without TZ in pass_env still finds the computer's zone (non-empty IANA zone)
+    let r_sys = bs.run_with_env(
+        &[
+            "--catalog",
+            catalog,
+            "--json",
+            "plain-time__get_current_time",
+            "{}",
+        ],
+        &[],
+        "",
+    );
+    assert!(r_sys.status.success(), "{r_sys:?}");
+    let v_sys: Value = serde_json::from_slice(&r_sys.stdout).unwrap();
+    let tz = v_sys["data"]["structuredContent"]["timezone"]
+        .as_str()
+        .unwrap();
+    assert!(!tz.is_empty(), "empty timezone: {v_sys}");
+
+    // Bad --local-timezone: brisk-time refuses -> says so and keeps official server (fake peer = "test-peer")
+    let bad = bs.setup_json(&["--own-tools", "--inspect", "bad-tz"], &[]);
+    assert_eq!(row(&bad, "bad-tz")["server_name"], "test-peer");
+    assert!(
+        bad["notices"].as_array().unwrap().iter().any(|n| n
+            .as_str()
+            .unwrap()
+            .contains("Mars/Olympus")
+            && n.as_str().unwrap().contains("keeping the official server")),
+        "{bad}"
+    );
+}
+
+fn bundled_memory_notes_and_rollback() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built own-tools binaries missing");
+    };
+    bs.install_fake_launchers();
+    fs::write(
+        bs.path("claude/.claude.json"),
+        json!({"mcpServers":{
+            "mem":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    // Case 1: Custom npm_config_cache -> refuses switch, keeps official
+    let custom = bs.setup_json(
+        &["--own-tools", "--inspect", "mem"],
+        &[("npm_config_cache", "/custom/npm")],
+    );
+    assert_eq!(row(&custom, "mem")["server_name"], "test-peer");
+    assert!(
+        custom["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("npm_config_cache"))
+    );
+
+    // Case 2: .npmrc with cache= -> refuses switch, keeps official
+    fs::write(bs.path(".npmrc"), "cache=/other/cache\n").unwrap();
+    let npmrc = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&npmrc, "mem")["server_name"], "test-peer");
+    fs::remove_file(bs.path(".npmrc")).unwrap();
+
+    // Case 3: Legacy memory.json alone -> refuses switch, lists path, mentions MEMORY_FILE_PATH
+    let npx = bs.fake_npm_npx_dir();
+    let dist1 = npx
+        .join("hash1")
+        .join("node_modules/@modelcontextprotocol/server-memory/dist");
+    fs::create_dir_all(&dist1).unwrap();
+    let legacy = dist1.join("memory.json");
+    fs::write(&legacy, "{}").unwrap();
+    let legacy_res = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&legacy_res, "mem")["server_name"], "test-peer");
+    let notices_txt = legacy_res["notices"].to_string();
+    assert!(notices_txt.contains("memory.json") && notices_txt.contains("MEMORY_FILE_PATH"));
+    fs::remove_file(&legacy).unwrap();
+
+    // Case 4: Two memory.jsonl files -> refuses switch, lists both paths
+    let dist2 = npx
+        .join("hash2")
+        .join("node_modules/@modelcontextprotocol/server-memory/dist");
+    fs::create_dir_all(&dist2).unwrap();
+    let j1 = dist1.join("memory.jsonl");
+    let j2 = dist2.join("memory.jsonl");
+    let sample_note = "{\"type\":\"entity\",\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[\"likes brisk\"]}\n";
+    fs::write(&j1, sample_note).unwrap();
+    fs::write(&j2, sample_note).unwrap();
+    let two_res = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&two_res, "mem")["server_name"], "test-peer");
+    let n2 = two_res["notices"].to_string();
+    assert!(n2.contains("hash1") && n2.contains("hash2") && n2.contains("MEMORY_FILE_PATH"));
+    fs::remove_file(&j2).unwrap();
+
+    // Case 5: Exactly one memory.jsonl, inspect ONLY -> NOTHING created or copied yet (B7)!
+    let insp = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&insp, "mem")["server_name"], "brisk-memory");
+    assert!(!bs.default_memory_path().exists());
+    assert!(!bs.default_memory_path().parent().unwrap().exists());
+
+    // Case 6: Indexing fails during --pick (destination is an existing file, not dir) ->
+    // rollback removes copied file & created dir!
+    let bad_out = bs.path("not_a_dir");
+    fs::write(&bad_out, "block").unwrap();
+    let failed_out = bs.run_with_env(
+        &[
+            "setup",
+            "--json",
+            "--own-tools",
+            "--out",
+            bad_out.to_str().unwrap(),
+            "--pick",
+            "mem=read_graph",
+        ],
+        &[],
+        "",
+    );
+    assert!(!failed_out.status.success());
+    assert!(
+        !bs.default_memory_path().exists(),
+        "rollback must remove copied notes"
+    );
+    assert!(
+        !bs.default_memory_path().parent().unwrap().exists(),
+        "rollback must remove created dir"
+    );
+    assert!(j1.exists(), "original cached notes must stay untouched");
+
+    // Case 7: --pick succeeds -> copies memory.jsonl to default outside Brisk, original untouched,
+    // and reading through the catalog returns the copied notes!
+    let picked = bs.setup_json(
+        &["--own-tools", "--pick", "mem=read_graph,create_entities"],
+        &[],
+    );
+    assert_eq!(row(&picked, "mem")["server_name"], "brisk-memory");
+    assert_eq!(
+        fs::read_to_string(bs.default_memory_path()).unwrap(),
+        sample_note
+    );
+    assert_eq!(fs::read_to_string(&j1).unwrap(), sample_note);
+    let cat = picked["written"]["catalog"].as_str().unwrap();
+    let read_out = bs.run_with_env(
+        &["--catalog", cat, "--json", "mem__read_graph", "{}"],
+        &[],
+        "",
+    );
+    assert!(read_out.status.success(), "{read_out:?}");
+    assert!(String::from_utf8_lossy(&read_out.stdout).contains("Ada"));
+
+    // Case 8: Default notes file already exists AND 1 cached memory.jsonl exists -> refuses to merge!
+    let conflict = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
+    assert_eq!(row(&conflict, "mem")["server_name"], "test-peer");
+    assert!(conflict["notices"].to_string().contains("will not merge"));
+    assert_eq!(
+        fs::read_to_string(bs.default_memory_path()).unwrap(),
+        sample_note
+    );
+
+    // Case 9: Default notes file already exists AND 0 cached notes -> uses existing default untouched,
+    // and even if indexing fails, rollback NEVER removes the pre-existing notes file!
+    fs::remove_file(&j1).unwrap();
+    let fail2 = bs.run_with_env(
+        &[
+            "setup",
+            "--json",
+            "--own-tools",
+            "--out",
+            bad_out.to_str().unwrap(),
+            "--pick",
+            "mem=read_graph",
+        ],
+        &[],
+        "",
+    );
+    assert!(!fail2.status.success());
+    assert_eq!(
+        fs::read_to_string(bs.default_memory_path()).unwrap(),
+        sample_note,
+        "rollback must never remove pre-existing notes"
+    );
+}
+
+fn bundled_real_e2e_and_all_tools() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built own-tools binaries missing");
+    };
+    // Verify indexed tool names equal the exact official MCP tool names
+    let insp = bs.setup_json(
+        &[
+            "--inspect",
+            "memory",
+            "--inspect",
+            "sequential-thinking",
+            "--inspect",
+            "time",
+        ],
+        &[],
+    );
+    let names_of = |alias: &str| -> Vec<String> {
+        let mut v: Vec<String> = row(&insp, alias)["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        names_of("memory"),
+        vec![
+            "add_observations",
+            "create_entities",
+            "create_relations",
+            "delete_entities",
+            "delete_observations",
+            "delete_relations",
+            "open_nodes",
+            "read_graph",
+            "search_nodes",
+        ]
+    );
+    assert_eq!(names_of("sequential-thinking"), vec!["sequentialthinking"]);
+    assert_eq!(
+        names_of("time"),
+        vec!["convert_time", "get_current_time", "get_time_ago"]
+    );
+
+    // Pick all three bundled tools through setup
+    let picked = bs.setup_json(
+        &[
+            "--pick",
+            "memory=create_entities,read_graph",
+            "--pick",
+            "sequential-thinking=sequentialthinking",
+            "--pick",
+            "time=get_current_time",
+        ],
+        &[],
+    );
+    let manifest_path = PathBuf::from(picked["written"]["manifest"].as_str().unwrap());
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    // Use short idle_ms (300ms) and max_live=1 in a re-indexed catalog to test idle close & restart quickly
+    manifest["max_live"] = json!(1);
+    for alias in ["memory", "sequential-thinking", "time"] {
+        manifest["servers"][alias]["idle_ms"] = json!(300);
+    }
+    let fast_manifest = bs.path("fast-manifest.json");
+    let fast_catalog = bs.path("fast-catalog.json");
+    fs::write(
+        &fast_manifest,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let idx = bs.run_with_env(
+        &[
+            "index",
+            fast_manifest.to_str().unwrap(),
+            fast_catalog.to_str().unwrap(),
+        ],
+        &[],
+        "",
+    );
+    assert!(idx.status.success(), "{idx:?}");
+
+    // Also place stub executables for the 5 Blood tools (bcsv, btoml, bsort, bjq, blood-browser)
+    // in `<install>/blood/` so one MCP session exposes all 5 Blood tools + all 3 bundled MCP tools.
+    // The stubs record any unexpected invocation to `work/unexpected_blood_run`.
+    let exe = env::current_exe().unwrap();
+    for blood_tool in ["bcsv", "btoml", "bsort", "bjq", "blood-browser"] {
+        let dest = bs
+            .blood_dir
+            .join(format!("{blood_tool}{}", env::consts::EXE_SUFFIX));
+        fs::copy(&exe, &dest).unwrap();
+    }
+
+    // End-to-end MCP session: start each program, let it close after idle_ms (300ms), call again,
+    // verify Memory finds persisted notes after restart, and verify only the called program runs.
+    let mut child = bs
+        .command()
+        .args([
+            "--allow-browser",
+            "--catalog",
+            fast_catalog.to_str().unwrap(),
+            "mcp",
+            "--full",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |req: Value, wait_reply: bool| -> Option<Value> {
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        if !wait_reply {
+            return None;
+        }
+        let mut line = String::new();
+        use std::io::BufRead;
+        stdout.read_line(&mut line).unwrap();
+        Some(serde_json::from_str(&line).unwrap())
+    };
+
+    let init = rpc(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        true,
+    )
+    .unwrap();
+    assert!(init["result"]["serverInfo"]["name"] == "brisk");
+    rpc(
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        false,
+    );
+
+    // Verify all 3 bundled MCP tools AND all 5 Blood tools are advertised in one session.
+    let listed = rpc(
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        true,
+    )
+    .unwrap();
+    let listed_str = listed.to_string();
+    for expected in [
+        "brisk_csv",
+        "brisk_toml",
+        "brisk_sort",
+        "brisk_array",
+        "brisk_browse",
+        "memory__read_graph",
+        "sequential-thinking__sequentialthinking",
+        "time__get_current_time",
+    ] {
+        assert!(
+            listed_str.contains(expected),
+            "missing {expected} in {listed_str}"
+        );
+    }
+
+    // Call ONLY Time first -> verify Memory has NOT created its notes file and no Blood tool ran!
+    assert!(!bs.default_memory_path().exists());
+    let t1 = rpc(
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"time__get_current_time","arguments":{"timezone":"UTC"}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(t1["result"]["isError"], true, "{t1}");
+    assert!(
+        !bs.default_memory_path().exists(),
+        "Calling Time must not start Memory"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let t2 = rpc(
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"time__get_current_time","arguments":{"timezone":"UTC"}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(t2["result"]["isError"], true, "{t2}");
+
+    // 2. Thinking: call, wait > idle_ms (550ms) so brisk-thinking closes, call again -> fresh history!
+    let th1 = rpc(
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+            "name":"sequential-thinking__sequentialthinking",
+            "arguments":{"thought":"step 1","nextThoughtNeeded":false,"thoughtNumber":1,"totalThoughts":1}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(th1["result"]["isError"], true, "{th1}");
+    assert!(
+        !bs.default_memory_path().exists(),
+        "Calling Thinking must not start Memory"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let th2 = rpc(
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+            "name":"sequential-thinking__sequentialthinking",
+            "arguments":{"thought":"fresh after idle","nextThoughtNeeded":false,"thoughtNumber":1,"totalThoughts":1}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(th2["result"]["isError"], true, "{th2}");
+    assert_eq!(
+        th2["result"]["structuredContent"]["thoughtHistoryLength"], 1,
+        "{th2}"
+    );
+
+    // 3. Memory: write note, wait > idle_ms (550ms) so brisk-memory closes, read back -> persisted!
+    let m1 = rpc(
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"memory__create_entities",
+            "arguments":{"entities":[{"name":"BriskTest","entityType":"tool","observations":["persisted"]}]}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(m1["result"]["isError"], true, "{m1}");
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let m2 = rpc(
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+            "name":"memory__read_graph","arguments":{}
+        }}),
+        true,
+    )
+    .unwrap();
+    assert_ne!(m2["result"]["isError"], true, "{m2}");
+    assert!(m2.to_string().contains("BriskTest"), "{m2}");
+
+    drop(rpc);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+fn bundled_memory_lock_wait_and_no_retry() {
+    let Some(bs) = BundledSandbox::new() else {
+        panic!("Built own-tools binaries missing");
+    };
+    let lock_test_bin = built_own_tool("brisk-memory-lock-test")
+        .expect("brisk-memory-lock-test binary not found in target/");
+
+    // Part A: Another process holds the notes lock for 20 seconds -> setup's timeout_ms (70s) lets the call finish!
+    let picked = bs.setup_json(&["--pick", "memory=create_entities,read_graph"], &[]);
+    let cat = picked["written"]["catalog"].as_str().unwrap().to_owned();
+    let notes_path = bs.default_memory_path();
+
+    let lock_path = format!("{}.lock", notes_path.display());
+    let mut holder = Command::new(&lock_test_bin)
+        .args(["hold", &lock_path, "20000"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut holder_out = std::io::BufReader::new(holder.stdout.take().unwrap());
+    let mut first_line = String::new();
+    use std::io::BufRead;
+    holder_out.read_line(&mut first_line).unwrap();
+    assert!(
+        first_line.starts_with("LOCKED "),
+        "lock holder failed to lock: {first_line:?}"
+    );
+
+    let start = std::time::Instant::now();
+    let res = bs.run_with_env(
+        &[
+            "--catalog",
+            &cat,
+            "--json",
+            "memory__create_entities",
+            r#"{"entities":[{"name":"Waited20s","entityType":"lock","observations":["ok"]}]}"#,
+        ],
+        &[],
+        "",
+    );
+    let elapsed = start.elapsed();
+    let holder_status = holder.wait().unwrap();
+    assert!(holder_status.success());
+    assert!(res.status.success(), "20s lock wait call failed: {res:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(18),
+        "call did not actually wait for 20s lock ({elapsed:?})"
+    );
+    let check = bs.run_with_env(
+        &["--catalog", &cat, "--json", "memory__read_graph", "{}"],
+        &[],
+        "",
+    );
+    assert!(String::from_utf8_lossy(&check.stdout).contains("Waited20s"));
+
+    // Part B: A call that runs out of time returns timeout and is NEVER sent twice!
+    let exe = env::current_exe().unwrap();
+    let slow_manifest = bs.path("slow-manifest.json");
+    let slow_catalog = bs.path("slow-catalog.json");
+    fs::write(
+        &slow_manifest,
+        json!({
+            "version": 1,
+            "servers": {
+                "slow": {
+                    "server_name": "slow-counter",
+                    "command": exe,
+                    "args": ["--slow-counter"],
+                    "timeout_ms": 500,
+                    "idle_ms": 5000,
+                    "allow": ["slow_op"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let idx = bs.run_with_env(
+        &[
+            "index",
+            slow_manifest.to_str().unwrap(),
+            slow_catalog.to_str().unwrap(),
+        ],
+        &[],
+        "",
+    );
+    assert!(idx.status.success(), "{idx:?}");
+
+    let timed_out = bs.run_with_env(
+        &[
+            "--catalog",
+            slow_catalog.to_str().unwrap(),
+            "--json",
+            "slow__slow_op",
+            "{}",
+        ],
+        &[],
+        "",
+    );
+    assert!(!timed_out.status.success());
+    let body: Value = serde_json::from_slice(&timed_out.stdout).unwrap();
+    assert_eq!(body["error"]["code"], "timeout", "{body}");
+    // Give any hypothetical retry a moment; counter file MUST contain exactly 1 call!
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let calls = fs::read_to_string(bs.path("work/timeout_calls")).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        1,
+        "Timed-out call must NEVER be sent twice; saw: {calls:?}"
+    );
 }

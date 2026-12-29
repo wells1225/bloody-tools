@@ -1,4 +1,7 @@
-use super::launch::{Entry, Launch};
+use super::{
+    bundled::{BUNDLED, BundledTool, resolve_binary},
+    launch::{Entry, Launch},
+};
 use crate::workspace::{limited, regular};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -46,6 +49,8 @@ pub(super) struct Candidate {
     pub alias: String,
     pub origins: Vec<Origin>,
     pub outcome: Outcome,
+    /// Present for standalone bundled rows added at the end of the list (no client origin).
+    pub bundled: Option<&'static BundledTool>,
 }
 
 #[derive(Default)]
@@ -182,6 +187,7 @@ impl Inventory {
             alias,
             origins: vec![origin],
             outcome,
+            bundled: None,
         });
     }
 
@@ -246,7 +252,39 @@ impl Inventory {
         }
     }
 
-    pub fn load(root: &Path, files: &[PathBuf], json: bool) -> Self {
+    fn add_bundled(&mut self, bundled_dir: Option<&Path>) {
+        let Some(dir) = bundled_dir else {
+            return;
+        };
+        for tool in BUNDLED {
+            let Some(exe) = resolve_binary(Some(dir), tool) else {
+                continue;
+            };
+            // B3: Leave out the extra row when the list already has a server this row could replace.
+            let already_present = self.servers.iter().any(|s| {
+                matches!(&s.outcome, Outcome::Ready(l) if l.official.as_ref().is_some_and(|m| m.tool_id == tool.id))
+            });
+            if already_present {
+                continue;
+            }
+            let base = tool.alias;
+            let mut name = base.to_owned();
+            let mut suffix = 2;
+            while self.servers.iter().any(|s| s.alias == name) {
+                name = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            let launch = Launch::bundled(tool, exe, vec![], None, vec![]);
+            self.servers.push(Candidate {
+                alias: name,
+                origins: vec![],
+                outcome: Outcome::Ready(launch),
+                bundled: Some(tool),
+            });
+        }
+    }
+
+    pub fn load(root: &Path, files: &[PathBuf], json: bool, bundled_dir: Option<&Path>) -> Self {
         let mut inventory = Self::default();
         let claude = env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|p| !p.is_empty())
@@ -304,6 +342,7 @@ impl Inventory {
                 client_path(&local).display()
             ));
         }
+        inventory.add_bundled(bundled_dir);
         inventory
     }
 }

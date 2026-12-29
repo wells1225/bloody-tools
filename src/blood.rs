@@ -38,7 +38,7 @@ impl Browser {
     }
 }
 
-fn bundle(root: &Path, writable: bool) -> Option<PathBuf> {
+pub(crate) fn bundle(root: &Path, writable: bool) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?.join("blood");
     let meta = dir.symlink_metadata().ok()?;
@@ -46,10 +46,20 @@ fn bundle(root: &Path, writable: bool) -> Option<PathBuf> {
         .then_some(dir)
 }
 
-fn bundled_file(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn bundled_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let meta = path.symlink_metadata().ok()?;
     (meta.is_file() && !crate::workspace::is_link(&meta)).then_some(path)
+}
+
+pub(crate) fn bundled_dir(explicit: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        if !dir.is_absolute() || !dir.is_dir() {
+            return None;
+        }
+        return dir.canonicalize().ok();
+    }
+    bundle(root, false)
 }
 
 pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> Result<Programs> {
