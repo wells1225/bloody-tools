@@ -115,7 +115,7 @@ def main():
         parser.error("Install Claude Code or Codex to test the printed command")
     with tempfile.TemporaryDirectory(prefix="brisk-") as tmp:
         base = Path(tmp).resolve()
-        home = base / "Ada's $home"
+        home = base / "Ada's $home \u2019"
         first, second = base / "first", base / "second"
         for folder in (home, first, second):
             folder.mkdir()

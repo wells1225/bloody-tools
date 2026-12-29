@@ -134,8 +134,19 @@ fn quote(word: &str) -> String {
     {
         return word.to_owned();
     }
-    let escape = if cfg!(windows) { "''" } else { "'\\''" };
-    format!("'{}'", word.replace('\'', escape))
+    if !cfg!(windows) {
+        return format!("'{}'", word.replace('\'', "'\\''"));
+    }
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        // PowerShell treats smart single quotes as string delimiters too.
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push('\'');
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn path_arg(path: &Path) -> Result<&str> {
