@@ -244,12 +244,20 @@ fn help(
             writeln!(w, "\nExample: {}", example(t))?;
         }
     } else {
+        let query = query.trim();
         let rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
         if o.json {
-            writeln!(w, "{}", Value::Array(rows))?;
+            let result = if query.is_empty() {
+                Value::Array(rows)
+            } else {
+                crate::discovery::matches_json(rows)
+            };
+            writeln!(w, "{result}")?;
         } else {
             if query.is_empty() {
-                writeln!(w, "brisk {VERSION}\n{GUIDE}\n")?
+                writeln!(w, "brisk {VERSION}\n{GUIDE}\n")?;
+            } else {
+                writeln!(w, "Closest matches")?;
             }
             if rows.is_empty() {
                 writeln!(w, "No matching tools. Run brisk tools to list all tools.")?;

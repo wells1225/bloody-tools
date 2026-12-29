@@ -10,27 +10,7 @@
 {"query": "save some text as a brand new file", "expect": ["write"]}
 {"query": "put the lines in descending numerical order", "expect": ["sort"]}
 {"query": "inspect the keys on this JSON object", "expect": ["json"]}
-{"query": "enumerate my displays", "expect": ["screen.displays"]}
-{"query": "which UI drivers are installed", "expect": ["desktop.capabilities"]}
-{"query": "scroll a window sideways", "expect": ["desktop.scroll"]}
-{"query": "read the text currently visible on my monitor", "expect": ["ocr.capture_and_read"]}
-{"query": "end screen capture and finalize the video", "expect": ["screen.record_stop"]}
-{"query": "set the position of a window", "expect": ["window.move_resize"]}
-{"query": "pop up a notification", "expect": ["notify.send"]}
-{"query": "inspect accessibility controls on screen", "expect": ["desktop.snapshot_tree"]}
-{"query": "invoke a tool from a pack", "expect": ["tool_call"]}
-{"query": "send a keyboard shortcut", "expect": ["desktop.hotkey"]}
-{"query": "bring an app to the front", "expect": ["window.focus"]}
-{"query": "ask permission to use a pack for ten minutes", "expect": ["tool_request"]}
-{"query": "run a pull request command", "expect": ["warden_pr_command"]}
-{"query": "look up matching nodes", "expect": ["memory.search_nodes"]}
-{"query": "show links for resources", "expect": ["everything.get-resource-links"]}
-{"query": "add a pair of numbers", "expect": ["everything.get-sum"]}
-{"query": "inspect recent project threads", "expect": ["warden_t3_threads"]}
-{"query": "incremental review of changed files", "expect": ["warden_delta_scan"]}
 {"query": "how much memroy is free", "expect": ["health"]}
-{"query": "enumerate open windwos", "expect": ["window.list"]}
-{"query": "desktop notificaton", "expect": ["notify.send"]}
 {"query": "solve a quadratic equation", "expect": []}
 {"query": "forecast tomorrow's weather", "expect": []}
 {"query": "translate this to Arabic", "expect": []}

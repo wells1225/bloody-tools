@@ -34,7 +34,7 @@ try {
     for (const line of read(questions).split(/\r?\n/).filter(s => s.trim())) {
         const { query, expect } = JSON.parse(line);
         const rows = JSON.parse(execFileSync(binary, [...args, "tools", "--", query], { windowsHide: true }));
-        const top = rows.slice(0, 3).map(t => ids.get(t.name) ?? t.name);
+        const top = rows.tools.slice(0, 3).map(t => ids.get(t.name) ?? t.name);
         console.log(JSON.stringify({ query, expect, top }));
     }
 } finally {

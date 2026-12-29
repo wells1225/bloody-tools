@@ -460,6 +460,11 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
             "inputSchema":{"type":"object","properties":{"folderLabel":{"type":"string"}}}}}
     }}});
     f.file("catalog.json", catalog.to_string());
+    let plain = f.run(&["tools", "sha256"], b"");
+    assert_eq!(
+        String::from_utf8(plain.stdout).unwrap().lines().next(),
+        Some("Closest matches")
+    );
     let cases = [
         ("show the last lines of a log", "read"),
         ("sha256", "hash"),
@@ -490,8 +495,13 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
             b"",
         );
         let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(cli[0]["name"], *expected, "{query}: {cli}");
+        assert_eq!(cli["tools"][0]["name"], *expected, "{query}: {cli}");
         let reply = content(&replies[i + 1]);
+        assert_eq!(
+            reply["note"],
+            "These are the closest matches, so check each tool's description before calling it."
+        );
+        assert_eq!(cli["note"], reply["note"]);
         assert_eq!(reply["tools"][0]["name"], *expected, "{query}: {reply}");
     }
     let denied = content(&replies[cases.len() + 1]);
@@ -503,7 +513,7 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
             .all(|row| row["name"] != "write")
     );
     let empty = replies.last().unwrap();
-    assert_eq!(content(empty), json!({"tools":[]}));
+    assert_eq!(content(empty)["tools"], json!([]));
     assert!(
         empty["result"]["content"][1]["text"]
             .as_str()
@@ -535,8 +545,10 @@ fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
         ("sha256sum", vec!["hash"]),
     ] {
         let o = f.run(&["--json", "tools", q], b"");
-        let tools: Vec<Value> = serde_json::from_slice(&o.stdout).unwrap();
-        let found = tools
+        let result: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let found = result["tools"]
+            .as_array()
+            .unwrap()
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect::<Vec<_>>();

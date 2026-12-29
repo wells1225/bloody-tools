@@ -2,9 +2,9 @@
 
 Run `brisk help NAME` for parameters and an example. Add `--json` for the machine-readable schema and types. Both `--root DIR` and `--root=DIR` work. The same applies to `--catalog`, `--blood`, and `--browser`. Put `--` before positional text that looks like an option.
 
-`brisk tools QUERY` returns up to five matches across Brisk and connected servers. Try `brisk tools "last lines of a log"`. Search uses tool names, descriptions, parameter names, and common tasks. Exact names, IDs, and familiar commands take priority. Use the Brisk command with its own syntax.
+`brisk tools QUERY` shows up to five of the closest matches across Brisk and connected servers. If no tool fits, you may still see results. Check each tool's description before calling it. Try `brisk tools "last lines of a log"`. Search uses tool names, descriptions, parameter names, and common tasks. Exact names, IDs, and familiar commands take priority. Use the Brisk command with its own syntax.
 
-Run `brisk tools` to list the whole catalog. In MCP, `brisk_help` with `{"query":"last lines of a log"}` searches only enabled tools. Pass `{}` to list them. A search never starts a connected server.
+With `--json`, a search returns an object with `note` and `tools`. Run `brisk tools` to list the whole catalog. In MCP, `brisk_help` with `{"query":"last lines of a log"}` searches only enabled tools. Pass `{}` to list them. A search never starts a connected server.
 
 | Search term | Brisk command | Common use |
 | --- | --- | --- |

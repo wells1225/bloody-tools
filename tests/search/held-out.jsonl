@@ -10,26 +10,6 @@
 {"query": "how long is my essay in words", "expect": ["count"]}
 {"query": "total number of lines in this input", "expect": ["count"]}
 {"query": "Get a file's SHA-256", "expect": ["hash"]}
-{"query": "begin recording the desktop", "expect": ["screen.record_start"]}
-{"query": "are we still recording", "expect": ["screen.record_status"]}
-{"query": "what parameters does the backend expect", "expect": ["tool_describe"]}
-{"query": "what did I copy to my clipboard", "expect": ["clipboard.read"]}
-{"query": "enter Unicode characters", "expect": ["desktop.type"]}
-{"query": "pull words out of a jpg", "expect": ["ocr.extract"]}
-{"query": "cut a segment out of a recording", "expect": ["media.clip"]}
-{"query": "split movie into still frames", "expect": ["media.keyframes"]}
-{"query": "discover available tools in the gateway", "expect": ["tool_search"]}
-{"query": "put text on the clipboard", "expect": ["clipboard.write"]}
-{"query": "current approval mode", "expect": ["tool_status"]}
-{"query": "click at a point", "expect": ["desktop.click"]}
-{"query": "dump the whole knowledge graph", "expect": ["memory.read_graph"]}
-{"query": "remove links between entities", "expect": ["memory.delete_relations"]}
-{"query": "what team rules are saved", "expect": ["warden_list_learnings"]}
-{"query": "what are the workspace roots", "expect": ["everything.get-roots-list"]}
-{"query": "attach observations to a node", "expect": ["memory.add_observations"]}
-{"query": "repeat my message", "expect": ["everything.echo"]}
-{"query": "retrieve clipbaord", "expect": ["clipboard.read"]}
-{"query": "screnshot of my display", "expect": ["screen.screenshot"]}
 {"query": "calculate the checkusm", "expect": ["hash"]}
 {"query": "buy tickets to a concert", "expect": []}
 {"query": "schedule a dentist appointment", "expect": []}

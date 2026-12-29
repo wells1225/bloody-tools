@@ -5,6 +5,12 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) fn matches_json(rows: Vec<Value>) -> Value {
+    let mut result = json!({"note": "These are the closest matches, so check each tool's description before calling it."});
+    result["tools"] = Value::Array(rows);
+    result
+}
+
 #[derive(Default)]
 pub(crate) struct Index {
     rows: Vec<Value>,
@@ -201,7 +207,6 @@ fn synonyms(word: &str) -> &'static [&'static str] {
         &["picture", "image"],
         &["notify", "notification"],
         &["position", "coordinate"],
-        &["sum", "add"],
         &["modified", "changed"],
         &["change", "modification"],
     ];

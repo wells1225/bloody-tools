@@ -69,7 +69,7 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
             .filter(|t| t.access == Access::Read)
             .map(|t| t.name)
             .collect();
-        result.push(descriptor("brisk_help","List commands, search by query (such as rg, jq, tail), or give a name for its schema and example.",
+        result.push(descriptor("brisk_help","List commands or give a name for its schema and example. A query returns the closest matches. Check each description before calling a tool.",
             json!({"type":"object","properties":{"name":{"type":"string"},"query":{"type":"string"}},"additionalProperties":false}),true,false));
         result.push(descriptor("brisk_run","Run a read-only workspace command. Use brisk_help for args.",
             json!({"type":"object","properties":{"tool":{"type":"string","enum":read},"args":{"type":"object"}},"required":["tool"],"additionalProperties":false}),true,false));
@@ -133,7 +133,13 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
     let index = ws
         .discovery
         .get_or_init(|| Index::new(&ws.backends, |t| ws.check(t).is_ok(), false));
-    Ok(tool_list(index.search(a.text("query"))))
+    let query = a.text("query").trim();
+    let rows = index.search(query);
+    Ok(if query.is_empty() {
+        tool_list(rows)
+    } else {
+        crate::discovery::matches_json(rows)
+    })
 }
 
 fn tool_list(items: Vec<Value>) -> Value {

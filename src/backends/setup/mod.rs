@@ -282,12 +282,12 @@ pub(crate) fn run(
         .collect();
     if !json {
         show_list(w, &inventory, &ready)?;
-        writeln!(
-            w,
-            "Workspace: {} (change with --root PROJECT)",
-            clean(&workspace)
-        )?;
         if connection.root.is_some() {
+            writeln!(
+                w,
+                "Workspace: {} (change with --root PROJECT)",
+                clean(&workspace)
+            )?;
             writeln!(
                 w,
                 "Run project and local commands here. Brisk will use this folder in every project."

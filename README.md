@@ -50,6 +50,7 @@ Run these commands from the unpacked folder. In PowerShell, use `.\brisk.exe` in
 
 ```sh
 ./brisk --version
+./brisk tools "last lines of a log"
 ./brisk csv examples/latency.csv
 ./brisk grep timeout examples/events.jsonl
 ./brisk jsonl examples/events.jsonl /message --where /level --eq error --raw
