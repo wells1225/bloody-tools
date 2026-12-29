@@ -90,6 +90,8 @@ impl Field {
 pub(crate) struct Tool {
     pub name: &'static str,
     pub about: &'static str,
+    pub aliases: &'static [&'static str],
+    pub uses: &'static str,
     pub access: Access,
     pub positional: usize,
     pub fields: &'static [Field],
@@ -250,8 +252,8 @@ const REGEX: Field = flag("regex", "Treat the pattern as a Rust regular expressi
 const CASE: Field = flag("ignore_case", "Match without case distinctions");
 
 macro_rules! tool {
-    ($name:literal, $about:literal, $access:ident, $run:path, $pos:literal, [$($field:expr),* $(,)?])=>{
-        Tool{name:$name,about:$about,access:Access::$access,run:$run,positional:$pos,fields:&[$($field),*]}
+    ($name:literal, $about:literal, [$($alias:literal),*], $uses:literal, $access:ident, $run:path, $pos:literal, [$($field:expr),* $(,)?])=>{
+        Tool{name:$name,about:$about,aliases:&[$($alias),*],uses:$uses,access:Access::$access,run:$run,positional:$pos,fields:&[$($field),*]}
     }
 }
 
@@ -259,6 +261,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "ls",
         "List a directory, including subdirectories on request.",
+        ["dir", "tree", "get-childitem"],
+        "folder contents directory listing recursive subfolders hidden entries dotfiles",
         Read,
         search::ls,
         1,
@@ -267,6 +271,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "find",
         "Find files by glob in a workspace.",
+        ["fd", "fdfind", "glob", "dir", "tree", "get-childitem"],
+        "locate filenames by extension wildcard pattern recursively matching paths",
         Read,
         search::find,
         2,
@@ -277,6 +283,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "du",
         "Sum visible file sizes and list the largest files. Use no_ignore to include generated files.",
+        [],
+        "disk usage folder size total space biggest files taking up storage",
         Read,
         search::du,
         1,
@@ -293,6 +301,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "grep",
         "Search text with a literal or regex. Return path, line, byte column and text.",
+        ["rg", "ripgrep", "bgrep", "findstr", "select-string"],
+        "search files for text phrase string or function references in repository source code regular expression case insensitive context",
         Read,
         search::grep,
         2,
@@ -321,6 +331,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "read",
         "Read a UTF-8 line range or the end of a log.",
+        ["cat", "head", "tail", "less", "get-content"],
+        "open file contents first last lines log output snippet line numbers",
         Read,
         files::read,
         1,
@@ -342,6 +354,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "stat",
         "Show file type, size and modification time.",
+        [],
+        "file metadata last modified changed timestamp date length read only attributes",
         Read,
         files::stat,
         1,
@@ -350,6 +364,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "count",
         "Count bytes, words, and lines in a stream.",
+        ["wc"],
+        "how many lines words bytes file length",
         Read,
         files::count,
         1,
@@ -358,6 +374,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "hash",
         "Compute the SHA-256 digest of a file.",
+        ["sha256sum", "shasum", "get-filehash"],
+        "sha256 checksum file fingerprint integrity",
         Read,
         files::hash,
         1,
@@ -366,6 +384,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "diff",
         "Compare two workspace files as a unified diff.",
+        [],
+        "differences between files changes added removed lines patch",
         Read,
         change::diff,
         2,
@@ -374,6 +394,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "json",
         "Read a JSON value, object keys or array length.",
+        ["jq", "bjq"],
+        "inspect nested value property pointer list keys format pretty print JSON file",
         Read,
         data::json,
         2,
@@ -390,6 +412,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "jsonl",
         "Filter a stream of JSON records and select fields.",
+        ["jq", "bjq", "ndjson"],
+        "query newline delimited JSON lines log events matching records filter rows by value",
         Read,
         data::jsonl,
         2,
@@ -412,6 +436,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "edit",
         "Preview an exact text replacement. Apply with a matching digest.",
+        [],
+        "find and replace string occurrences change existing text in place",
         Change,
         change::edit,
         3,
@@ -428,6 +454,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "write",
         "Preview or atomically create or update a UTF-8 file.",
+        [],
+        "save contents new file overwrite entire document from stdin",
         Change,
         change::write,
         2,
@@ -442,6 +470,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "git",
         "Read status, history, or a patch in a trusted Git checkout.",
+        [],
+        "repository version control working tree changes staged modifications recent commits log history",
         Git,
         git::run,
         2,
@@ -461,6 +491,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "csv",
         "Read up to 1 MiB of CSV or TSV with Blood bcsv. Count rows and columns, return JSON rows, select columns or compute numeric statistics.",
+        ["bcsv", "tsv"],
+        "comma tab separated table spreadsheet export headers column stats mean average sum",
         Blood,
         crate::blood::csv,
         2,
@@ -482,6 +514,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "toml",
         "Read up to 256 KiB of TOML as JSON with Blood btoml. Select a nested value or include scalar type tags.",
+        ["btoml"],
+        "parse configuration settings cargo manifest dotted path",
         Blood,
         crate::blood::toml,
         2,
@@ -498,6 +532,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "sort",
         "Sort up to 1 MiB of lines with Blood bsort. Use byte order, numbers, human sizes or version order.",
+        ["bsort"],
+        "order text lines alphabetical numeric reverse unique remove duplicates version numbers",
         Blood,
         crate::blood::sort,
         1,
@@ -522,6 +558,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "array",
         "Transform a JSON array up to 256 KiB with Blood bjq. Sort, deduplicate, group or extract a field.",
+        ["jq", "bjq"],
+        "group JSON objects by property pluck values remove duplicates unique items",
         Blood,
         crate::blood::array,
         2,
@@ -542,6 +580,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "browse",
         "Render a trusted HTTP(S) URL or inline HTML with Blood Browser. Pages can run scripts and make network requests. Never send secrets.",
+        ["blood-browser", "browser", "headless", "screenshot"],
+        "open web page website fetch links markdown CSS selector JavaScript PNG screenshot",
         Browser,
         crate::browser::run,
         1,
@@ -584,6 +624,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "health",
         "Inspect available memory, CPU count and Linux pressure without a resident monitor.",
+        ["df", "free", "meminfo"],
+        "system resources available RAM free disk space memory pressure CPU cores",
         System,
         health::run,
         0,
@@ -593,6 +635,8 @@ pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "top",
         "Rank processes by resident bytes without command lines or environment values.",
+        ["ps", "htop", "get-process"],
+        "running programs processes using most RAM memory usage RSS PID",
         System,
         health::top,
         1,
@@ -622,21 +666,10 @@ pub(crate) fn lookup(name: &str) -> Result<&'static Tool> {
     })
 }
 
-pub(crate) fn equivalents(query: &str) -> &'static [&'static str] {
-    match query {
-        "rg" | "ripgrep" | "bgrep" | "findstr" | "select-string" => &["grep"],
-        "fd" | "fdfind" | "glob" => &["find"],
-        "dir" | "tree" | "get-childitem" => &["ls", "find"],
-        "cat" | "head" | "tail" | "less" | "get-content" => &["read"],
-        "jq" | "bjq" => &["json", "jsonl", "array"],
-        "bcsv" | "tsv" => &["csv"],
-        "btoml" => &["toml"],
-        "bsort" => &["sort"],
-        "wc" => &["count"],
-        "sha256sum" | "shasum" | "get-filehash" => &["hash"],
-        "df" | "free" | "meminfo" => &["health"],
-        "ps" | "htop" | "get-process" => &["top"],
-        "blood-browser" | "browser" | "headless" | "screenshot" => &["browse"],
-        _ => &[],
-    }
+fn equivalents(query: &str) -> Vec<&'static str> {
+    TOOLS
+        .iter()
+        .filter(|t| t.aliases.contains(&query))
+        .map(|t| t.name)
+        .collect()
 }

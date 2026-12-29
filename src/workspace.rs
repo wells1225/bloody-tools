@@ -14,6 +14,7 @@ pub(crate) struct Permissions {
 pub(crate) struct Workspace {
     pub root: PathBuf,
     pub permissions: Permissions,
+    pub discovery: std::cell::OnceCell<crate::discovery::Index>,
     pub backends: crate::backends::Backends,
     pub browser: Option<PathBuf>,
     pub blood: crate::blood::Programs,
@@ -97,6 +98,7 @@ impl Workspace {
             blood: crate::blood::programs(blood, &root, permissions.write)?,
             root,
             permissions,
+            discovery: Default::default(),
             backends,
         })
     }

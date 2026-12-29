@@ -6,6 +6,7 @@ mod change;
 mod child;
 mod cli;
 mod data;
+mod discovery;
 mod document;
 mod external;
 mod files;

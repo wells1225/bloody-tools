@@ -452,6 +452,67 @@ fn a_session_can_discover_tools_without_launching_a_second_process() {
 }
 
 #[test]
+fn tool_search_ranks_enabled_native_and_connected_tools_together() {
+    let f = Fixture::new();
+    let catalog = json!({"version":1,"servers":{"demo":{
+        "server_name":"example","command":support::bin(),"allow":["organize"],
+        "tools":{"organize":{"name":"organize","description":"Arrange bookmarks by topic",
+            "inputSchema":{"type":"object","properties":{"folderLabel":{"type":"string"}}}}}
+    }}});
+    f.file("catalog.json", catalog.to_string());
+    let cases = [
+        ("show the last lines of a log", "read"),
+        ("sha256", "hash"),
+        ("calculate a checkusm", "hash"),
+        ("which files are taking up space", "du"),
+        ("sort my bookmarks please", "demo__organize"),
+        ("label", "demo__organize"),
+        ("organize", "demo__organize"),
+        ("demo__organize", "demo__organize"),
+    ];
+    let mut requests = vec![];
+    for (i, (query, _)) in cases
+        .iter()
+        .chain(&[("write", ""), ("book a flight to paris", "")])
+        .enumerate()
+    {
+        requests.push(message(
+            i as i64 + 1,
+            "tools/call",
+            json!({"name":"brisk_help","arguments":{"query":query}}),
+        ));
+    }
+    let flags = ["--catalog", "catalog.json"];
+    let replies = mcp(&f, &flags, &requests);
+    for (i, (query, expected)) in cases.iter().enumerate() {
+        let out = f.run(
+            &["--json", "--catalog", "catalog.json", "tools", query],
+            b"",
+        );
+        let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(cli[0]["name"], *expected, "{query}: {cli}");
+        let reply = content(&replies[i + 1]);
+        assert_eq!(reply["tools"][0]["name"], *expected, "{query}: {reply}");
+    }
+    let denied = content(&replies[cases.len() + 1]);
+    assert!(
+        denied["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "write")
+    );
+    let empty = replies.last().unwrap();
+    assert_eq!(content(empty), json!({"tools":[]}));
+    assert!(
+        empty["result"]["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("brisk_help")
+    );
+}
+
+#[test]
 fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
     let f = Fixture::new();
     for (q, expected) in [

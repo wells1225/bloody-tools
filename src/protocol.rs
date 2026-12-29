@@ -1,6 +1,6 @@
 use crate::catalog::{self, Access, Args, TOOLS};
 use crate::workspace::{Line, limited, line};
-use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, cli::matches_query, execute};
+use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, discovery::Index, execute};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
 
@@ -130,14 +130,10 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         }
         return Ok(detail);
     }
-    let q = a.text("query").trim().to_lowercase();
-    let mut items: Vec<_> = TOOLS
-        .iter()
-        .filter(|t| ws.check(t).is_ok() && matches_query(t.name, t.about, &q))
-        .map(|t| json!({"name":t.name,"description":t.about}))
-        .collect();
-    items.extend(ws.backends.summaries(&q));
-    Ok(tool_list(items))
+    let index = ws
+        .discovery
+        .get_or_init(|| Index::new(&ws.backends, |t| ws.check(t).is_ok(), false));
+    Ok(tool_list(index.search(a.text("query"))))
 }
 
 fn tool_list(items: Vec<Value>) -> Value {
@@ -277,7 +273,11 @@ impl Mcp<'_> {
                     }
                     Err(e) => (true, e.wire()),
                 };
-                json!({"content":[{"type":"text","text":value.to_string()}],"isError":error})
+                let mut content = vec![json!({"type":"text","text":value.to_string()})];
+                if name == "brisk_help" && value["tools"].as_array().is_some_and(Vec::is_empty) {
+                    content.push(json!({"type":"text","text":"Call brisk_help with {} to list enabled tools."}));
+                }
+                json!({"content":content,"isError":error})
             }
             _ => return Some(fail(id, -32601, "Method not found")),
         };
