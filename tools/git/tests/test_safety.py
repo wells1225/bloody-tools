@@ -12,6 +12,7 @@ git talks to a server this script runs on 127.0.0.1, and one path goes through t
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import http.server
 import json
 import os
@@ -520,6 +521,260 @@ def test_tracked_git_directories(box: Box) -> None:
     for name in leaks:
         assert server.ask("git_show", root / name, revision="HEAD:f.txt") == ("ok", OTHER_TEXT), name
     server.end()
+
+
+def link_file(at: Path, to: Path | str) -> None:
+    at.symlink_to(to, target_is_directory=False)
+
+
+class Tracked:
+    """A cloned repository `root` whose tracked folders are laid out as git directories, next to
+    `other`, a repository outside it that none of them may reach."""
+
+    def __init__(self, box: Box) -> None:
+        self.box = box
+        self.source, self.other = box.repo("source"), box.repo("other", OTHER_TEXT)
+        self.root = box.td / "victim"
+        self.sha = box.git(self.other, "rev-parse", "HEAD").strip()
+        self.names: list[str] = []
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / "k").write_text("")
+        box.git(self.source, "config", "core.symlinks", "true")
+
+    def add(self, name: str, files: dict[str, str | bytes] | None = None, links: dict[str, str] | None = None) -> None:
+        """Lay out `name`. A link's target is relative to the folder the link is in."""
+        self.names.append(name)
+        links = links or {}
+        base = {"HEAD": "ref: refs/heads/main\n", "refs/heads/main": self.sha + "\n", "objects/k": ""}
+        for file, text in {**base, **(files or {})}.items():
+            if any(file == at or file.startswith(at + "/") for at in links):
+                continue
+            path = self.source / name / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text if isinstance(text, bytes) else text.encode())
+        for at, to in links.items():
+            path = self.source / name / at
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(to.replace("/", os.sep), target_is_directory=(path.parent / to).is_dir())
+
+    def clone(self) -> None:
+        self.box.git(self.source, "add", "-f", "-A")
+        self.box.git(self.source, "commit", "-qm", "folders laid out as git directories")
+        self.box.git(self.box.td, "clone", "-q", "-c", "core.symlinks=true", str(self.source), str(self.root))
+
+    def check(self, asks: dict[str, tuple[str, dict[str, Any], str]]) -> None:
+        """No tool may answer for any of the folders. `asks` holds the call that shows content of
+        `other` without a limit, so that the refusals mean something."""
+        want = {name: outside(self.root / name, self.root) for name in self.names}
+        let_in: list[str] = []
+        server = Server([str(BRISK), "--repository", str(self.root)], self.box.env)
+        for name in self.names:
+            calls = [(tool, arguments) for tool, arguments in TOOLS.items()]
+            if name in asks:
+                calls.insert(0, asks[name][:2])
+            for tool, arguments in calls:
+                if server.ask(tool, self.root / name, **arguments) != want[name]:
+                    let_in.append(f"{name} ({tool})")
+                    break
+        assert server.ask("git_show", self.root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        server.end()
+        server = Server([str(BRISK)], self.box.env)
+        for name, (tool, arguments, shown) in asks.items():
+            kind, text = server.ask(tool, self.root / name, **arguments)
+            assert kind == "ok" and shown in text, f"{name} does not lead out: {text!r}"
+        server.end()
+        assert not let_in, f"{len(let_in)} of {len(self.names)} not refused: {', '.join(let_in)}"
+
+
+NO_COMMIT = "ref: refs/heads/new\n"
+SHOW_OTHER = ("git_show", {"revision": "HEAD:f.txt"}, OTHER_TEXT)
+
+
+def test_tracked_links(box: Box) -> None:
+    # Git checks tracked links out as links (on Windows with `core.symlinks`).
+    t = Tracked(box)
+    git, up = t.other / ".git", "../../other/.git"
+    asks: dict[str, tuple[str, dict[str, Any], str]] = {}
+    t.add("objects", links={"objects": f"{up}/objects"})
+    t.add("refs and objects", links={"objects": f"{up}/objects", "refs": f"{up}/refs"})
+    t.add("a branch", links={"objects": f"{up}/objects", "refs/heads/main": f"../../{up}/refs/heads/main"})
+    loose = sorted(p.relative_to(git).as_posix() for p in (git / "objects").glob("??/*"))
+    t.add("object folders", links={d: f"../{up}/{d}" for d in {o.rsplit("/", 1)[0] for o in loose}})
+    t.add("object files", links={o: f"../../{up}/{o}" for o in loose})
+    box.git(box.td, "clone", "-q", "--bare", "--no-local", str(t.other), "packed.git")
+    t.add("packs", links={"objects/pack": "../../../packed.git/objects/pack"})
+    (box.td / "outside-alternates").write_bytes((git / "objects").as_posix().encode() + b"\n")
+    t.add("alternates file", links={"objects/info/alternates": "../../../../outside-alternates"})
+    (box.td / "outside-info").mkdir()
+    (box.td / "outside-info" / "alternates").write_bytes((git / "objects").as_posix().encode() + b"\n")
+    t.add("info folder", links={"objects/info": "../../../outside-info"})
+    (box.td / "outside-config").write_bytes(b"[core]\n\trepositoryformatversion = 0\n\tworktree = ../../other\n")
+    t.add("config", {"HEAD": NO_COMMIT}, {"config": "../../outside-config"})
+    # Through a second link, or a second folder, that is inside.
+    (t.source / "to-other").symlink_to(".." + os.sep + "other", target_is_directory=True)
+    t.add("two links", links={"objects": "../to-other/.git/objects"})
+    (t.source / "stored").mkdir()
+    (t.source / "stored" / "pack").symlink_to(os.sep.join(["..", "..", "packed.git", "objects", "pack"]), target_is_directory=True)
+    t.add("link to a folder with a link", links={"objects": "../stored"})
+    t.add("alternate with a link", {"objects/info/alternates": "../../stored\n"})
+    t.add("shared folder", {"commondir": "../objects\n"})
+    asks = {name: SHOW_OTHER for name in t.names if name != "config"}
+    asks["config"] = ("git_status", {}, "f.txt")
+    # These show nothing by themselves. They are refused all the same.
+    t.add("deep in refs", links={"refs/remotes/a/b/c": "../../../../../../other"})
+    t.add("info", links={"info": "../../other"})
+    t.add("to nothing", links={"refs/heads/x": "../../../missing"})
+    t.add("to itself", links={"refs/heads/loop": "loop"})
+    t.add("inside", links={"objects/sub": "../../sub"})
+    t.add("HEAD", links={"HEAD": "../../other/.git/HEAD"})
+    t.clone()
+    assert (t.root / "objects" / "objects").is_symlink(), "the clone holds no links: the test proves nothing"
+    t.check(asks)
+
+
+def test_tracked_settings(box: Box) -> None:
+    t = Tracked(box)
+    core = "[core]\n\trepositoryformatversion = 0\n"
+    lists = ("git_status", {}, "f.txt")
+    asks: dict[str, tuple[str, dict[str, Any], str]] = {}
+    other = t.other.as_posix()
+    worktrees = {
+        "relative": f"{core}\tworktree = ../../other\n",
+        "absolute": f"{core}\tworktree = {other}\n",
+        "quoted": f'{core}\tworktree = "../../ot"her ; comment\n',
+        "capitals": f"[CORE]\n\tRepositoryFormatVersion = 0\n[Core] WorkTree=../../other\n",
+        "line ends": f"{core}\tworktree = ../../other\n".replace("\n", "\r\n"),
+        "set twice": f"{core}\tworktree = .\n\tworktree = ../../other\n",
+        "after a name": f"{core}\tworktree = ../sub/../../other\n",
+    }
+    if WINDOWS:
+        worktrees["no drive"] = f"{core}\tworktree = {other[2:]}\n"
+        worktrees["backslashes"] = f"{core}\tworktree = ..\\\\..\\\\other\n"
+    for name, config in worktrees.items():
+        t.add(name, {"HEAD": NO_COMMIT, "config": config})
+        asks[name] = lists
+    second = core.replace("= 0", "= 1") + "[extensions]\n\tworktreeConfig = true\n"
+    t.add("config.worktree", {"HEAD": NO_COMMIT, "config": second, "config.worktree": "[core]\n\tworktree = ../../other\n"})
+    asks["config.worktree"] = lists
+    # A worktree inside is enough for a tracked index to name any file, and for a tracked hook.
+    blob = box.git(t.other, "rev-parse", "HEAD:f.txt").strip()
+    path = b"../../other/new.txt"
+    (t.other / "new.txt").write_bytes(b"not committed\n")
+    entry = bytes(24) + (0o100644).to_bytes(4, "big") + bytes(12) + bytes.fromhex(blob) + len(path).to_bytes(2, "big") + path
+    entry += bytes(8 - len(entry) % 8)
+    index = b"DIRC" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + entry
+    index += hashlib.sha1(index).digest()
+    objects = {f"objects/{blob[:2]}/{blob[2:]}": (t.other / ".git" / "objects" / blob[:2] / blob[2:]).read_bytes()}
+    t.add("index", {"config": f"{core}\tworktree = ../sub\n", "index": index, **objects})
+    asks["index"] = ("git_diff_unstaged", {}, "+not committed")
+    # Fetched from the address when an object is missing.
+    promisor = '[extensions]\n\tpartialClone = o\n[remote "o"]\n\tpromisor = true\n\turl = ../../other\n'
+    t.add("promisor", {"config": core.replace("= 0", "= 1") + promisor})
+    asks["promisor"] = SHOW_OTHER
+    # Programs. Each would write a file.
+    ran = (box.td / "ran").as_posix()
+    t.add("fsmonitor", {"HEAD": NO_COMMIT, "config": f'{core}\tworktree = ../sub\n\tfsmonitor = "echo ran >{ran}; :"\n'})
+    asks["fsmonitor"] = ("git_status", {}, "On branch new")
+    # Refused, but nothing is shown by themselves.
+    (box.td / "outside.cfg").write_text("[user]\n\tname = x\n")
+    t.add("include", {"config": f"{core}[include]\n\tpath = ../../outside.cfg\n"})
+    t.add("includeIf", {"config": f'{core}[includeIf "onbranch:main"]\n\tpath = ../../outside.cfg\n'})
+    t.add("program", {"config": f"{core}[log]\n\tshowSignature = true\n[gpg]\n\tprogram = nothing\n"})
+    t.add("refstorage", {"config": f"{core}[extensions]\n\trefStorage = files://../../other/.git\n"})
+    t.add("over two lines", {"config": f"{core}\tworktree = ../../\\\nother\n"})
+    t.add("not UTF-8", {"config": core.encode() + b"# \xe9\n"})
+    t.add("too long", {"config": core + "#" * 1_048_576})
+    t.clone()
+    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    server.ask("git_status", t.root / "fsmonitor")
+    server.end()
+    ran_with_limit = Path(ran).exists()
+    t.check(asks)
+    assert Path(ran).exists(), "the program does not run without a limit: the test proves nothing"
+    assert not ran_with_limit
+
+
+def test_tracked_alternates(box: Box) -> None:
+    t = Tracked(box)
+    other = (t.other / ".git" / "objects").as_posix()
+    given = {
+        "relative": "../../../other/.git/objects\n",
+        "absolute": f"{other}\n",
+        "no line end": other,
+        "after others": f"# c\n\n../../sub\n{other}\n",
+        "quoted": f'"{other}"\n',
+        "after a name": "../../sub/../../other/.git/objects\n",
+        "chained": "../../store\n",
+        "chained twice": "../../first\n",
+    }
+    if WINDOWS:
+        given["no drive"] = f"{other[2:]}\n"
+        given["backslashes"] = "..\\..\\..\\other\\.git\\objects\n"
+    for name, text in given.items():
+        t.add(name, {"objects/info/alternates": text})
+    for name, text in {"store": "../../other/.git/objects\n", "first": "../store\n"}.items():
+        (t.source / name / "info").mkdir(parents=True)
+        (t.source / name / "info" / "alternates").write_bytes(text.encode())
+    asks = {name: SHOW_OTHER for name in t.names}
+    t.add("http", {"objects/info/http-alternates": f"{other}\n"})
+    t.add("not UTF-8", {"objects/info/alternates": b"\xe9\n"})
+    t.add("too long", {"objects/info/alternates": "#" * 1_048_577})
+    t.clone()
+    t.check(asks)
+
+
+def test_untracked_git_directories(box: Box) -> None:
+    # What git keeps in `.git` cannot come with a clone, and the root was named by the owner.
+    other = box.repo("other", OTHER_TEXT)
+    root = box.repo("root")
+    show = {"revision": "HEAD:f.txt"}
+    bare = root / "bare.git"
+    box.git(box.td, "clone", "-q", "--bare", "--no-local", str(root), str(bare))
+    box.git(bare, "config", "branch.main.remote", "origin")
+    # A store and a worktree inside the root.
+    box.git(box.td, "clone", "-q", "--bare", "--shared", str(root), str(root / "shared.git"))
+    box.git(bare, "worktree", "add", "-q", "--detach", str(root / "wt"))
+    dot_git = root / ".git"
+    config = (dot_git / "config").read_bytes()
+    with Pair(box, "--repository", root) as pair:
+        for path in (root, dot_git, bare, root / "shared.git", root / "wt", bare / "worktrees" / "wt"):
+            assert pair.same("git_show", path, **show) == ("ok", ROOT_TEXT), path
+        # Settings of the owner's own that a tracked folder may not have.
+        for more in (b"[diff]\n\texternal = x\n", b"[core]\n\tworktree = ../../root\n", b'[alias]\n\tx = "!a \\\\ b" # c\n'):
+            (dot_git / "config").write_bytes(config + more)
+            for path in (dot_git, root / ".GIT") if WINDOWS else (dot_git,):
+                assert pair.brisk.ask("git_show", path, **show) == ("ok", ROOT_TEXT), (path, more)
+        # Those that lead git out, when the call names `.git` itself. By way of the repository
+        # they are git's business.
+        (box.td / "outside.cfg").write_text("")
+        alternates = dot_git / "objects" / "info" / "alternates"
+        for more in (b"[core]\n\tworktree = ../../other\n", b"[include]\n\tpath = ../../outside.cfg\n"):
+            (dot_git / "config").write_bytes(config + more)
+            assert pair.brisk.ask("git_show", dot_git, **show) == outside(dot_git, root), more
+            assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
+        (dot_git / "config").write_bytes(config)
+        alternates.write_text((other / ".git" / "objects").as_posix() + "\n")
+        for path in (dot_git, root / "shared.git"):
+            assert pair.brisk.ask("git_show", path, **show) == outside(path, root)
+        assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
+        alternates.unlink()
+        for part, is_dir in (("objects", True), ("refs", True), ("config", False)):
+            (dot_git / part).rename(box.td / part)
+            (dot_git / part).symlink_to(box.td / part, target_is_directory=is_dir)
+            assert pair.brisk.ask("git_show", dot_git, **show) == outside(dot_git, root), part
+            assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
+            (dot_git / part).rmdir() if WINDOWS and is_dir else (dot_git / part).unlink()
+            (box.td / part).rename(dot_git / part)
+        assert pair.same("git_show", dot_git, **show) == ("ok", ROOT_TEXT)
+        if WINDOWS:
+            junction(bare / "refs" / "junction", root / "wt")
+            assert pair.brisk.ask("git_show", bare, **show) == outside(bare, root)
+    # The root itself may borrow from anywhere.
+    borrowing = box.td / "borrowing.git"
+    box.git(box.td, "clone", "-q", "--bare", "--shared", str(other), str(borrowing))
+    box.git(borrowing, "config", "include.path", "../outside.cfg")
+    with Pair(box, "--repository", borrowing) as pair:
+        assert pair.same("git_show", borrowing, **show) == ("ok", OTHER_TEXT)
 
 
 # --- git does not climb into a parent repository ---

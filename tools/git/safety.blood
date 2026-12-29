@@ -857,12 +857,19 @@ priv fn resolve_inside(root: AllowedRepo, path: str) -> Option<str> needs { std.
     if is_within(root.id, resolved) { Option.Some(move resolved) } else { Option.None }
 }
 
-/// Whether git, when it takes `dir` for a git directory, also finds the shared data inside the root.
+/// Whether git, when it takes the resolved `dir` for a git directory, stays inside the root.
 priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let .Some(common_dir) = common_dir_of(dir) else {
+    let .Some(named) = common_dir_of(dir) else {
         return false
     }
-    resolve_inside(root, common_dir) is .Some(_)
+    let .Some(common_dir) = resolve_inside(root, named) else {
+        return false
+    }
+    if !lexists(path_join(dir, "HEAD")) || !lexists(path_join(common_dir, "refs")) {
+        // Git takes this for no git directory, so an ordinary folder is not looked through.
+        return true
+    }
+    is_safe_git_dir(root, dir, dir) && (common_dir == dir || is_safe_git_dir(root, dir, common_dir))
 }
 
 /// The folder git starts in for the checked `path`, or None when that is outside the root. A folder

@@ -272,3 +272,79 @@ test "only the root's own computer is asked about a network path" {
         }
     }
 }
+
+priv fn listed(text: str) -> str {
+    let .Some(entries) = parse_config(text) else {
+        return "refused"
+    }
+    let out = ""
+    for e in entries {
+        out = "${out}${e.key}=${e.value}|"
+    }
+    out
+}
+
+test "settings are read as git reads them" {
+    let cases: Vec<Case> = [
+        Case { given: "", want: "" },
+        Case { given: "[core]\n\tbare = true\n", want: "core.bare=true|" },
+        Case { given: "[core]\r\n\tWorkTree=../x\r\n", want: "core.worktree=../x|" },
+        Case { given: "[CORE] worktree = ../x", want: "core.worktree=../x|" },
+        Case { given: "[a][core]worktree=../x # c\n;c\nbare", want: "core.worktree=../x|core.bare=|" },
+        Case { given: "[core]\nworktree = \"../a b \" ;c", want: "core.worktree=../a b |" },
+        Case { given: "[core]\nworktree = ../a\"#\"b  c \t\n", want: "core.worktree=../a#b  c|" },
+        Case { given: "[core]\nworktree = C:\\\\x\\\"\\t", want: "core.worktree=C:\\x\"\t|" },
+        Case { given: "[include]\npath=x\n[includeIf \"gitdir:/\"]\npath=y", want: "include.path=x|includeif.gitdir:/.path=y|" },
+        Case { given: "[remote \"A\\\"]b\"]\nurl=x", want: "remote.A\"]b.url=x|" },
+        Case { given: "[a.B]\nc=x", want: "a.b.c=x|" },
+    ]
+    for c in cases {
+        assert listed(c.given) == c.want
+    }
+    for text in [
+        "x=1", "[core", "[core]\nworktree = \"x", "[core]\nworktree = x\\\ny", "[core]\nworktree = \\q", "[core]\nworktree : x",
+        "[core]\n=x", "[core \"a]\nb=x", "[core a]\nb=x", "[core \"a\" ]\nb=x", "[]\na=x", "[c_d]\na=x", "\u{feff}[core]\nworktree=x",
+        "[core]\nworktree=x\\",
+    ] {
+        assert listed(text) == "refused"
+    }
+}
+
+test "only settings of an ordinary bare repository are harmless" {
+    for key in ["core.bare", "core.repositoryformatversion", "remote.o.url", "remote.a.b.fetch", "branch.main.merge", "extensions.objectformat"] {
+        assert is_harmless_setting(setting(key, "x"))
+    }
+    assert is_harmless_setting(setting("extensions.refstorage", "files"))
+    assert !is_harmless_setting(setting("extensions.refstorage", "files://../../other"))
+    for key in [
+        "core.worktree", "core.fsmonitor", "core.hookspath", "core.sshcommand", "core.attributesfile", "core.excludesfile",
+        "core.bare.x", "extensions.partialclone", "remote.o.promisor", "remote.o.vcs", "remote.o.uploadpack", "remote.pushdefault",
+        "diff.external", "filter.x.clean", "credential.helper", "gpg.program", "log.mailmap", "mailmap.file", "include.path", "x.y",
+    ] {
+        assert !is_harmless_setting(setting(key, "x"))
+    }
+}
+
+test "a `..` after a name is recognized" {
+    for path in ["", "..", "../..", "../../a/b", "./../a", "..//../a", "a/b", "a..", "/a/b"] {
+        assert !has_late_dotdot(path)
+    }
+    for path in ["a/..", "../a/../b", "a/./../b", "/..", "/a/../b"] {
+        assert has_late_dotdot(path)
+    }
+    for path in ["..\\a\\..\\b", "C:\\..\\a", "\\a\\..", "a\\..", "//h/s/.."] {
+        assert has_late_dotdot(path) == (is_windows() || path.starts_with("//"))
+    }
+}
+
+test "a git directory with too much in it, or that cannot be listed, is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        for name in ["a", "b", "c"] {
+            std.sys.Fs.write("/r/${name}", b"")?
+        }
+        assert holds_no_link("/r", 3u64)
+        assert !holds_no_link("/r", 2u64)
+        assert !holds_no_link("/missing", 3u64)
+    }
+}

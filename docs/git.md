@@ -58,18 +58,38 @@ Before each tool call:
 - The folder at the remembered path must still be the same folder. If it was removed, replaced, or swapped for a link or junction, every call is refused until you restart the server.
 - Links and `..` in `repo_path` are resolved first. The result must be the root or lie below it. Folders are compared by identity, so letter case and Windows short names do not matter, and `repo-evil` does not pass for `repo`.
 - `git` starts in the path that was checked, with one exception. When the call names a git directory itself, `git` starts where that directory says its files are: the folder above a `.git` folder, or the worktree of a `.git/worktrees/<name>` folder.
-- A folder that is itself a git directory (it holds `HEAD`, `objects`, and `refs`) can be made of ordinary tracked files, so it can arrive with a clone. The folder its `gitdir` file names, the folder its `commondir` file names, and what `git` finds in the folder it starts in must all be inside the root. If not, the call gets the refusal for an outside path, before any `git` starts. `<root>/.git`, `<root>/.git/modules/<name>`, and `<root>/bare.git` work. `<root>/.git/worktrees/<name>` works only when that worktree is inside the root.
+- A folder that is itself a git directory (it holds `HEAD`, `objects`, and `refs`) can be made of ordinary tracked files, so it can arrive with a clone. The folder its `gitdir` file names, the folder its `commondir` file names, and what `git` finds in the folder it starts in must all be inside the root. The next section lists what else it may hold. If anything fails, the call gets the refusal for an outside path, before any `git` starts. `<root>/.git`, `<root>/.git/modules/<name>`, and `<root>/bare.git` work. `<root>/.git/worktrees/<name>` works only when that worktree is inside the root.
 - A folder is refused when the path of the folder above it holds a list separator, because `git` could climb there (see below).
 - Anything that cannot be resolved, read, or compared is refused.
 - A path outside gets the same refusal whether it exists or not.
 - A missing path inside the root is not refused as outside: it answers `Repository path does not exist: ...`. The part that exists is resolved, and the rest is added as written. If that rest still holds a `.` or `..` part, as in `<root>/missing/../sub`, the path is refused as outside, on every system.
 - On Windows, a network path on another computer is refused without asking that computer, because asking can send it your login. This covers the path as the call writes it. A link inside the root that leads to another computer is followed, as in the official server. Paths that Windows opens under another name (`\\?\`, `\\.\`, and `\??\` forms, a part ending in a dot or a space, `name:stream`) are refused too.
 
-What it does not do:
+### When a call names a git directory
 
-- **It limits the path a call names, not what `git` reads.** A `.git` file, a submodule, `core.worktree`, and shared object stores (alternates) can lead `git` outside the folder.
-- **Tracked files alone can still lead `git` outside.** A folder laid out as a git directory is checked for `gitdir` and `commondir` only. Its tracked `config` can set `core.worktree`, its `objects/info/alternates` can name another store, and tracked symbolic links in it (`objects`, `refs`, or anything below them) can point anywhere. A call that names such a folder can then read from outside the root. The official server gives different answers for some of these. Setting `safe.bareRepository=explicit` in your own `git` configuration makes `git` refuse such folders, and every bare repository with them.
-- **It is not a sandbox.** `git` still obeys the repository's own configuration, which can start programs. See the trust warning above.
+These checks run when the path in the call is itself a git directory (a bare repository, a `.git` folder, or a folder in one), not when it is a normal repository folder with a `.git` in it. They cover the named folder, the folder with its shared data, and the folder `git` starts in.
+
+For every git directory except the root itself:
+
+- `config` and `config.worktree` must be readable, valid UTF-8, and at most 1 MiB. A value over more than one line, `[include]`, and `[includeIf]` are refused. A `core.worktree` must lead inside the root.
+- Each line in `objects/info/alternates` must name a folder inside the root. The same goes for the stores that such a store borrows from, up to 32 in all. A quoted line and any line in `objects/info/http-alternates` are refused.
+- In `core.worktree` and alternates, a `..` after a folder name is refused, because `git` and Windows do not always agree on what it means after a link.
+- `HEAD`, `config`, `index`, `refs`, `objects`, and the other main parts may be links only if they lead inside the root.
+
+`git` never checks out a path with a `.git` part, so a git directory without one can be ordinary tracked files. Such a folder, for example `<root>/bare.git`, must also pass these:
+
+- It holds no symbolic link, junction, or special file at any depth, not even one that leads inside. The same goes for the stores it borrows from. More than 100,000 files and folders are refused.
+- Its settings are only those an ordinary bare repository has: the basic `core.*` ones, `remote.*` addresses, `branch.*`, `gc.*`, `receive.*`, and the like. Everything else is refused. That covers settings that start programs (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `diff.external`, `filter.*`, `credential.*`, `gpg.*`), read other files (`core.attributesFile`, `mailmap.file`), or fetch missing objects (`extensions.partialClone`, `remote.*.promisor`).
+- `core.worktree` is refused even when it leads inside. With a work tree, a tracked `index` can make `git diff` show any file on the disk, and a tracked hook can run.
+- `extensions.refStorage` may only be `files`, because other values can name a folder. A bare repository that uses `reftable` can therefore not be named, unless it is the root.
+
+A bare repository of your own inside the root that is refused can be used by starting a server with `--repository` on it.
+
+What `--repository` does not do:
+
+- **It limits the path a call names, not what `git` reads for a normal repository.** When a call names a folder with a `.git` in it, or a bare repository that is the root, `git` follows that repository's own settings. A `.git` file, a submodule, `core.worktree`, and shared object stores (alternates) can then lead `git` outside the folder. None of these can come with a clone alone: `git` does not check out `.git`.
+- Setting `safe.bareRepository=explicit` in your own `git` configuration makes `git` itself refuse such tracked folders, and every bare repository with them.
+- **It is not a sandbox.** `git` still obeys the `.git/config` of the repository, which can start programs. A repository folder that you copied or unpacked, `.git` included, is not safe to open. See the trust warning above.
 - Other repositories inside the root can be read.
 - Someone who can change folders while a call runs could swap one between the check and the start of `git`. The official server has the same gap.
 - The folder identity is a number that a file system may give to a new folder after the old one is deleted. `brisk-git` cannot notice that.
@@ -162,7 +182,7 @@ Runtime behavior:
 17. **`--repository` at the start:** Every refusal exits `1` with one line; the official server exits `0` for some. A repeated `--repository` is refused; the official server uses the last one. `-rpath` without a space is refused. `brisk-git` also refuses a root without a folder identity, one whose path holds a list separator, one written as `\\?\` or `\\.\`, and a bare repository whose configuration does not say `bare = true`.
 18. **No `instructions` with `--repository`:** The official server names the allowed repository in its `initialize` answer.
 19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused. A path that cannot be resolved, such as a link that leads to itself, gets the refusal for an outside path; the official server answers `Invalid path: ...`, which tells that something is there. A `..` after a missing part is refused; the official server applies it to the text on Windows. A folder whose parent path holds a list separator is refused.
-20. **Git directories with `--repository`:** A call that names a git directory is refused when its `gitdir` or `commondir` file leads outside the root, which includes `<root>/.git/worktrees/<name>` of a worktree outside. The official server follows `gitdir` there.
+20. **Git directories with `--repository`:** A call that names a git directory is refused when its `gitdir` or `commondir` file leads outside the root, which includes `<root>/.git/worktrees/<name>` of a worktree outside, and when its links, settings, or object stores do not pass the checks under "When a call names a git directory". The official server follows all of these.
 
 ## Tests
 
@@ -193,7 +213,7 @@ Per-call median latency (5 alternating rounds) on a small repository (10 files, 
 
 `brisk-git` adds roughly 3–6 ms over bare `git` on 1-start tools and 9 ms on 2-start `git_show`; the larger gap against the official server comes from Python/GitPython overhead and extra `git` starts per call. Linux and macOS measurements have not been run yet.
 
-`git_remote`, `--repository`, and the credential rules came after these measurements, with a binary of `1,219,584` bytes. Measured the same way with three remotes (median of 40 alternating calls): `git_remote` takes 49.70 ms, the official server 89.22 ms, and the three bare `git` commands 37.58 ms. With `--repository`, a call takes about 0.7 ms longer (measured with the `1,262,592`-byte binary).
+`git_remote`, `--repository`, and the credential rules came after these measurements, with a binary of `1,219,584` bytes. Measured the same way with three remotes (median of 40 alternating calls): `git_remote` takes 49.70 ms, the official server 89.22 ms, and the three bare `git` commands 37.58 ms. With `--repository`, a call takes about 0.7 ms longer (measured with the `1,262,592`-byte binary). The checks on git directories add nothing measurable to a call that names a normal repository folder. Against that binary, a call that names `.git` takes about 3 ms longer, a small bare repository about 1.5 ms, and one with 6,400 loose objects in 256 folders about 48 ms (`git_branch`, median of 40 alternating calls).
 
 ## Credit and notices
 
