@@ -58,6 +58,7 @@ pub(super) struct Inventory {
     pub servers: Vec<Candidate>,
     pub notices: Vec<String>,
     pub connections: Vec<(Scope, Option<PathBuf>, BTreeMap<String, bool>)>,
+    pub skipped_official_memory: bool,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +164,7 @@ impl Inventory {
             source: source.to_owned(),
             name,
         };
+        let maybe_mem = entry.as_ref().is_ok_and(Entry::is_official_memory);
         let outcome =
             match entry.and_then(Entry::resolve) {
                 Ok(launch) => {
@@ -174,7 +176,12 @@ impl Inventory {
                     }
                     Outcome::Ready(launch)
                 }
-                Err(reason) => Outcome::Skipped(reason),
+                Err(reason) => {
+                    if maybe_mem {
+                        self.skipped_official_memory = true;
+                    }
+                    Outcome::Skipped(reason)
+                }
             };
         let base = alias(&origin.name);
         let mut alias = base.clone();

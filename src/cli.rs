@@ -369,10 +369,9 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
         _ => {
             writeln!(w, "{v}")?;
             if name == "csv" && !a.has("action") {
-                writeln!(
-                    w,
+                eprintln!(
                     "Use --action rows to print rows, or --action stats --column NAME for column statistics."
-                )?;
+                );
             }
         }
     }

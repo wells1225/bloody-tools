@@ -1,6 +1,6 @@
 use super::{
     super::{Server, idle, timeout},
-    bundled::{BundledTool, OfficialMatch, match_official},
+    bundled::{BundledTool, OfficialMatch, ToolId, match_official},
 };
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
@@ -252,6 +252,10 @@ fn is_npx(path: &Path) -> bool {
 pub(super) const SELF_LAUNCH: &str = "Brisk cannot launch itself";
 
 impl Entry {
+    pub fn is_official_memory(&self) -> bool {
+        match_official(&self.command, &self.args).is_some_and(|m| m.tool_id == ToolId::Memory)
+    }
+
     pub fn variables(&self) -> BTreeMap<String, bool> {
         let mut names = BTreeMap::new();
         for var in &self.env_vars {

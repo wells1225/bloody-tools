@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sources::{Candidate, Inventory, Outcome};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -205,6 +205,8 @@ struct Prepared {
 #[allow(clippy::too_many_arguments)]
 fn prepare_candidate(
     candidate: &Candidate,
+    root: &Path,
+    skipped_official_memory: bool,
     bundled_dir: Option<&Path>,
     interactive: bool,
     own_tools: bool,
@@ -222,7 +224,7 @@ fn prepare_candidate(
             return Ok(None);
         };
         if tool.id == ToolId::Memory {
-            match plan_memory_notes(false, false) {
+            match plan_memory_notes(false, false, &[], &[root], skipped_official_memory) {
                 NotesDecision::Ready {
                     plan,
                     notices: extra,
@@ -280,45 +282,62 @@ fn prepare_candidate(
 
         if want_switch {
             match tool.id {
-                ToolId::Memory => match plan_memory_notes(true, has_mem_env) {
-                    NotesDecision::Ready {
-                        plan,
-                        notices: extra,
-                    } => {
-                        let mut args = vec![];
-                        if let Some(file) = &plan.file {
-                            args.push("--file".into());
-                            args.push(sources::client_path(file).display().to_string());
-                        }
-                        for n in extra {
-                            if !json {
-                                writeln!(w, "{n}")?;
+                ToolId::Memory => {
+                    let mut project_dirs: Vec<&Path> = vec![root];
+                    if let Some(cwd) = orig_launch.cwd()
+                        && cwd != root
+                    {
+                        project_dirs.push(cwd);
+                    }
+                    match plan_memory_notes(
+                        true,
+                        has_mem_env,
+                        &orig_launch.env,
+                        &project_dirs,
+                        skipped_official_memory,
+                    ) {
+                        NotesDecision::Ready {
+                            plan,
+                            notices: mut extra,
+                        } => {
+                            if !interactive && has_mem_env {
+                                extra.push("Use a full path in MEMORY_FILE_PATH.".into());
                             }
-                            notices.push(n);
+                            let mut args = vec![];
+                            if let Some(file) = &plan.file {
+                                args.push("--file".into());
+                                args.push(sources::client_path(file).display().to_string());
+                            }
+                            for n in extra {
+                                if !json {
+                                    writeln!(w, "{n}")?;
+                                }
+                                notices.push(n);
+                            }
+                            let launch = Launch::bundled(
+                                tool,
+                                exe,
+                                args,
+                                orig_launch.cwd().map(Path::to_path_buf),
+                                orig_launch.env.clone(),
+                            );
+                            return Ok(Some(Prepared {
+                                launch,
+                                expected_server_name: Some(tool.server_name),
+                                notes_plan: Some(plan),
+                                fallback_launch: None,
+                                local_timezone: None,
+                            }));
                         }
-                        let launch = Launch::bundled(
-                            tool,
-                            exe,
-                            args,
-                            orig_launch.cwd().map(Path::to_path_buf),
-                            orig_launch.env.clone(),
-                        );
-                        return Ok(Some(Prepared {
-                            launch,
-                            expected_server_name: Some(tool.server_name),
-                            notes_plan: Some(plan),
-                            fallback_launch: None,
-                            local_timezone: None,
-                        }));
-                    }
-                    NotesDecision::RefuseSwitch(msg) => {
-                        if !json {
-                            writeln!(w, "{msg}")?;
+                        NotesDecision::RefuseSwitch(msg) => {
+                            if !json {
+                                writeln!(w, "{msg}")?;
+                            }
+                            notices.push(msg);
+                            // Keep the official server.
                         }
-                        notices.push(msg);
-                        // Keep the official server.
                     }
-                },
+                }
                 ToolId::Thinking => {
                     let launch = Launch::bundled(
                         tool,
@@ -576,6 +595,8 @@ pub(crate) fn run(
         if selected.contains(&candidate.alias) {
             let prepared = prepare_candidate(
                 candidate,
+                root,
+                inventory.skipped_official_memory,
                 bundled_dir.as_deref(),
                 interactive,
                 opts.own_tools,
@@ -596,10 +617,11 @@ pub(crate) fn run(
                     active_notes = prep.notes_plan;
                     first
                 } else if let Some(fallback) = prep.fallback_launch {
-                    // B5: brisk-time refused --local-timezone; keep official server and probe it.
+                    // B5: brisk-time could not start with --local-timezone; keep official server and probe it.
                     let tz_name = prep.local_timezone.as_deref().unwrap_or_default();
+                    let err_reason = row["reason"].as_str().unwrap_or("unknown error").to_owned();
                     let msg = format!(
-                        "brisk-time refused --local-timezone {tz_name}; keeping the official server."
+                        "brisk-time could not start with --local-timezone {tz_name} ({err_reason}); keeping the official server."
                     );
                     if !json {
                         writeln!(w, "{msg}")?;
@@ -692,7 +714,13 @@ pub(crate) fn run(
     if let Some(dir) = destination
         && !servers.is_empty()
     {
-        let notes_lines: Vec<String> = notes_plans.values().map(NotesPlan::display_line).collect();
+        let mut notes_lines = Vec::new();
+        for plan in notes_plans.values() {
+            let line = plan.display_line();
+            if !notes_lines.contains(&line) {
+                notes_lines.push(line);
+            }
+        }
         if interactive {
             writeln!(w, "\nWrite to {}", sources::client_path(&dir).display())?;
             for (alias, server) in &servers {
@@ -711,12 +739,18 @@ pub(crate) fn run(
             }
         }
         // B7: Only create the notes folder and copy notes AFTER the final confirmation (or --pick).
+        // Apply each distinct (source, dest) pair once so multiple official Memory entries share one commit.
         let mut commits = Vec::new();
+        let mut applied_plans: BTreeSet<(Option<PathBuf>, Option<PathBuf>)> = BTreeSet::new();
         for plan in notes_plans.values() {
+            let key = (plan.copy_from.clone(), plan.file.clone());
+            if !applied_plans.insert(key) {
+                continue;
+            }
             match NotesCommit::apply(plan) {
                 Ok(c) => commits.push(c),
                 Err(e) => {
-                    for mut c in commits {
+                    for mut c in commits.into_iter().rev() {
                         c.rollback();
                     }
                     return Err(e);
@@ -732,8 +766,8 @@ pub(crate) fn run(
         {
             Ok(pair) => pair,
             Err(e) => {
-                // B7: Roll back only what this run created; never touch pre-existing notes.
-                for mut c in commits {
+                // B7: Roll back only what this run created; never touch pre-existing or modified notes.
+                for mut c in commits.into_iter().rev() {
                     c.rollback();
                 }
                 return Err(e);

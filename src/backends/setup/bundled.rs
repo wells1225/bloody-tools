@@ -229,37 +229,59 @@ pub(super) fn default_memory_file() -> Option<PathBuf> {
         .map(|p| p.join("brisk-memory").join("memory.jsonl"))
 }
 
-fn npm_cache_customized() -> Option<&'static str> {
-    for (k, v) in env::vars_os() {
-        if let Some(name) = k.to_str()
-            && name.eq_ignore_ascii_case("npm_config_cache")
-            && !v.is_empty()
-        {
-            return Some("npm_config_cache is set");
-        }
-    }
-    let npmrc = env::var_os("NPM_CONFIG_USERCONFIG")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|h| h.join(".npmrc")));
-    if let Some(path) = npmrc {
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                        continue;
-                    }
-                    if let Some((key, val)) = trimmed.split_once('=')
-                        && key.trim().eq_ignore_ascii_case("cache")
-                        && !val.trim().is_empty()
-                    {
-                        return Some("npm cache is configured in .npmrc");
-                    }
+fn npmrc_sets_cache(path: &Path) -> Option<&'static str> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                    continue;
+                }
+                if let Some((key, val)) = trimmed.split_once('=')
+                    && key.trim().eq_ignore_ascii_case("cache")
+                    && !val.trim().is_empty()
+                {
+                    return Some("npm cache is configured in .npmrc");
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Some("cannot read .npmrc"),
+            None
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some("cannot read .npmrc"),
+    }
+}
+
+fn npm_cache_customized(entry_env: &[String], project_dirs: &[&Path]) -> Option<&'static str> {
+    for name in entry_env {
+        if name.eq_ignore_ascii_case("npm_config_cache") {
+            return Some("npm_config_cache is set in the server entry");
+        }
+        if name.eq_ignore_ascii_case("npm_config_userconfig") {
+            return Some("npm_config_userconfig is set in the server entry");
+        }
+    }
+    let mut userconfig_override: Option<PathBuf> = None;
+    for (k, v) in env::vars_os() {
+        if let Some(name) = k.to_str()
+            && !v.is_empty()
+        {
+            if name.eq_ignore_ascii_case("npm_config_cache") {
+                return Some("npm_config_cache is set");
+            }
+            if name.eq_ignore_ascii_case("npm_config_userconfig") {
+                userconfig_override = Some(PathBuf::from(v));
+            }
+        }
+    }
+    let user_npmrc = userconfig_override.or_else(|| env::home_dir().map(|h| h.join(".npmrc")));
+    if let Some(path) = user_npmrc
+        && let Some(why) = npmrc_sets_cache(&path)
+    {
+        return Some(why);
+    }
+    for dir in project_dirs {
+        if let Some(why) = npmrc_sets_cache(&dir.join(".npmrc")) {
+            return Some(why);
         }
     }
     None
@@ -284,8 +306,11 @@ struct NpmNotes {
     json: Vec<PathBuf>,
 }
 
-fn scan_npm_memory_notes() -> std::result::Result<NpmNotes, String> {
-    if let Some(why) = npm_cache_customized() {
+fn scan_npm_memory_notes(
+    entry_env: &[String],
+    project_dirs: &[&Path],
+) -> std::result::Result<NpmNotes, String> {
+    if let Some(why) = npm_cache_customized(entry_env, project_dirs) {
         return Err(format!(
             "Could not check npm cache for existing Memory notes ({why}); keeping the official server. Set MEMORY_FILE_PATH to choose your notes file."
         ));
@@ -374,6 +399,9 @@ pub(super) enum NotesDecision {
 pub(super) fn plan_memory_notes(
     replacing_official: bool,
     has_memory_file_env: bool,
+    entry_env: &[String],
+    project_dirs: &[&Path],
+    skipped_official_memory: bool,
 ) -> NotesDecision {
     if has_memory_file_env {
         return NotesDecision::Ready {
@@ -391,16 +419,42 @@ pub(super) fn plan_memory_notes(
         );
     };
     if !replacing_official {
+        let mut notices = Vec::new();
+        match scan_npm_memory_notes(entry_env, project_dirs) {
+            Ok(found) => {
+                let mut all: Vec<String> = found
+                    .jsonl
+                    .iter()
+                    .chain(found.json.iter())
+                    .map(|p| client_path(p).display().to_string())
+                    .collect();
+                all.sort();
+                if !all.is_empty() {
+                    notices.push(format!(
+                        "Found existing Memory notes in npm cache ({}). Brisk will use {} unless you set MEMORY_FILE_PATH or copy those notes.",
+                        all.join(", "),
+                        client_path(&default_path).display()
+                    ));
+                }
+            }
+            Err(_) if skipped_official_memory => {
+                notices.push(format!(
+                    "Could not check npm cache for existing Memory notes; Brisk will use {} unless you set MEMORY_FILE_PATH.",
+                    client_path(&default_path).display()
+                ));
+            }
+            Err(_) => {}
+        }
         return NotesDecision::Ready {
             plan: NotesPlan {
                 file: Some(default_path),
                 copy_from: None,
             },
-            notices: vec![],
+            notices,
         };
     }
 
-    let found = match scan_npm_memory_notes() {
+    let found = match scan_npm_memory_notes(entry_env, project_dirs) {
         Ok(f) => f,
         Err(msg) => return NotesDecision::RefuseSwitch(msg),
     };
@@ -416,7 +470,25 @@ pub(super) fn plan_memory_notes(
     }
     if found.jsonl.len() == 1 && found.json.is_empty() {
         let src = found.jsonl[0].clone();
-        if fs::symlink_metadata(&default_path).is_ok() {
+        if let Ok(dest_meta) = fs::symlink_metadata(&default_path) {
+            if dest_meta.is_file()
+                && let (Ok(src_bytes), Ok(dest_bytes)) = (fs::read(&src), fs::read(&default_path))
+                && src_bytes == dest_bytes
+            {
+                let notice = format!(
+                    "Memory notes at {} already match {}; using {}.",
+                    client_path(&src).display(),
+                    client_path(&default_path).display(),
+                    client_path(&default_path).display()
+                );
+                return NotesDecision::Ready {
+                    plan: NotesPlan {
+                        file: Some(default_path),
+                        copy_from: None,
+                    },
+                    notices: vec![notice],
+                };
+            }
             return NotesDecision::RefuseSwitch(format!(
                 "Found existing Memory notes in both {} and {}. Brisk will not merge them; keeping the official server. Set MEMORY_FILE_PATH to the file you want to keep.",
                 client_path(&src).display(),
@@ -457,7 +529,7 @@ pub(super) fn plan_memory_notes(
 #[derive(Default)]
 pub(super) struct NotesCommit {
     created_dir: Option<PathBuf>,
-    copied_file: Option<PathBuf>,
+    copied_file: Option<(PathBuf, Vec<u8>)>,
 }
 
 impl NotesCommit {
@@ -483,7 +555,16 @@ impl NotesCommit {
             commit.created_dir = Some(parent.to_path_buf());
         }
         if let Some(src) = &plan.copy_from {
-            let data = fs::read(src)?;
+            let data = fs::read(src).map_err(|e| {
+                commit.rollback();
+                Error::new(
+                    "io",
+                    format!(
+                        "Could not read Memory notes at {}: {e}",
+                        client_path(src).display()
+                    ),
+                )
+            })?;
             let mut opts = fs::OpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)]
@@ -493,23 +574,46 @@ impl NotesCommit {
             }
             let mut file = opts.open(dest).map_err(|e| {
                 commit.rollback();
-                Error::from(e)
+                Error::new(
+                    "io",
+                    format!(
+                        "Could not create Memory notes at {}: {e}",
+                        client_path(dest).display()
+                    ),
+                )
             })?;
             if let Err(e) = file.write_all(&data).and_then(|()| file.sync_all()) {
                 drop(file);
                 let _ = fs::remove_file(dest);
                 commit.rollback();
-                return Err(e.into());
+                return Err(Error::new(
+                    "io",
+                    format!(
+                        "Could not write Memory notes at {}: {e}",
+                        client_path(dest).display()
+                    ),
+                ));
             }
-            commit.copied_file = Some(dest.clone());
+            commit.copied_file = Some((dest.clone(), data));
         }
         Ok(commit)
     }
 
-    /// Undo ONLY what this run created (never deletes a pre-existing notes file).
+    /// Undo ONLY what this run created, and never remove a file whose content changed after copy.
     pub fn rollback(&mut self) {
-        if let Some(file) = self.copied_file.take() {
-            let _ = fs::remove_file(file);
+        if let Some((file, expected)) = self.copied_file.take() {
+            match fs::read(&file) {
+                Ok(actual) if actual == expected => {
+                    let _ = fs::remove_file(&file);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => {
+                    eprintln!(
+                        "brisk: kept modified Memory notes at {}",
+                        client_path(&file).display()
+                    );
+                }
+            }
         }
         if let Some(dir) = self.created_dir.take() {
             // fs::remove_dir removes only an empty directory.
@@ -601,5 +705,42 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn notes_commit_unreadable_src_rolls_back_dir_and_names_path() {
+        let td = tempfile::tempdir().unwrap();
+        let dest = td.path().join("brisk-memory").join("memory.jsonl");
+        let missing_src = td.path().join("missing-source.jsonl");
+        let plan = NotesPlan {
+            file: Some(dest.clone()),
+            copy_from: Some(missing_src.clone()),
+        };
+        let err = NotesCommit::apply(&plan).err().unwrap();
+        assert!(
+            err.message.contains("missing-source.jsonl"),
+            "error should name source path: {}",
+            err.message
+        );
+        assert!(
+            !dest.parent().unwrap().exists(),
+            "created dir should be rolled back on read failure"
+        );
+    }
+
+    #[test]
+    fn notes_commit_rollback_keeps_modified_file() {
+        let td = tempfile::tempdir().unwrap();
+        let src = td.path().join("src.jsonl");
+        let dest = td.path().join("brisk-memory").join("memory.jsonl");
+        fs::write(&src, b"note1\n").unwrap();
+        let plan = NotesPlan {
+            file: Some(dest.clone()),
+            copy_from: Some(src),
+        };
+        let mut commit = NotesCommit::apply(&plan).unwrap();
+        fs::write(&dest, b"note1\nnote2\n").unwrap();
+        commit.rollback();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "note1\nnote2\n");
     }
 }
