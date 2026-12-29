@@ -112,6 +112,15 @@ def main():
         sums.append(f"{checksum}  {path.name}\n")
         print(path.name, path.stat().st_size, "bytes", checksum)
     if sums:
+        for name, version in (("install.ps1", f"$version = '{VERSION}'"), ("install.sh", f"version={VERSION}")):
+            path = args.out / name
+            script = (ROOT / name).read_text(encoding="utf-8")
+            if script.splitlines().count("    " + version) != 1:
+                raise ValueError(f"Update {name} to match Cargo.toml version {VERSION}")
+            path.write_text(script, encoding="utf-8", newline="\n")
+            checksum = digest(path)
+            sums.append(f"{checksum}  {name}\n")
+            print(name, path.stat().st_size, "bytes", checksum)
         (args.out / "SHA256SUMS").write_text("".join(sums), encoding="ascii", newline="\n")
 
 
