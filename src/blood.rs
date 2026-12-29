@@ -9,9 +9,55 @@ use std::time::{Duration, Instant};
 
 pub(crate) type Programs = BTreeMap<&'static str, PathBuf>;
 
-pub(crate) fn programs(dir: Option<&Path>, root: &Path, writable: bool) -> Result<Programs> {
+#[derive(Default)]
+pub(crate) enum Browser {
+    #[default]
+    Off,
+    Bundled,
+    File(PathBuf),
+}
+
+impl Browser {
+    pub fn set(&mut self, choice: Self) -> Result<()> {
+        if !matches!(self, Self::Off) {
+            return Err(Error::invalid("Use --allow-browser or --browser FILE once"));
+        }
+        *self = choice;
+        Ok(())
+    }
+
+    pub fn resolve(&self, root: &Path, writable: bool) -> Result<Option<PathBuf>> {
+        let path = match self {
+            Self::Off => return Ok(None),
+            Self::File(path) => path.clone(),
+            Self::Bundled => bundle(root, writable)
+                .and_then(|dir| bundled_file(&dir, "blood-browser"))
+                .ok_or_else(|| Error::denied("No usable bundled Blood Browser. Install outside the writable workspace or use --browser FILE."))?,
+        };
+        external::resolve(&path, root, writable).map(Some)
+    }
+}
+
+fn bundle(root: &Path, writable: bool) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?.join("blood");
+    let meta = dir.symlink_metadata().ok()?;
+    (meta.is_dir() && !crate::workspace::is_link(&meta) && !(writable && dir.starts_with(root)))
+        .then_some(dir)
+}
+
+fn bundled_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let meta = path.symlink_metadata().ok()?;
+    (meta.is_file() && !crate::workspace::is_link(&meta)).then_some(path)
+}
+
+pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> Result<Programs> {
     let mut programs = Programs::new();
-    let Some(dir) = dir else {
+    let Some(dir) = explicit
+        .map(Path::to_path_buf)
+        .or_else(|| bundle(root, writable))
+    else {
         return Ok(programs);
     };
     if !dir.is_absolute() || !dir.is_dir() {
@@ -31,12 +77,18 @@ pub(crate) fn programs(dir: Option<&Path>, root: &Path, writable: bool) -> Resul
         ("sort", "bsort"),
         ("array", "bjq"),
     ] {
-        let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
-        if path.try_exists()? {
-            programs.insert(tool, external::resolve(&path, root, writable)?);
+        if explicit.is_some() {
+            let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+            if path.try_exists()? {
+                programs.insert(tool, external::resolve(&path, root, writable)?);
+            }
+        } else if let Some(path) = bundled_file(&dir, program)
+            && let Ok(path) = external::resolve(&path, root, writable)
+        {
+            programs.insert(tool, path);
         }
     }
-    if programs.is_empty() {
+    if explicit.is_some() && programs.is_empty() {
         return Err(Error::invalid(
             "Expected bcsv, btoml, bsort or bjq in --blood DIR",
         ));

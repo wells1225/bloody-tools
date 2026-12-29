@@ -16,14 +16,16 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk call                         Read one JSON request from stdin
        brisk rpc                          Read one JSON request per line
        brisk mcp [--full]                 Start an MCP session on stdio
-       brisk setup [--from FILE]          List existing MCP servers or choose tools interactively
+       brisk setup [--from FILE]          Print connection commands and optionally choose servers
        brisk setup --inspect NAME         Show tools on a trusted server
        brisk setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
        brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
        brisk --catalog FILE tools         List native and indexed backend tools
        brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
-       brisk --browser FILE browse URL    Render a trusted page with an absolute Blood Browser path
-       brisk --blood DIR csv FILE         Use verified Blood data tools from an absolute directory
+       brisk browse URL                   Render a trusted page with Blood Browser
+       brisk --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
+       brisk --browser FILE browse URL    Use a specific absolute browser path
+       brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).
 Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
@@ -34,7 +36,7 @@ Run brisk help grep or brisk help read for examples.";
 struct Options {
     root: Option<PathBuf>,
     catalog: Option<PathBuf>,
-    browser: Option<PathBuf>,
+    browser: crate::blood::Browser,
     blood: Option<PathBuf>,
     json: bool,
     help: bool,
@@ -62,21 +64,25 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
+            "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
             _ if matches!(name, "--root" | "--catalog" | "--browser" | "--blood") => {
+                let path = inline
+                    .map(str::to_owned)
+                    .or_else(|| it.next())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| Error::invalid(format!("Missing path for {name}")))?;
+                if name == "--browser" {
+                    o.browser.set(crate::blood::Browser::File(path.into()))?;
+                    continue;
+                }
                 let slot = match name {
                     "--root" => &mut o.root,
-                    "--browser" => &mut o.browser,
                     "--blood" => &mut o.blood,
                     _ => &mut o.catalog,
                 };
                 if slot.is_some() {
                     return Err(Error::invalid(format!("Repeated {name}")));
                 }
-                let path = inline
-                    .map(str::to_owned)
-                    .or_else(|| it.next())
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| Error::invalid(format!("Missing path for {name}")))?;
                 *slot = Some(path.into());
             }
             _ => o.words.push(s),
@@ -174,10 +180,7 @@ fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
 }
 
 fn example(tool: &Tool) -> String {
-    let mut out = match tool.access {
-        Access::Browser | Access::Blood => format!("brisk {} {}", tool.access.flag(), tool.name),
-        _ => format!("brisk {}", tool.name),
-    };
+    let mut out = format!("brisk {}", tool.name);
     let args = tool.example();
     for (index, field) in tool.fields.iter().enumerate() {
         let Some(value) = args.get(field.name) else {
@@ -229,8 +232,14 @@ fn help(
                 let arg = format!("--{}", f.name.replace('_', "-"));
                 writeln!(w, "  {arg:16} {}", f.hint)?;
             }
-            if t.access != Access::Read {
-                writeln!(w, "\nSession flag: {}", t.access.flag())?
+            match t.access {
+                Access::Read => (),
+                Access::Blood => writeln!(w, "\nUses bundled tools or --blood DIR.")?,
+                Access::Browser => writeln!(
+                    w,
+                    "\nSessions require --allow-browser or --browser FILE. Trusted pages only."
+                )?,
+                access => writeln!(w, "\nSession flag: {}", access.flag())?,
             }
             writeln!(w, "\nExample: {}", example(t))?;
         }
@@ -431,7 +440,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         root,
         permissions,
         backends,
-        o.browser.as_deref(),
+        if name == "browse" && matches!(o.browser, crate::blood::Browser::Off) {
+            &crate::blood::Browser::Bundled
+        } else {
+            &o.browser
+        },
         o.blood.as_deref(),
     )?;
     if name == "setup" {
@@ -512,9 +525,22 @@ pub fn main() -> ExitCode {
                 .map_err(|_| Error::invalid("Use UTF-8 arguments"))
         })
         .collect();
-    let result = args
-        .and_then(|v| parse(v, &mut opts))
-        .and_then(|_| dispatch(&opts, &mut out));
+    let result = args.and_then(|v| {
+        if v.is_empty() {
+            writeln!(
+                out,
+                "Brisk {VERSION} helps you and your agent search files and work with data.
+Blood inside. Rust outside.
+
+Try brisk ls to list files here.
+Run brisk setup to connect Claude Code or Codex.
+Run brisk help for all commands."
+            )?;
+            return Ok(0);
+        }
+        parse(v, &mut opts)?;
+        dispatch(&opts, &mut out)
+    });
     let code = match result {
         Ok(n) => n,
         Err(e) => {

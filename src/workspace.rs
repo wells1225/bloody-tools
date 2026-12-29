@@ -85,7 +85,7 @@ impl Workspace {
         root: &Path,
         permissions: Permissions,
         backends: crate::backends::Backends,
-        browser: Option<&Path>,
+        browser: &crate::blood::Browser,
         blood: Option<&Path>,
     ) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -93,9 +93,7 @@ impl Workspace {
             return Err(Error::invalid("The workspace root must be a directory"));
         }
         Ok(Self {
-            browser: browser
-                .map(|path| crate::external::resolve(path, &root, permissions.write))
-                .transpose()?,
+            browser: browser.resolve(&root, permissions.write)?,
             blood: crate::blood::programs(blood, &root, permissions.write)?,
             root,
             permissions,
@@ -114,6 +112,13 @@ impl Workspace {
             Access::System if p.system => Ok(()),
             Access::Browser if self.browser.is_some() => Ok(()),
             Access::Blood if self.blood.contains_key(tool.name) => Ok(()),
+            Access::Blood => Err(Error::denied(format!(
+                "{} needs its Blood program. Install the bundle outside the writable workspace or use --blood DIR at process startup.",
+                tool.name
+            ))),
+            Access::Browser => Err(Error::denied(
+                "browse requires --allow-browser or --browser FILE at process startup. Trusted pages only.",
+            )),
             other => Err(Error::denied(format!(
                 "{} requires {} at process startup",
                 tool.name,

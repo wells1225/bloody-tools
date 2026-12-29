@@ -53,11 +53,50 @@ fn global_paths_accept_inline_values_and_reject_ambiguity() {
         &["--catalog=", "tools"],
         &["--browser=", "browse"],
         &["--browser", "a", "--browser=b", "mcp"],
+        &["--allow-browser", "--browser=b", "mcp"],
+        &["--allow-browser", "--allow-browser", "rpc"],
         &["--blood=", "sort"],
         &["--blood", "a", "--blood=b", "mcp"],
     ] {
         assert_eq!(f.value(args)["error"]["code"], "invalid_argument");
     }
+}
+
+#[test]
+fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
+    use std::{env, fs, process::Command};
+    let f = Fixture::new();
+    let exe = f.0.path().join(format!("brisk{}", env::consts::EXE_SUFFIX));
+    fs::copy(support::bin(), &exe).unwrap();
+    let project = f.0.path().join("project");
+    for path in ["project/blood/btoml", "blood/bcsv", "blood/blood-browser"] {
+        f.file(&format!("{path}{}", env::consts::EXE_SUFFIX), "");
+    }
+    let run = |args: &[&str]| {
+        Command::new(&exe)
+            .current_dir(&project)
+            .env("PATH", project.join("blood"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let welcome = String::from_utf8(run(&[]).stdout).unwrap();
+    assert!(welcome.contains("brisk setup") && welcome.lines().count() <= 7);
+    let check = |args: &[&str], tool: &str| {
+        let out = run(&[args, &["--json", tool, "missing"]].concat());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        reply["error"]["code"] == "denied"
+    };
+    assert!(!check(&[], "csv"));
+    assert!(check(&[], "toml"));
+    let other = project.join("blood");
+    let flags = ["--blood", other.to_str().unwrap()];
+    assert!(check(&flags, "csv"));
+    assert!(!check(&flags, "toml"));
+    let writable = ["--root", "..", "--allow-write"];
+    assert!(run(&[&writable[..], &["ls"]].concat()).status.success());
+    assert!(check(&writable, "csv"));
+    assert!(check(&writable, "browse"));
 }
 
 #[path = "support/data_tools.rs"]
