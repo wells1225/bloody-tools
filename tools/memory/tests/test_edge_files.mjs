@@ -658,10 +658,19 @@ try {
       const iv = setInterval(() => {
         if (fs.existsSync(trigger)) {
           clearInterval(iv);
-          filler = spawn(process.execPath, ["-e", "process.stderr.write(Buffer.alloc(512 * 1024, 65))"], {
-            stdio: ["ignore", "ignore", "inherit"],
-            windowsHide: true,
-          });
+          if (process.platform === "win32") {
+            filler = spawn(process.execPath, ["-e", "process.stderr.write(Buffer.alloc(512 * 1024, 65))"], {
+              stdio: ["ignore", "ignore", "inherit"],
+              windowsHide: true,
+            });
+          } else {
+            // Use a blocking POSIX program so the shared stderr pipe stays blocking on Linux and
+            // macOS (a Node child accessing process.stderr switches the inherited fd to O_NONBLOCK).
+            const ddBin = fs.existsSync("/bin/dd") ? "/bin/dd" : "dd";
+            filler = spawn(ddBin, ["if=/dev/zero", "bs=65536", "count=64"], {
+              stdio: ["ignore", 2, "ignore"],
+            });
+          }
           fs.writeFileSync(fillerPidFile, String(filler.pid));
           setTimeout(() => fs.writeFileSync(filled, "ok"), 150);
         }
