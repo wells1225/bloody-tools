@@ -544,9 +544,10 @@ pub(crate) fn run(
                 selected.push(ready[n].alias.clone());
             }
         } else {
+            let cmd = output::shell_command()?;
             writeln!(
                 w,
-                "Run setup in a terminal to choose by number, or use --inspect NAME and then --pick NAME=TOOL."
+                "Run {cmd} setup in a terminal to choose by number, or use --inspect NAME and then --pick NAME=TOOL."
             )?;
         }
     }
@@ -554,9 +555,10 @@ pub(crate) fn run(
         .iter()
         .any(|name| !inventory.servers.iter().any(|s| s.alias == *name))
     {
-        return Err(Error::invalid(
-            "Unknown server. Use an alias from brisk setup --json",
-        ));
+        let cmd = output::shell_command()?;
+        return Err(Error::invalid(format!(
+            "Unknown server. Use an alias from {cmd} setup --json"
+        )));
     }
     let mut rows = Vec::new();
     let mut examples = Vec::new();

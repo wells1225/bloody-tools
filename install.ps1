@@ -70,6 +70,7 @@
 
     if ($installed) { Write-Output "Installed Brisk $version." }
     else { Write-Output "Brisk $version is already installed." }
+    Write-Output ('brisk is not on PATH. To run it in PowerShell, use: & "' + $dest + '\brisk.exe"')
     try {
         & "$dest\brisk.exe" setup
         if ($LASTEXITCODE -eq 0) { return }

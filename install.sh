@@ -5,7 +5,18 @@ install_brisk() {
     version=0.5.0
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) system=linux-x86_64 ;;
-        Darwin-arm64) system=macos-arm64 ;;
+        Darwin-arm64)
+            system=macos-arm64
+            mac_ver=$(sw_vers -productVersion 2>/dev/null || true)
+            mac_major=${mac_ver%%.*}
+            case "$mac_major" in
+                ''|*[!0-9]*) ;;
+                *) if [ "$mac_major" -lt 15 ]; then
+                       echo "Brisk needs macOS 15 or newer on Apple Silicon (found macOS $mac_ver)." >&2
+                       exit 1
+                   fi ;;
+            esac
+            ;;
         *) echo "Brisk needs Linux x86-64 or an Apple Silicon Mac." >&2; exit 1 ;;
     esac
     source_dir=${1:-https://github.com/wells1225/brisk/releases/download/v$version}
@@ -65,6 +76,7 @@ install_brisk() {
         fi
         echo "Brisk $version is already installed."
     fi
+    printf 'brisk is not on PATH. To run it in a terminal, use: "%s/brisk"\n' "$dest"
 
     if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
         "$dest/brisk" setup </dev/tty && return 0

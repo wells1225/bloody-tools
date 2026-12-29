@@ -2,6 +2,7 @@ use crate::catalog::{self, Access, Args, TOOLS};
 use crate::workspace::{Line, limited, line};
 use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, discovery::Index, execute};
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::io::{BufRead, Write};
 
 pub(crate) const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -291,8 +292,88 @@ impl Mcp<'_> {
     }
 }
 
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut v = 0u16;
+    for &b in &bytes[..4] {
+        let d = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        v = (v << 4) | u16::from(d);
+    }
+    Some(v)
+}
+
+/// Replace any unpaired UTF-16 surrogate escape (`\uD800`..`\uDFFF`) inside JSON strings with
+/// `\ufffd` so `serde_json` parses the request and returns a normal reply carrying the call's `id`.
+fn sanitize_lone_surrogates(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.windows(2).any(|w| w == b"\\u") {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_string {
+            if b == b'"' {
+                in_string = true;
+            }
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = false;
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'u'
+                && i + 6 <= bytes.len()
+                && let Some(cp) = hex4(&bytes[i + 2..i + 6])
+            {
+                if (0xD800..=0xDBFF).contains(&cp) {
+                    if i + 12 <= bytes.len()
+                        && bytes[i + 6] == b'\\'
+                        && bytes[i + 7] == b'u'
+                        && let Some(lo) = hex4(&bytes[i + 8..i + 12])
+                        && (0xDC00..=0xDFFF).contains(&lo)
+                    {
+                        out.extend_from_slice(&bytes[i..i + 12]);
+                        i += 12;
+                        continue;
+                    }
+                    out.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+                if (0xDC00..=0xDFFF).contains(&cp) {
+                    out.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+            }
+            out.push(b);
+            out.push(bytes[i + 1]);
+            i += 2;
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    Cow::Owned(out)
+}
+
 fn parse(bytes: &[u8]) -> Result<Value> {
-    crate::document::parse(crate::without_bom(bytes)).map_err(|e| {
+    let clean = sanitize_lone_surrogates(crate::without_bom(bytes));
+    crate::document::parse(&clean).map_err(|e| {
         if e.code == "limit" {
             e
         } else {
@@ -390,4 +471,20 @@ pub(crate) fn serve(
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lone_surrogate_escape_becomes_replacement_char_preserving_id() {
+        let raw = br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"brisk_help","arguments":{"query":"hi \ud83d there \ude00 ok \ud83d\ude00 lit \\ud83d"}}}"#;
+        let parsed = parse(raw).expect("lone surrogate should parse");
+        assert_eq!(parsed["id"], 42);
+        assert_eq!(
+            parsed["params"]["arguments"]["query"],
+            "hi \u{FFFD} there \u{FFFD} ok \u{1F600} lit \\ud83d"
+        );
+    }
 }

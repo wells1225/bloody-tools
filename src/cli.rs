@@ -366,7 +366,15 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
         _ if (name == "hash" || a.flag("raw")) && v.is_string() => {
             writeln!(w, "{}", v.as_str().unwrap())?
         }
-        _ => writeln!(w, "{v}")?,
+        _ => {
+            writeln!(w, "{v}")?;
+            if name == "csv" && !a.has("action") {
+                writeln!(
+                    w,
+                    "Use --action rows to print rows, or --action stats --column NAME for column statistics."
+                )?;
+            }
+        }
     }
     if r.truncated {
         if let Some(skip) = r.next {

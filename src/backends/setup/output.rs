@@ -129,9 +129,10 @@ impl Written {
         {
             writeln!(w, "\n{step3}")?;
         }
+        let cmd = shell_command()?;
         writeln!(
             w,
-            "\nFor settings and file paths, use --pick NAME=TOOL --json."
+            "\nFor settings and file paths, run {cmd} setup --pick NAME=TOOL --json."
         )?;
         Ok(())
     }
@@ -233,10 +234,14 @@ fn previous_count(old: &Path, new: &Path) -> Option<usize> {
 
 impl Entries {
     fn print_commands(&self, w: &mut impl Write) -> Result<()> {
-        let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
+        let where_to = if cfg!(windows) {
+            "in PowerShell"
+        } else {
+            "in your terminal"
+        };
         writeln!(
             w,
-            "\n1. Connect Brisk. Paste the commands for your client in {shell}."
+            "\n1. Connect Brisk. Paste the commands for your client {where_to}."
         )?;
         for warning in &self.warnings {
             writeln!(w, "{warning}")?;
@@ -256,9 +261,10 @@ impl Entries {
 
     pub fn print(&self, w: &mut impl Write) -> Result<()> {
         self.print_commands(w)?;
+        let cmd = shell_command()?;
         writeln!(
             w,
-            "\n2. Restart your client and ask your agent to list the files in this project with Brisk.\nFor Cursor or Claude Desktop, run setup with --json and copy the brisk entry from the Claude settings into your client's list of MCP servers."
+            "\n2. Restart your client and ask your agent to list the files in this project with Brisk.\nFor Cursor or Claude Desktop, run {cmd} setup --json and copy the \"brisk\" object from the standalone.claude JSON block into your client's list of MCP servers."
         )?;
         Ok(())
     }

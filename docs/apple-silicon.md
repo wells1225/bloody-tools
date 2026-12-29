@@ -1,8 +1,8 @@
 # Run Brisk on Apple Silicon
 
-The [Brisk 0.5.0 package](https://github.com/wells1225/brisk/releases/tag/v0.5.0) targets Apple Silicon. The four data programs and browser declare macOS 15 as their minimum. The signing and test results below refer to the 0.4.0 release on macOS 27.2.1. That release used ad hoc signatures without Apple Developer ID or notarization.
+The [Brisk package](https://github.com/wells1225/brisk/releases/latest) targets Apple Silicon and requires **macOS 15 or newer** (the included Blood programs declare macOS 15 as their minimum, and `install.sh` checks for macOS 15 before downloading).
 
-**Gatekeeper may block each executable.** Apple's signature checker verified the six binaries. Gatekeeper rejected each one in both ordinary and simulated-quarantine assessments. These were command-line policy checks. No live Internet download or Finder dialog was tested.
+**Gatekeeper may block each executable.** Release binaries use ad hoc signatures without an Apple Developer ID or notarization, so macOS Gatekeeper can reject downloaded binaries until you explicitly allow them or build from source.
 
 ## Check the download
 
