@@ -1,6 +1,6 @@
 # Prepare faster Gateway and Warden launches
 
-Use this profile when you switch often between [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway) and [Repo Warden](https://github.com/wells1225/warden). It keeps Node 26 as the runtime and builds one CommonJS file per server. Each launch verifies the inputs, starts the actual server, and checks the live MCP contract. Brisk still allows only one active specialist.
+Use this profile when you switch often between [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway) and [Repo Warden](https://github.com/wells1225/warden). It keeps Node 26 as the runtime and builds one CommonJS file per server. Each launch verifies the inputs, starts the actual server, and checks the live MCP contract. Set [`max_live`](backends.md#lifecycle-and-trust-boundaries) to 2 to keep both servers open until idle.
 
 To connect existing MCP servers without compiling them, use [`brisk setup`](setup.md). The preparation steps below apply only to Gateway and Warden. See the [Brisk 0.3.0 measurements](performance.md) for the comparison with [running the TypeScript programs directly](backends.md#speed-up-node-startup).
 

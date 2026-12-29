@@ -47,13 +47,15 @@ Set permissions in the launch arguments. An individual request cannot change the
 
 These names stay separate in compact mode so the client can ask for approval per tool. `brisk_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. Browsing and Blood data commands still require explicit absolute program paths at startup.
 
-Keep requests in one session. Group related calls to one specialist when you can. A switch closes the active specialist before the next one starts. Use the [prepared Node profile](prepare.md) for Gateway and Warden or a [private compile cache](backends.md#speed-up-node-startup) for other Node programs. Native file commands can run while a specialist waits. A page or Blood data command closes that specialist before starting its program.
+Keep requests in one session. With the default `max_live` of 1, group calls to each specialist. Switching servers or running a page or Blood data command closes the current specialist. Native file commands leave it open.
+
+For frequent switches, raise [`max_live`](backends.md#lifecycle-and-trust-boundaries). Page and data commands then leave servers open too. This uses more memory while you work. Each server closes on its own idle timer. Use the [prepared Node profile](prepare.md) for Gateway and Warden or a [private compile cache](backends.md#speed-up-node-startup) for other Node programs.
 
 Treat `--catalog` as an independent permission to start specialists. It can enable operations outside the workspace. Read [backend setup](backends.md) before adding it. Keep approvals enabled in your client. Never grant a blanket approval to an entire catalog.
 
 ## Use JSON over stdin
 
-For one request, use `brisk call` and close stdin. For repeated calls, keep `brisk rpc` open. Send one UTF-8 object per line, ending each with a newline. Brisk flushes each response. Close stdin to release the session and its current backend.
+For one request, use `brisk call` and close stdin. For repeated calls, keep `brisk rpc` open. Send one UTF-8 object per line, ending each with a newline. Brisk flushes each response. Close stdin to release the session and all open servers.
 
 On Linux, run the sample from the extracted directory.
 

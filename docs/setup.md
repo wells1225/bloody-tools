@@ -15,7 +15,9 @@ Setup never changes client settings. Finish the switch in this order.
 2. Check that you can call a selected tool through Brisk. Tool names use `alias__tool`.
 3. Keep a private copy of the original entries and their values. Then remove those entries from the client. You save memory only once the client stops launching those servers itself.
 
-Brisk closes a server when its idle time expires or you use another server. A server that keeps a login or an open page between calls is a poor fit.
+Setup sets `max_live` to the number of servers you chose, up to four. For one server it omits the setting. Keeping servers open makes switching faster and uses more memory while you work. Each server closes after its idle time. Only Brisk remains when all servers are idle.
+
+For the least memory use, set `"max_live": 1` beside `"version": 1` in the manifest and [re-index](backends.md#build-and-inspect-the-catalog). Brisk then closes the current server before starting another. A server that keeps a login or an open page between calls is a poor fit.
 
 ## Use scripts or agents
 

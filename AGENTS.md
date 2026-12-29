@@ -6,7 +6,7 @@ Brisk is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
 - Keep argument validation and execution shared across `src/cli.rs` and `src/protocol.rs`.
 - Preserve the workspace boundary in `src/workspace.rs` and the size limits in `src/lib.rs`.
 - Treat a backend catalog as trusted launch configuration. Keep registration explicit.
-- Maintain one live specialist at a time. Never retry a call that may have reached a backend.
+- Keep one specialist live by default. A catalog may raise the limit with `max_live`. Never retry a call that may have reached a backend.
 - Keep machine-specific profiles, audit records, and binaries under ignored paths.
 
 ## Checks

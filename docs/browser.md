@@ -79,6 +79,6 @@ Text formats return `data.content`. Structured formats return `data.data`. The C
 
 The engine response must fit in 1 MiB minus 4 KiB before any text truncation. Narrow the selection if a page exceeds that budget. Session responses also obey the [frame limit](commands.md#limits-and-exit-codes).
 
-Brisk validates the request before closing the current specialist. It then starts Blood Browser in a new temporary directory with a minimal environment. A page never shares a browser profile with another request. A timeout or failure ends the request without an automatic retry.
+Brisk validates the request first. With `max_live` set to 1, it closes the current specialist. Higher limits leave specialists open. Brisk starts Blood Browser in a new temporary directory with a minimal environment. A page never shares a browser profile with another request. A timeout or failure ends the request without an automatic retry.
 
 Both page and process timeouts set `error.outcome_unknown` to `true`. Any failure after the engine starts can follow a network request, even if this flag is absent. This includes missing selectors, oversized responses, and engine crashes. Check what happened before trying again.

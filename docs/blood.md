@@ -58,7 +58,7 @@ The `call` and `rpc` interfaces use the short names in [blood.jsonl](../examples
 - JSON numbers use the same representation as the built-in commands. Quote identifiers outside the signed and unsigned 64-bit integer ranges to avoid rounding.
 - The default result budget is 32 KiB. Set `--bytes` up to 131072. An oversized result returns `limit`. Brisk discards partial output.
 - Each utility gets five seconds. A nonzero exit returns `blood` with the exit status. Brisk omits tool diagnostics that might contain file data. Check the column, selector, format or program version.
-- Brisk opens the file through its workspace checks, closes any specialist, and pipes the data to the utility in a private temporary directory. The program receives no input path. Its environment contains temporary paths and, on Windows, system directory variables.
+- Brisk checks the file against the workspace and pipes its data to the utility in a private temporary directory. With `max_live` set to 1, Brisk closes the current specialist first. Higher limits leave specialists open. The program receives no input path. Its environment contains temporary paths and, on Windows, system directory variables.
 - Treat the program directory as executable code. Protect it and its parent directories. Brisk checks paths and rejects a writable workspace as a tool location. It does not authenticate the binary or sandbox CPU, memory or network access. Apply service limits on shared servers.
 
 The utilities come from [Anomaly's Blood applications](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/apps). Brisk invokes the programs directly. It never installs shims or falls back to a shell command.

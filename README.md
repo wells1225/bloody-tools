@@ -54,7 +54,7 @@ For an existing project, pass the root once. Paths inside a request are relative
 | Repeated JSON requests | `brisk rpc` | One process until EOF |
 | MCP client | `brisk mcp` | One stdio session with two default tools |
 | Client that requires a separate schema per tool | `brisk mcp --full` | One stdio session with individual names |
-| Existing specialist tools | `brisk mcp --catalog /etc/brisk/catalog.json` | One session and at most one active backend at a time |
+| Existing specialist tools | `brisk mcp --catalog /etc/brisk/catalog.json` | One open server by default. [Set `max_live`](docs/backends.md#lifecycle-and-trust-boundaries) to keep up to eight open until idle. |
 | Tabular data, configuration, and sorting | `brisk mcp --blood /opt/brisk/blood-data` | One session. Each utility exits after its reply |
 | Trusted pages | `brisk mcp --browser /opt/brisk/blood-browser` | One session. The renderer exits after each page |
 
