@@ -1,0 +1,417 @@
+#[path = "support/peer.rs"]
+mod fixture;
+
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+struct Sandbox(tempfile::TempDir);
+
+impl Sandbox {
+    fn new() -> Self {
+        let sandbox = Self(tempfile::tempdir().unwrap());
+        for dir in ["work", "claude", "codex"] {
+            fs::create_dir(sandbox.path(dir)).unwrap();
+        }
+        sandbox
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn run(&self, args: &[&str], input: &str) -> Output {
+        let bin =
+            env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());
+        let mut child = Command::new(bin)
+            .current_dir(self.0.path())
+            .env("HOME", self.0.path())
+            .env("USERPROFILE", self.0.path())
+            .env("LOCALAPPDATA", self.0.path())
+            .env("XDG_CONFIG_HOME", self.0.path())
+            .env("CLAUDE_CONFIG_DIR", self.path("claude"))
+            .env("CODEX_HOME", self.path("codex"))
+            .env("PATH", self.path("bin"))
+            .env_remove("BRISK_MISSING_TEST")
+            .args(["--root", "work"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        check_safe(&output.stdout);
+        check_safe(&output.stderr);
+        output
+    }
+
+    fn setup(&self, args: &[&str]) -> Value {
+        let output = self.run(&[&["setup", "--json"][..], args].concat(), "");
+        let result: Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        assert_eq!(output.status.success(), result["ok"], "{result}");
+        result
+    }
+}
+
+fn check_safe(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    assert!(!text.contains("SENTINEL"));
+    assert!(!text.contains("private-launch-argument"));
+}
+
+fn row<'a>(report: &'a Value, alias: &str) -> &'a Value {
+    report["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["alias"] == alias)
+        .unwrap_or_else(|| panic!("missing {alias} in {report}"))
+}
+
+fn setup_and_use() {
+    let sandbox = Sandbox::new();
+    let exe = env::current_exe().unwrap();
+    let project = sandbox.path("work");
+    let claude = json!({
+        "padding":"x".repeat(600_000),
+        "mcpServers":{
+            "My tools":{"command":exe,"args":["--peer","private-launch-argument"],"env":{"DEMO_NAME":"SENTINEL-env"}},
+            "remote":{"url":"https://user:SENTINEL-url@host","headers":{"Authorization":"SENTINEL-header"}},
+            "flag":{"command":exe,"args":["--api-key","SENTINEL-flag"]},
+            "pair":{"command":exe,"args":["OAUTH_TOKEN=SENTINEL-pair"]},
+            "prefix":{"command":exe,"args":["ghp_SENTINEL-prefix"]},
+            "credentials":{"command":exe,"args":["https://user:SENTINEL-arg@host"]},
+            "variable":{"command":exe,"args":["${VAR}"]},
+            "recursive":{"command":env!("CARGO_BIN_EXE_brisk")},
+            "bad":{"command":exe,"args":["--bad"],"env":{"BRISK_MISSING_TEST":"SENTINEL-missing"}},
+        },
+        "projects":{
+            project.to_str().unwrap():{"mcpServers":{"My tools":{"command":exe,"args":["--peer","project"]}}},
+            "unrelated":{"mcpServers":{"untrusted":{"command":exe}}}
+        }
+    }).to_string();
+    let codex = format!(
+        r#"
+[mcp_servers.same]
+command = {}
+args = ["--peer", "private-launch-argument"]
+env_vars = ["DEMO_NAME"]
+startup_timeout_sec = 12
+[mcp_servers.extra]
+command = {}
+args = ["--peer", "codex"]
+cwd = {}
+env_vars = ["B"]
+[mcp_servers.extra.env]
+A = "SENTINEL-table"
+[mcp_servers.disabled]
+enabled = false
+command = "ignored"
+[mcp_servers.http]
+url = "https://user:SENTINEL-codex@host"
+bearer_token_env_var = "NOT_FOR_STDIO"
+"#,
+        json!(exe),
+        json!(exe),
+        json!(project)
+    );
+    let local =
+        json!({"mcpServers":{"local":{"command":exe,"args":["--peer","local"]}}}).to_string();
+    let inputs = [
+        ("claude/.claude.json", claude),
+        ("codex/config.toml", codex),
+        ("work/.mcp.json", local),
+        ("malformed.json", "{SENTINEL-bad".to_string()),
+    ];
+    for (path, data) in &inputs {
+        fs::write(sandbox.path(path), data).unwrap();
+    }
+    let initial = sandbox.run(&["setup"], "1\n1\ny\n");
+    assert!(initial.status.success());
+    assert!(
+        String::from_utf8(initial.stdout)
+            .unwrap()
+            .contains("--from")
+    );
+    let list = sandbox.setup(&["--from", "malformed.json", "--from", "absent.json"]);
+    assert_eq!(list["notices"].as_array().unwrap().len(), 3);
+    assert!(!list.to_string().contains("untrusted"));
+    assert!(!list.to_string().contains("\"local\""));
+    assert_eq!(
+        row(&list, "My-tools")["origins"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(row(&list, "My-tools-2")["status"], "ready");
+    assert_eq!(row(&list, "extra")["pass_env"], json!(["A", "B"]));
+    for name in ["flag", "pair", "prefix", "credentials"] {
+        assert_eq!(row(&list, name)["reason"], "arguments may contain a secret");
+    }
+    for name in ["remote", "http", "disabled", "recursive", "variable"] {
+        assert_eq!(row(&list, name)["status"], "skipped");
+    }
+    assert_eq!(
+        row(&sandbox.setup(&["--from", "work/.mcp.json"]), "local")["status"],
+        "ready"
+    );
+    let refused = sandbox.setup(&["--pick", "My-tools=echo", "--out", "work/subdir"]);
+    assert_eq!(refused["error"]["code"], "denied");
+    assert!(!sandbox.path("work/subdir").exists());
+    let events = sandbox.path("work/events");
+    assert!(!events.exists());
+    let inspected = sandbox.setup(&["--inspect", "bad", "--inspect", "extra"]);
+    assert_eq!(inspected["ok"], false);
+    assert!(
+        row(&inspected, "bad")["reason"]
+            .as_str()
+            .unwrap()
+            .contains("BRISK_MISSING_TEST")
+    );
+    assert_eq!(
+        row(&inspected, "extra")["tools"].as_array().unwrap().len(),
+        4
+    );
+    assert!(row(&inspected, "extra")["start_ms"].is_number());
+    let hint = row(&inspected, "extra")["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "unlisted")
+        .unwrap();
+    assert_eq!(hint["readOnlyHint"], true);
+    assert_eq!(hint["destructiveHint"], false);
+    assert_eq!(
+        fs::read_to_string(&events)
+            .unwrap()
+            .matches("start")
+            .count(),
+        1
+    );
+    let args = [
+        "--out",
+        "output",
+        "--pick",
+        "My-tools=echo",
+        "--pick",
+        "extra=deny",
+    ];
+    let result = sandbox.setup(&args);
+    assert_eq!(result["ok"], true, "{result}");
+    let written = &result["written"];
+    assert_eq!(written["indexed"], 2);
+    assert_eq!(written["pass_env"], json!(["A", "B", "DEMO_NAME"]));
+    let snippet: toml::Table = toml::from_str(written["codex"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        snippet["mcp_servers"]["brisk"]["args"][0].as_str(),
+        Some("--root")
+    );
+    let catalog = written["catalog"].as_str().unwrap();
+    assert!(Path::new(catalog).is_absolute());
+    assert_eq!(written["claude"]["mcpServers"]["brisk"]["args"][3], catalog);
+    let mut original_files = Vec::new();
+    for key in ["catalog", "manifest"] {
+        let path = written[key].as_str().unwrap();
+        let bytes = fs::read(path).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("SENTINEL"));
+        let config: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(config["servers"]["My-tools"]["server_name"], "test-peer");
+        assert_eq!(
+            config["servers"]["My-tools"]["pass_env"],
+            json!(["DEMO_NAME"])
+        );
+        assert_eq!(config["servers"]["My-tools"]["allow"], json!(["echo"]));
+        original_files.push((path, bytes));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for item in [Path::new(path), Path::new(path).parent().unwrap()] {
+                assert_eq!(fs::metadata(item).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+    }
+    let partial = sandbox.setup(&[
+        "--pick",
+        "bad=echo",
+        "--pick",
+        "extra=echo",
+        "--out",
+        "partial",
+    ]);
+    assert_eq!(partial["ok"], false);
+    assert_eq!(partial["written"]["indexed"], 1);
+    let next = sandbox.setup(&args);
+    assert_eq!(next["ok"], true);
+    assert_ne!(next["written"]["catalog"], catalog);
+    for (path, bytes) in original_files {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    let run = sandbox.run(
+        &[
+            "--catalog",
+            catalog,
+            "My-tools__echo",
+            r#"{"text":"approved"}"#,
+        ],
+        "",
+    );
+    assert_eq!(run.stdout, b"approved\n");
+    assert!(
+        !sandbox
+            .run(&["--catalog", catalog, "My-tools__deny"], "")
+            .status
+            .success()
+    );
+    for (path, data) in inputs {
+        assert_eq!(fs::read(sandbox.path(path)).unwrap(), data.as_bytes());
+    }
+}
+
+fn no_partial_files() {
+    let sandbox = Sandbox::new();
+    fs::write(
+        sandbox.path("claude/.claude.json"),
+        json!({"mcpServers":{"drift":{"command":env::current_exe().unwrap(),"args":["--drift"]}}})
+            .to_string(),
+    )
+    .unwrap();
+    let result = sandbox.setup(&["--pick", "drift=echo", "--out", "new"]);
+    assert_eq!(result["error"]["code"], "backend_identity", "{result}");
+    assert_eq!(fs::read_dir(sandbox.path("new")).unwrap().count(), 0);
+    fs::write(
+        sandbox.path("claude/.claude.json"),
+        vec![b' '; 8 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    fs::write(sandbox.path("codex/config.toml"), "[SENTINEL-invalid").unwrap();
+    let list = sandbox.setup(&[]);
+    assert!(list["notices"].to_string().contains("8 MiB"));
+    assert!(list["notices"].to_string().contains("invalid TOML"));
+}
+
+fn cli_only() {
+    let sandbox = Sandbox::new();
+    for mode in ["call", "rpc"] {
+        let out = sandbox.run(&[mode], "{\"tool\":\"setup\"}\n");
+        let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(error["ok"], false);
+        let help = sandbox.run(&[mode], "{\"tool\":\"help\"}\n");
+        assert!(!String::from_utf8(help.stdout).unwrap().contains("setup"));
+    }
+    let input = r#"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-11-25"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","method":"tools/list","id":2}
+{"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"setup","arguments":{}}}
+{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"brisk_run","arguments":{"tool":"setup"}}}
+"#;
+    let out = sandbox.run(&["mcp", "--full"], input);
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(rows[1]["result"]["tools"].is_array());
+    assert!(!rows[1].to_string().contains("setup"));
+    for row in [&rows[2], &rows[3]] {
+        assert!(row["error"].is_object() || row["result"]["isError"] == true);
+    }
+}
+
+fn launchers() {
+    let sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let exe = env::current_exe().unwrap();
+    let uvx = bin.join(format!("uvx{}", env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&exe, &uvx).unwrap();
+    #[cfg(windows)]
+    {
+        fs::copy(&exe, &uvx).unwrap();
+        fs::copy(&exe, bin.join("node.exe")).unwrap();
+        fs::create_dir_all(bin.join("node_modules/npm/bin")).unwrap();
+        for file in [
+            "node_modules/npm/bin/npx-cli.js",
+            "npx.cmd",
+            "other.cmd",
+            "script.ps1",
+            "other.bat",
+        ] {
+            fs::write(bin.join(file), "").unwrap();
+        }
+    }
+    let config = json!({"mcpServers":{
+        "runner":{"command":"uvx","args":["--peer"]},
+        "npm":{"command":"npx","args":["-y","demo"]},
+        "cmd":{"command":"cmd","args":["/c","npx","-y","demo"]},
+        "named":{"command":"npx.cmd","args":["-y","demo"]},
+        "shell":{"command":"cmd.exe","args":["/c","other.cmd"]},
+        "script":{"command":"script.ps1"},
+        "bat":{"command":"other.bat"},
+        "other":{"command":"other.cmd"}
+    }});
+    fs::write(sandbox.path("claude/.claude.json"), config.to_string()).unwrap();
+    let result = sandbox.setup(&["--pick", "runner=echo"]);
+    assert_eq!(result["ok"], true, "{result}");
+    let read_manifest = |report: &Value| -> Value {
+        serde_json::from_slice(&fs::read(report["written"]["manifest"].as_str().unwrap()).unwrap())
+            .unwrap()
+    };
+    let runner = &read_manifest(&result)["servers"]["runner"];
+    assert_eq!(runner["command"], json!(uvx));
+    assert_eq!(runner["idle_ms"], 60000);
+    assert_eq!(runner["timeout_ms"], 60000);
+    #[cfg(windows)]
+    {
+        for alias in ["shell", "script", "bat", "other"] {
+            assert_eq!(row(&result, alias)["status"], "skipped");
+        }
+        assert_eq!(row(&result, "cmd")["origins"].as_array().unwrap().len(), 3);
+        let picked = sandbox.setup(&["--pick", "cmd=echo"]);
+        assert_eq!(picked["ok"], true, "{picked}");
+        let npm = &read_manifest(&picked)["servers"]["cmd"];
+        assert_eq!(npm["command"], json!(bin.join("node.exe")));
+        assert_eq!(
+            npm["args"],
+            json!([bin.join("node_modules/npm/bin/npx-cli.js"), "-y", "demo"])
+        );
+        assert_eq!(npm["idle_ms"], 60000);
+        assert_eq!(npm["timeout_ms"], 60000);
+    }
+}
+
+fn main() {
+    match env::args().nth(1).as_deref() {
+        Some("--peer") => return fixture::peer(),
+        Some(path) if path.ends_with("npx-cli.js") => return fixture::peer(),
+        Some("--bad") => {
+            eprintln!("SENTINEL-stderr");
+            println!("SENTINEL-invalid-response");
+            return;
+        }
+        Some("--drift") => {
+            if Path::new("events").exists() {
+                fs::write("mode", "wrong").unwrap();
+            }
+            return fixture::peer();
+        }
+        _ => {}
+    }
+    setup_and_use();
+    launchers();
+    println!("ok: list, inspect, select, index, rerun, call and protect client data");
+    no_partial_files();
+    println!("ok: identity drift, rollback and bounded sources");
+    cli_only();
+    println!("ok: no setup via call, rpc or mcp");
+}

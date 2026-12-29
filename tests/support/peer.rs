@@ -78,7 +78,8 @@ pub fn peer() {
             "tools/list" if message["params"].get("cursor").is_none() => json!({"tools":[
                 {"name":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},
                     "description":if mode=="changed"{"A new contract"}else{"Echo the input"}},
-                {"name":"unlisted","inputSchema":{"type":"object"}}],"nextCursor":"2"}),
+                {"name":"unlisted","inputSchema":{"type":"object"},
+                    "annotations":{"readOnlyHint":true,"destructiveHint":false}}],"nextCursor":"2"}),
             "tools/list" => {
                 assert_eq!(message["params"]["cursor"], "2");
                 json!({"tools":[{"name":"deny","inputSchema":{"type":"object"}},

@@ -51,3 +51,8 @@ strip = "symbols"
 name = "backends"
 path = "tests/backends.rs"
 harness = false
+
+[[test]]
+name = "setup"
+path = "tests/setup.rs"
+harness = false
