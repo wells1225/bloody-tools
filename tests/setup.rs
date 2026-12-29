@@ -232,6 +232,9 @@ fn text_descriptions() {
             .any(|line| line.ends_with(&format!("Read {}…", "猫".repeat(95))))
     );
     let report = sandbox.setup(&["--inspect", "demo"]);
+    let first = row(&report, "demo")["tools"][0]["name"].as_str().unwrap();
+    assert!(text.contains(&format!("--pick demo={first}")));
+    assert!(!text.contains("mcp add"));
     let echo = row(&report, "demo")["tools"]
         .as_array()
         .unwrap()
@@ -433,8 +436,8 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let human = sandbox.run(&[&["setup"][..], &args].concat(), "");
     assert!(human.status.success());
     let output = String::from_utf8(human.stdout).unwrap();
-    assert!(output.contains("\"mcpServers\"") && output.contains("[mcp_servers.brisk]"));
-    assert!(output.contains("DEMO_NAME") && output.contains("[mcp_servers.brisk.env]"));
+    assert!(!output.contains("\"mcpServers\"") && !output.contains("[mcp_servers.brisk]"));
+    assert!(output.contains("DEMO_NAME=REPLACE_ME"));
     assert!(
         output.find("private copy").unwrap()
             < output
@@ -462,6 +465,78 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     );
     for (path, data) in inputs {
         assert_eq!(fs::read(sandbox.path(path)).unwrap(), data.as_bytes());
+    }
+}
+
+fn keyed_servers() {
+    for (claude, codex) in [(true, false), (false, true), (true, true)] {
+        let sandbox = Sandbox::new();
+        let exe = env::current_exe().unwrap();
+        let mut servers = json!({"everything":{"command":exe,"args":["--peer"]}});
+        if claude {
+            servers["keyed"] = json!({"command":exe,"args":["--peer"],
+                "env":{"DEMO_API_KEY":"SENTINEL-original","HOME":null}});
+            servers["brisk"] = json!({"env":{"OLD_CLAUDE":"SENTINEL-old"}});
+        }
+        fs::write(
+            sandbox.path("claude/.claude.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+        if codex {
+            fs::write(
+                sandbox.path("codex/config.toml"),
+                format!(
+                    r#"
+[mcp_servers.keyed]
+command = {}
+args = ["--peer"]
+env_vars = ["HOME"]
+env = {{ DEMO_API_KEY = "SENTINEL-original" }}
+[mcp_servers.brisk.env]
+OLD_CODEX = "SENTINEL-old"
+"#,
+                    json!(exe)
+                ),
+            )
+            .unwrap();
+        }
+        let args = ["--pick", "everything=echo", "--pick", "keyed=echo"];
+        let report = sandbox.setup(&args);
+        let written = &report["written"];
+        for file in ["manifest", "catalog"] {
+            check_safe(&fs::read(written[file].as_str().unwrap()).unwrap());
+        }
+        let human = sandbox.run(&[&["setup"][..], &args].concat(), "");
+        assert!(human.status.success());
+        let output = String::from_utf8(human.stdout).unwrap();
+        for (client, flag) in [("claude", "-e"), ("codex", "--env")] {
+            let command = written[format!("{client}_command")].as_str().unwrap();
+            assert!(output.contains(command));
+            assert!(
+                command.contains(&format!("brisk {flag} 'DEMO_API_KEY=REPLACE_ME'")),
+                "{command}"
+            );
+            assert!(!command.contains("HOME=REPLACE_ME"));
+            assert_eq!(
+                command.contains("OLD_CLAUDE=REPLACE_ME"),
+                claude && client == "claude"
+            );
+            assert_eq!(
+                command.contains("OLD_CODEX=REPLACE_ME"),
+                codex && client == "codex"
+            );
+        }
+        assert!(output.find("history").unwrap() < output.find("mcp add").unwrap());
+        let step = output
+            .split_once("2. Restart")
+            .unwrap()
+            .1
+            .split_once("3. ")
+            .unwrap()
+            .0;
+        assert!(step.contains("everything__echo") && step.contains("keyed__echo"));
+        assert!(output.contains("only the servers whose tool worked"));
     }
 }
 
@@ -494,7 +569,7 @@ fn migration_commands() {
     assert!(!first.contains("mcpServers") && !first.contains("[mcp_servers"));
     let connect = first.find("1. Connect").unwrap();
     let test = first.find("2. Restart").unwrap();
-    let remove = first.find("3. Only after").unwrap();
+    let remove = first.find("3. Remove").unwrap();
     assert!(connect < test && test < remove);
     assert!(first[test..remove].contains("example__echo"));
     for command in [
@@ -803,6 +878,7 @@ fn main() {
     workspace_and_errors();
     text_descriptions();
     setup_and_use();
+    keyed_servers();
     migration_commands();
     setup_live_limit();
     launchers();
