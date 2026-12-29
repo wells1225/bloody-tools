@@ -1,7 +1,9 @@
+mod choose;
 mod launch;
+mod output;
 mod sources;
 
-use super::{Client, Request, Server, valid_name};
+use super::{Client, Manifest, Request, Server, valid_name};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,17 +11,18 @@ use sources::{Candidate, Inventory, Outcome};
 use std::{
     collections::BTreeMap,
     env,
-    io::Write,
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
 
-const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--json]
+const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--json]
 brisk setup --inspect NAME [--inspect NAME ...]
+brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...]
 
-Use the aliases in the list. Only inspect servers you trust.
-With no selections, setup lists servers.
+Use the aliases in the list. Only inspect or pick servers you trust.
+With no selections, setup lists servers. In a terminal it then asks what to start.
 Use --json to list without prompts. Setup never changes client settings.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
@@ -34,7 +37,9 @@ pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
 #[derive(Default)]
 struct Options {
     files: Vec<PathBuf>,
+    out: Option<PathBuf>,
     inspect: Vec<String>,
+    picks: BTreeMap<String, Vec<String>>,
 }
 
 impl Options {
@@ -54,9 +59,24 @@ impl Options {
             }
             match flag {
                 "--from" => opts.files.push(value.into()),
+                "--out" if opts.out.is_none() => opts.out = Some(value.into()),
                 "--inspect" => opts.inspect.push(value.into()),
+                "--pick" => {
+                    let (alias, names) =
+                        value.split_once('=').ok_or_else(|| Error::invalid(GUIDE))?;
+                    let picked = opts.picks.entry(alias.to_owned()).or_default();
+                    for name in names.split(',') {
+                        if !valid_name(name) || picked.iter().any(|s| s == name) {
+                            return Err(Error::invalid("Give a list of unique MCP tool names"));
+                        }
+                        picked.push(name.to_owned());
+                    }
+                }
                 _ => return Err(Error::invalid(GUIDE)),
             }
+        }
+        if !opts.inspect.is_empty() && !opts.picks.is_empty() {
+            return Err(Error::invalid("Use --inspect and --pick in separate runs"));
         }
         Ok(opts)
     }
@@ -206,10 +226,23 @@ fn show_tools(w: &mut impl Write, tools: &[Tool]) -> Result<()> {
 pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
     let opts = Options::parse(words)?;
     let inventory = Inventory::load(root, &opts.files);
+    let list = opts.inspect.is_empty() && opts.picks.is_empty();
+    let interactive = list && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
     if !json {
         show_list(w, &inventory)?;
     }
-    let selected = opts.inspect;
+    let mut selected = opts.inspect;
+    selected.extend(opts.picks.keys().cloned());
+    if interactive
+        && inventory
+            .servers
+            .iter()
+            .any(|s| matches!(s.outcome, Outcome::Ready(_)))
+    {
+        for n in choose::numbers(w, "trusted servers to start", inventory.servers.len())? {
+            selected.push(inventory.servers[n].alias.clone());
+        }
+    }
     if selected
         .iter()
         .any(|name| !inventory.servers.iter().any(|s| s.alias == *name))
@@ -220,6 +253,15 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     }
     let mut rows = Vec::new();
     let mut failed = false;
+    let mut manifest = Manifest {
+        version: 1,
+        servers: BTreeMap::new(),
+    };
+    let destination = if !opts.picks.is_empty() || (interactive && !selected.is_empty()) {
+        Some(output::destination(opts.out, root)?)
+    } else {
+        None
+    };
     for candidate in &inventory.servers {
         let mut row = listing(candidate);
         if selected.contains(&candidate.alias) {
@@ -231,10 +273,39 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
                 }
                 writeln!(w)?;
             }
-            if let Some(inspection) = result {
+            if let Some(mut inspection) = result {
                 if !json {
                     writeln!(w, "MCP server: {}", clean(&inspection.server.server_name))?;
-                    show_tools(w, &inspection.tools)?;
+                    if opts.picks.is_empty() {
+                        show_tools(w, &inspection.tools)?;
+                    }
+                }
+                if interactive && !inspection.tools.is_empty() {
+                    for i in choose::numbers(w, "tools", inspection.tools.len())? {
+                        inspection
+                            .server
+                            .allow
+                            .push(inspection.tools[i].name.clone());
+                    }
+                } else if let Some(picks) = opts.picks.get(&candidate.alias) {
+                    if picks
+                        .iter()
+                        .any(|name| !inspection.tools.iter().any(|t| t.name == *name))
+                    {
+                        failed = true;
+                        row["status"] = json!("failed");
+                        row["reason"] = json!("A selected tool is missing or unsupported");
+                        if !json {
+                            writeln!(w, "A selected tool is missing or unsupported")?;
+                        }
+                    } else {
+                        inspection.server.allow.clone_from(picks);
+                    }
+                }
+                if !inspection.server.allow.is_empty() {
+                    manifest
+                        .servers
+                        .insert(candidate.alias.clone(), inspection.server);
                 }
             } else {
                 failed = true;
@@ -245,11 +316,31 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
         }
         rows.push(row);
     }
+    let mut written = None;
+    if let Some(dir) = destination
+        && !manifest.servers.is_empty()
+    {
+        if interactive {
+            writeln!(w, "\nWrite to {}", dir.display())?;
+            for (alias, server) in &manifest.servers {
+                writeln!(w, "{alias} = {}", server.allow.join(", "))?;
+            }
+            if !choose::confirm(w)? {
+                writeln!(w, "Cancelled. No files written.")?;
+                return Ok(0);
+            }
+        }
+        let pair = output::write(&dir, root, &manifest, &inventory)?;
+        if !json {
+            pair.print(w)?;
+        }
+        written = Some(pair);
+    }
     if json {
         writeln!(
             w,
             "{}",
-            json!({"ok":!failed,"servers":rows,"notices":inventory.notices,
+            json!({"ok":!failed,"servers":rows,"notices":inventory.notices,"written":written,
                 "hints":"Read-only and destructive hints are claims by the server."})
         )?;
     }

@@ -16,8 +16,9 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk call                         Read one JSON request from stdin
        brisk rpc                          Read one JSON request per line
        brisk mcp [--full]                 Start an MCP session on stdio
-       brisk setup [--from FILE]          List existing MCP servers
+       brisk setup [--from FILE]          List existing MCP servers or choose tools interactively
        brisk setup --inspect NAME         Show tools on a trusted server
+       brisk setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
        brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
        brisk --catalog FILE tools         List native and indexed backend tools
        brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
