@@ -398,6 +398,11 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let next = sandbox.setup(&args);
     assert_eq!(next["ok"], true);
     assert_ne!(next["written"]["catalog"], catalog);
+    let human = sandbox.run(&[&["setup"][..], &args].concat(), "");
+    assert!(human.status.success());
+    let output = String::from_utf8(human.stdout).unwrap();
+    assert!(output.contains("\"mcpServers\"") && output.contains("[mcp_servers.brisk]"));
+    assert!(output.contains("DEMO_NAME") && output.contains("[mcp_servers.brisk.env]"));
     for (path, bytes) in original_files {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
