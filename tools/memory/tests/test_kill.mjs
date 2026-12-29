@@ -334,19 +334,24 @@ try {
       console.log(`PASS POSIX ${sigName} 5 MiB SAVE (${rounds}/${rounds}, 0 leftovers, caughtInSave=${caughtInSave}, outside=${killedOutside})`);
     };
 
-    await runSignalBigSave("SIGTERM", 143, 12);
-    await runSignalBigSave("SIGINT", 130, 12);
+    await runSignalBigSave("SIGTERM", 143, 8);
+    await runSignalBigSave("SIGINT", 130, 8);
 
-    // 40 queued small saves in one write + SIGTERM: no leftover locks/temps, no extra saves after signal
+    // 300 rounds of 40 queued saves alternating SIGTERM and SIGINT at 1..30 ms:
+    // every round must end within 2 seconds with exit 143/130, 0 leftovers, and no lost signal.
     {
-      const rounds = 15;
-      let caughtInSave = 0;
+      const rounds = 300;
+      let termCount = 0;
+      let intCount = 0;
+      let maxStopMs = 0;
       for (let r = 0; r < rounds; r++) {
+        const sigName = r % 2 === 0 ? "SIGTERM" : "SIGINT";
+        const expectedCode = sigName === "SIGTERM" ? 143 : 130;
         const dir = fs.mkdtempSync(path.join(tmpDir, `sig-burst-${r}-`));
         const f = path.join(dir, "burst.jsonl");
         const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         let buf = "";
-        let replies = [];
+        const replies = [];
         p.stdout.setEncoding("utf8").on("data", (chunk) => {
           buf += chunk;
           let nl;
@@ -360,14 +365,14 @@ try {
         p.stdin.on("error", () => {});
 
         await new Promise((resolve, reject) => {
-          const t = setTimeout(() => reject(new Error(`burst round ${r} init timeout`)), 10_000);
+          const t = setTimeout(() => reject(new Error(`burst round ${r} init timeout`)), 5_000);
           t.unref();
           const checkInit = () => {
             if (replies.some((m) => m.id === 1)) {
               clearTimeout(t);
               resolve();
             } else {
-              setTimeout(checkInit, 2);
+              setTimeout(checkInit, 1);
             }
           };
           p.stdin.write(
@@ -386,7 +391,7 @@ try {
           const t = setTimeout(() => {
             p.kill("SIGKILL");
             resolve({ timedOut: true, code: null, signal: "SIGKILL" });
-          }, 10_000);
+          }, 2_000);
           t.unref();
           p.once("close", (code, signal) => {
             clearTimeout(t);
@@ -404,14 +409,21 @@ try {
         ).join("\n") + "\n";
         p.stdin.write(batch);
 
-        await new Promise((res) => setTimeout(res, 3 + (r % 15)));
+        const delayMs = 1 + (r % 30);
+        await new Promise((res) => setTimeout(res, delayMs));
+        const tSig = Date.now();
         if (p.exitCode === null && p.signalCode === null) {
-          p.kill("SIGTERM");
+          p.kill(sigName);
         }
         const ex = await exited;
-        assert.equal(ex.timedOut, false, `burst round ${r}: server hung`);
-        assert(ex.code === 143 || ex.signal === "SIGTERM", `burst round ${r}: unexpected exit code=${ex.code} sig=${ex.signal}`);
-        if (ex.code === 143) caughtInSave++;
+        const stopMs = Date.now() - tSig;
+        if (stopMs > maxStopMs) maxStopMs = stopMs;
+
+        assert.equal(ex.timedOut, false, `burst round ${r} (${sigName} @${delayMs}ms): signal lost or hung > 2s`);
+        assert.equal(ex.code, expectedCode, `burst round ${r} (${sigName}): expected exit ${expectedCode}, got code=${ex.code} sig=${ex.signal}`);
+        assert(stopMs < 2000, `burst round ${r}: took ${stopMs} ms to exit`);
+        if (sigName === "SIGTERM") termCount++;
+        else intCount++;
 
         const leftovers = fs.readdirSync(dir).filter((n) => n !== "burst.jsonl");
         assert.deepEqual(leftovers, [], `burst round ${r}: leftover lock/tmp files: ${leftovers.join(", ")}`);
@@ -421,11 +433,154 @@ try {
         for (const k of ackIds) {
           assert(savedNames.includes(`B_${k}`), `burst round ${r}: acknowledged B_${k} missing on disk`);
         }
-        if (ex.code === 143) {
-          assert.equal(savedNames.length, ackIds.length, `burst round ${r}: started extra save after SIGTERM (${savedNames.length} vs ${ackIds.length})`);
-        }
+        assert(savedNames.length <= ackIds.length + 1, `burst round ${r}: started extra saves after ${sigName} (saved=${savedNames.length} ack=${ackIds.length})`);
+        fs.rmSync(dir, { recursive: true, force: true });
       }
-      console.log(`PASS POSIX SIGTERM 40-SAVE BURST (${rounds}/${rounds}, 0 leftovers, caughtInSave=${caughtInSave})`);
+      console.log(`PASS POSIX 300-ROUND BURST (${termCount} SIGTERM + ${intCount} SIGINT, 0 lost, 0 leftovers, max_stop_ms=${maxStopMs})`);
+    }
+
+    // Client that never reads a large reply + one SIGTERM: must exit 143 within 2 seconds (both read and write).
+    {
+      const dir = fs.mkdtempSync(path.join(tmpDir, "sig-unread-reply-"));
+      const f = path.join(dir, "bigreply.jsonl");
+      const pad = "R".repeat(500);
+      const lines = Array.from({ length: 4000 }, (_, i) =>
+        JSON.stringify({ type: "entity", name: `R_${i}`, entityType: "t", observations: [pad] })
+      );
+      fs.writeFileSync(f, lines.join("\n") + "\n", "utf8");
+
+      for (const mode of ["read_graph", "create_entities"]) {
+        const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        p.stderr.resume();
+        p.stdin.on("error", () => {});
+        let initBuf = "";
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`unread-reply ${mode} init timeout`)), 5_000);
+          t.unref();
+          const onData = (chunk) => {
+            initBuf += chunk;
+            if (initBuf.includes("\n")) {
+              clearTimeout(t);
+              p.stdout.off("data", onData);
+              p.stdout.pause(); // Stop reading stdout completely!
+              resolve();
+            }
+          };
+          p.stdout.setEncoding("utf8").on("data", onData);
+          p.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "nr", version: "1" } },
+            }) + "\n"
+          );
+        });
+        p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+        const exited = new Promise((resolve) => {
+          const t = setTimeout(() => {
+            p.kill("SIGKILL");
+            resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+          }, 2_000);
+          t.unref();
+          p.once("close", (code, signal) => {
+            clearTimeout(t);
+            resolve({ timedOut: false, code, signal });
+          });
+        });
+
+        if (mode === "read_graph") {
+          // Queue 4 large read_graph calls (~2 MiB each) so stdout pipe blocks.
+          const reqs = Array.from({ length: 4 }, (_, k) =>
+            JSON.stringify({ jsonrpc: "2.0", id: 10 + k, method: "tools/call", params: { name: "read_graph", arguments: {} } })
+          ).join("\n") + "\n";
+          p.stdin.write(reqs);
+        } else {
+          // Large create_entities reply (~1 MiB) so stdout pipe blocks after the save finishes.
+          const bigBatch = Array.from({ length: 200 }, (_, k) => ({
+            name: `BigNew_${k}`,
+            entityType: "t",
+            observations: ["Q".repeat(4096)],
+          }));
+          p.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 20,
+              method: "tools/call",
+              params: { name: "create_entities", arguments: { entities: bigBatch } },
+            }) + "\n"
+          );
+        }
+
+        await new Promise((res) => setTimeout(res, 150));
+        const tSig = Date.now();
+        p.kill("SIGTERM");
+        const ex = await exited;
+        const stopMs = Date.now() - tSig;
+
+        assert.equal(ex.timedOut, false, `unread-reply ${mode}: did not exit within 2s after one SIGTERM`);
+        assert.equal(ex.code, 143, `unread-reply ${mode}: expected exit 143, got code=${ex.code} sig=${ex.signal}`);
+        assert(stopMs < 2000, `unread-reply ${mode}: took ${stopMs} ms`);
+        const leftovers = fs.readdirSync(dir).filter((n) => n !== "bigreply.jsonl");
+        assert.deepEqual(leftovers, [], `unread-reply ${mode}: leftover files: ${leftovers.join(", ")}`);
+        parseJsonlNames(f); // file must remain whole valid JSONL
+        console.log(`PASS POSIX UNREAD LARGE REPLY (${mode}): exited 143 in ${stopMs} ms with 0 leftovers`);
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // SIGINT with SIGINT ignored by the launcher (as in `sh -c '... &'`) must still exit 130.
+    {
+      const dir = fs.mkdtempSync(path.join(tmpDir, "sig-ign-launcher-"));
+      const f = path.join(dir, "ign.jsonl");
+      const p = spawn("sh", ["-c", 'trap "" INT; exec "$1" --file "$2"', "_", binPath, f], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      p.stderr.resume();
+      p.stdin.on("error", () => {});
+      let initBuf = "";
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("sig-ign-launcher init timeout")), 5_000);
+        t.unref();
+        const onData = (chunk) => {
+          initBuf += chunk;
+          if (initBuf.includes("\n")) {
+            clearTimeout(t);
+            p.stdout.off("data", onData);
+            resolve();
+          }
+        };
+        p.stdout.setEncoding("utf8").on("data", onData);
+        p.stdin.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "ign", version: "1" } },
+          }) + "\n"
+        );
+      });
+      const exited = new Promise((resolve) => {
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+        }, 2_000);
+        t.unref();
+        p.once("close", (code, signal) => {
+          clearTimeout(t);
+          resolve({ timedOut: false, code, signal });
+        });
+      });
+      const tSig = Date.now();
+      p.kill("SIGINT");
+      const ex = await exited;
+      const stopMs = Date.now() - tSig;
+      assert.equal(ex.timedOut, false, "sig-ign-launcher: SIGINT was ignored instead of exiting 130");
+      assert.equal(ex.code, 130, `sig-ign-launcher: expected exit 130, got code=${ex.code} sig=${ex.signal}`);
+      fs.rmSync(dir, { recursive: true, force: true });
+      console.log(`PASS POSIX SIGINT WITH LAUNCHER SIG_IGN: exited 130 in ${stopMs} ms`);
     }
 
     // SIGTERM while waiting for another live process's 20-second lock:

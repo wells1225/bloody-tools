@@ -56,7 +56,7 @@ priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } {
+priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Threads, std.sys.Process, Proc } {
     let args = std.os.args()
     let cli_file = match parse_cli_args(args.view_of()) {
         .Version => {
@@ -105,7 +105,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
     }
 
     try {
-        serve_mcp(mut store)?
+        serve_mcp(move store)?
     } catch {
         mcp.Error { message, .. } => {
             warn_stderr("MCP error: ${message}")
@@ -122,7 +122,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Threads, std.sys.Process } {
     if std.os.target() is .Windows {
         provide { WinProc } {
             provide { WinProcLayer } { run_server() }

@@ -1111,11 +1111,11 @@ pub fn save_graph(
     }
 }
 
-priv fn acquire_store_lock(mut store: GraphStore, mut stop: StopWatcher) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+priv fn acquire_store_lock(mut store: GraphStore, stop: StopState) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
     require_memory_directory(store.memory_file_path)?
     let lock_path = "${store.memory_file_path}.lock"
     try {
-        acquire_lock_cached(lock_path, store.lock_options, store.hostname, store.pid, mut store.stale_lock_warns, mut stop)?
+        acquire_lock_cached(lock_path, store.lock_options, store.hostname, store.pid, mut store.stale_lock_warns, stop)?
     } catch {
         LockError { message } => fail GraphError { message: message },
     }
@@ -1145,8 +1145,8 @@ priv fn dedup_strings(items: [str]) -> Vec<str> {
     out
 }
 
-pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], mut stop: StopWatcher) -> CreateEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], stop: StopState) -> CreateEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
@@ -1182,8 +1182,8 @@ pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], mut s
     CreateEntitiesOutcome { created: move created, skipped: move skipped }
 }
 
-pub fn op_create_relations(mut store: GraphStore, requested: [RelationInput], mut stop: StopWatcher) -> CreateRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_create_relations(mut store: GraphStore, requested: [RelationInput], stop: StopState) -> CreateRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
@@ -1248,8 +1248,8 @@ priv fn first_entity_index_by_name(entities: [Entity]) -> Map<str, u64> {
     by_name
 }
 
-pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationInput], mut stop: StopWatcher) -> Vec<AddObservationResult> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationInput], stop: StopState) -> Vec<AddObservationResult> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
@@ -1289,8 +1289,8 @@ pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationI
     results
 }
 
-pub fn op_delete_entities(mut store: GraphStore, entity_names: [str], mut stop: StopWatcher) -> DeleteEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_delete_entities(mut store: GraphStore, entity_names: [str], stop: StopState) -> DeleteEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
@@ -1347,8 +1347,8 @@ pub fn count_distinct_observations(deletions: [DeleteObservationInput]) -> u64 {
     seen.len()
 }
 
-pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservationInput], mut stop: StopWatcher) -> DeleteObservationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservationInput], stop: StopState) -> DeleteObservationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
@@ -1399,8 +1399,8 @@ pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservati
     }
 }
 
-pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], mut stop: StopWatcher) -> DeleteRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
-    let held = acquire_store_lock(mut store, mut stop)?
+pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], stop: StopState) -> DeleteRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
     let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?

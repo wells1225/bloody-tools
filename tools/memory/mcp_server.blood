@@ -659,12 +659,12 @@ priv fn skipped_relations_notice(skipped: [RelationInput]) -> str {
     "Skipped ${skipped.len()} ${noun}: ${listed}. ${pron1} already in the graph, so nothing was added for ${pron2}."
 }
 
-pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: StopWatcher) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } {
+pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, stop: StopState) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
     try {
         let obj = decode_arg_object(call.arguments_raw)?
         if call.name == "create_entities" {
             let entities = decode_entities_arg(obj)?
-            let outcome = op_create_entities(mut store, entities.view_of(), mut stop)?
+            let outcome = op_create_entities(mut store, entities.view_of(), stop)?
             let arr_json = encode_entity_inputs_array(outcome.created.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = if outcome.skipped.len() > 0u64 {
@@ -676,7 +676,7 @@ pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: St
             make_tool_result(move content, structured)
         } else if call.name == "create_relations" {
             let relations = decode_relations_arg(obj)?
-            let outcome = op_create_relations(mut store, relations.view_of(), mut stop)?
+            let outcome = op_create_relations(mut store, relations.view_of(), stop)?
             let arr_json = encode_relation_inputs_array(outcome.created.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = if outcome.skipped.len() > 0u64 {
@@ -689,14 +689,14 @@ pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: St
             make_tool_result(move content, structured)
         } else if call.name == "add_observations" {
             let obs = decode_add_obs_arg(obj)?
-            let res = op_add_observations(mut store, obs.view_of(), mut stop)?
+            let res = op_add_observations(mut store, obs.view_of(), stop)?
             let arr_json = encode_add_obs_results_array(res.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = "{\"results\":${arr_json}}"
             make_tool_result(move content, structured)
         } else if call.name == "delete_entities" {
             let names = req_str_array(obj, "entityNames")?
-            let outcome = op_delete_entities(mut store, names.view_of(), mut stop)?
+            let outcome = op_delete_entities(mut store, names.view_of(), stop)?
             let message = if outcome.not_found.len() == 0u64 {
                 "Entities deleted successfully"
             } else {
@@ -708,7 +708,7 @@ pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: St
             make_tool_result(move content, structured)
         } else if call.name == "delete_observations" {
             let deletions = decode_del_obs_arg(obj)?
-            let outcome = op_delete_observations(mut store, deletions.view_of(), mut stop)?
+            let outcome = op_delete_observations(mut store, deletions.view_of(), stop)?
             let message = if outcome.deleted_count == outcome.requested {
                 "Observations deleted successfully"
             } else {
@@ -724,7 +724,7 @@ pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: St
             make_tool_result(move content, structured)
         } else if call.name == "delete_relations" {
             let relations = decode_relations_arg(obj)?
-            let outcome = op_delete_relations(mut store, relations.view_of(), mut stop)?
+            let outcome = op_delete_relations(mut store, relations.view_of(), stop)?
             let message = if outcome.deleted_count == outcome.requested {
                 "Relations deleted successfully"
             } else {
@@ -892,7 +892,58 @@ priv fn is_mutating_tool(name: str) -> bool {
         || name == "delete_relations"
 }
 
-priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line: [u8]) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { std.sys.IoError } {
+priv linear struct ServerThreadArg {
+    store: GraphStore,
+    state: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+priv fn run_signal_waiter(move watcher: std.sys.SignalWatcher, move state: std.sync.Shared<std.sync.Atomic<u64>>) needs { std.sys.Signals, std.sys.Clock, std.sys.Process } {
+    let code: u64 = loop {
+        let got: Option<std.sys.Signal> = try {
+            std.sys.Signals.wait(watcher, .None)?
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(.Term) => break STOP_STATE_TERM,
+            .Some(.Int) => break STOP_STATE_INT,
+            _ => {}
+        }
+    }
+    loop {
+        let (prev, ok) = stop_atomic_cas(state, STOP_STATE_IDLE, code)
+        if ok {
+            std.sys.Process.exit(code.to_u8())
+            break
+        }
+        if prev == STOP_STATE_SAVING {
+            let (_, ok2) = stop_atomic_cas(state, STOP_STATE_SAVING, code)
+            if ok2 {
+                while stop_atomic_load(state) == code {
+                    std.time.sleep(std.time.millis(5i64))
+                }
+                let _: Option<std.sys.Signal> = try {
+                    std.sys.Signals.wait(watcher, .Some(800_000_000u64))?
+                } catch {
+                    std.sys.IoError { .. } => Option.None,
+                }
+                std.sys.Process.exit(code.to_u8())
+                break
+            }
+            continue
+        }
+        std.sys.Process.exit(code.to_u8())
+        break
+    }
+    std.sync.Shared.release_atomic(move state)
+    try {
+        std.sys.Signals.close(move watcher)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line: [u8], stop: StopState) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
     // Strip optional trailing CR from CRLF stdio streams.
     let end = raw_line.len()
     if end > 0u64 && raw_line[end - 1u64] == 13u8 {
@@ -915,14 +966,12 @@ priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line:
         match event {
             .CallTool { call } => {
                 if !(std.os.target() is .Windows) && is_mutating_tool(call.name) {
-                    // Hold SIGTERM/SIGINT across lock + save (polling between lock-wait retries
-                    // so waiting on someone else's lock aborts immediately), then close the
-                    // watcher BEFORE flushing the reply so a second signal can terminate a
-                    // blocked stdout write.
-                    let stop = stop_watcher_open_posix()
-                    let result = handle_tool_call(mut store, call, mut stop)
+                    if stop_state_enter_saving(stop) is .Some(code) {
+                        return .Some(code)
+                    }
+                    let result = handle_tool_call(mut store, call, stop)
                     let _ = session.reply_tool(call.id, move result)
-                    let sig_exit = stop_watcher_drain_and_close(move stop)
+                    let sig_exit = stop_state_leave_saving(stop)
                     let flush_err: Option<std.sys.IoError> = try {
                         flush_outbound(mut session)?
                         Option.None
@@ -937,9 +986,7 @@ priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line:
                     }
                     return .None
                 }
-                let stop = stop_watcher_none()
-                let result = handle_tool_call(mut store, call, mut stop)
-                let _ = stop_watcher_drain_and_close(move stop)
+                let result = handle_tool_call(mut store, call, stop)
                 let _ = session.reply_tool(call.id, move result)
             }
             .ReadResource { request } => {
@@ -981,11 +1028,22 @@ priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line:
     .None
 }
 
-pub fn serve_mcp(mut store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { mcp.Error, std.sys.IoError } {
-    let catalog = build_catalog()?
-    let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
-    let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
-    let session = mcp.Session.new(move cfg, move catalog)?
+priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+    let session_opt: Option<mcp.Session> = try {
+        let catalog = build_catalog()?
+        let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
+        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    } catch {
+        mcp.Error { message, .. } => {
+            warn_stderr("MCP error: ${message}")
+            Option.None
+        }
+    }
+    let .Some(session) = move session_opt else {
+        stop_state_release(move stop)
+        return 1u8
+    }
     warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
 
     let max_buf = MAX_INBOUND_BYTES + 2u64
@@ -993,61 +1051,125 @@ pub fn serve_mcp(mut store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs,
     let chunk = std.bytes.Bytes.with_capacity(8192u64)
     let oversized_line = false
 
-    loop {
-        chunk.clear()
-        let n = std.sys.Stdio.read_in(mut chunk)?
-        if n == 0u64 {
-            if oversized_line {
-                session.reject_oversized()
-                flush_outbound(mut session)?
-            } else if pending.len() > 0u64 {
-                if dispatch_line(mut store, mut session, pending.view_of())? is .Some(code) {
-                    return code
-                }
-            }
-            break
-        }
-        let data = chunk.view_of()
-        let start = 0u64
-        let i = 0u64
-        while i < data.len() {
-            if data[i] == 10u8 {
+    let res: Result<u8, std.sys.IoError> = try {
+        let code: u8 = loop {
+            chunk.clear()
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0u64 {
                 if oversized_line {
                     session.reject_oversized()
                     flush_outbound(mut session)?
-                    oversized_line = false
-                    pending.clear()
-                } else if pending.len() == 0u64 {
-                    if dispatch_line(mut store, mut session, data[start..i])? is .Some(code) {
-                        return code
-                    }
-                } else {
-                    if pending.len() + (i - start) > max_buf {
-                        session.reject_oversized()
-                        flush_outbound(mut session)?
-                        pending.clear()
-                    } else {
-                        pending.push_bytes(data[start..i])
-                        let sig_exit = dispatch_line(mut store, mut session, pending.view_of())?
-                        pending.clear()
-                        if sig_exit is .Some(code) {
-                            return code
-                        }
+                } else if pending.len() > 0u64 {
+                    if dispatch_line(mut store, mut session, pending.view_of(), stop)? is .Some(c) {
+                        break c
                     }
                 }
-                start = i + 1u64
+                break 0u8
             }
-            i = i + 1u64
+            let data = chunk.view_of()
+            let start = 0u64
+            let i = 0u64
+            let sig_break: Option<u8> = .None
+            while i < data.len() {
+                if data[i] == 10u8 {
+                    if oversized_line {
+                        session.reject_oversized()
+                        flush_outbound(mut session)?
+                        oversized_line = false
+                        pending.clear()
+                    } else if pending.len() == 0u64 {
+                        if dispatch_line(mut store, mut session, data[start..i], stop)? is .Some(c) {
+                            sig_break = .Some(c)
+                            break
+                        }
+                    } else {
+                        if pending.len() + (i - start) > max_buf {
+                            session.reject_oversized()
+                            flush_outbound(mut session)?
+                            pending.clear()
+                        } else {
+                            pending.push_bytes(data[start..i])
+                            let sig_exit = dispatch_line(mut store, mut session, pending.view_of(), stop)?
+                            pending.clear()
+                            if sig_exit is .Some(c) {
+                                sig_break = .Some(c)
+                                break
+                            }
+                        }
+                    }
+                    start = i + 1u64
+                }
+                i = i + 1u64
+            }
+            if sig_break is .Some(c) {
+                break c
+            }
+            if start < data.len() {
+                let rem = data.len() - start
+                if oversized_line || pending.len() + rem > max_buf {
+                    oversized_line = true
+                    pending.clear()
+                } else {
+                    pending.push_bytes(data[start..data.len()])
+                }
+            }
         }
-        if start < data.len() {
-            let rem = data.len() - start
-            if oversized_line || pending.len() + rem > max_buf {
-                oversized_line = true
-                pending.clear()
+        .Ok(code)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind: kind, path: move path }),
+    }
+    stop_state_release(move stop)
+    match move res {
+        .Ok(c) => c,
+        .Err(err) => {
+            if err.kind is .BrokenPipe {
+                0u8
             } else {
-                pending.push_bytes(data[start..data.len()])
+                warn_stderr("Transport error: ${err.kind.message()}")
+                1u8
             }
         }
     }
-    0u8
+}
+
+pub fn serve_mcp(move store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Threads, std.sys.Process, Proc } fails { mcp.Error, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        return serve_mcp_loop(mut store, stop_state_none())
+    }
+    let watcher_opt: Option<std.sys.SignalWatcher> = try {
+        Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    match move watcher_opt {
+        .Some(w) => {
+            let shared = std.sync.Shared.new_atomic<u64>(STOP_STATE_IDLE)
+            let server_cell = std.sync.Shared.share(shared)
+            let arg = ServerThreadArg { store: move store, state: move server_cell }
+            let opts = std.sys.Thread.Options { name: .Some("brisk-srv"), stack_bytes: .None }
+            match std.sys.Thread.spawn(move arg, opts, { move a =>
+                let ServerThreadArg { store: st, state: sc } = move a
+                let code = serve_mcp_loop(mut st, stop_state_from_shared(move sc))
+                std.sys.Process.exit(code)
+            }) {
+                .Ok(t) => {
+                    run_signal_waiter(move w, move shared)
+                    std.sys.Thread.join(move t)
+                    0u8
+                }
+                .Err(err) => {
+                    let ServerThreadArg { store: st2, state: sc2 } = move err.arg
+                    std.sync.Shared.release_atomic(move sc2)
+                    std.sync.Shared.release_atomic(move shared)
+                    try {
+                        std.sys.Signals.close(move w)?
+                    } catch {
+                        std.sys.IoError { .. } => {},
+                    }
+                    serve_mcp_loop(mut st2, stop_state_none())
+                }
+            }
+        }
+        .None => serve_mcp_loop(mut store, stop_state_none()),
+    }
 }

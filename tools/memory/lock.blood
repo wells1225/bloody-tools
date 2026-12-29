@@ -4,7 +4,7 @@
 namespace brisk_memory
 
 @target(os: "windows")
-pub extern service WinProc {
+pub shareable extern service WinProc {
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn close(handle: u64) -> i32 = "CloseHandle";
@@ -13,7 +13,7 @@ pub extern service WinProc {
 }
 
 @target(os: "linux", os: "macos")
-pub extern service PosixProc {
+pub shareable extern service PosixProc {
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
     fn getpid() -> i32 = "getpid";
 }
@@ -53,85 +53,128 @@ pub fn warn_budget_emit(mut budget: WarnBudget, msg: str, suppressed_notice: str
     }
 }
 
-pub linear struct StopWatcher {
-    watcher: Option<std.sys.SignalWatcher>,
-    caught: Option<std.sys.Signal>,
+// --- Single-watcher POSIX signal coordination (shared atomic state only) ---
+//
+// On Linux and macOS, `serve_mcp` opens ONE `std.sys.Signals` watcher for [SIGTERM, SIGINT]
+// on the main thread BEFORE spawning the server thread (so Linux inherits the blocked signal
+// mask in both threads, and `std.sys.Signals` never crosses a thread boundary), and NEVER
+// closes that watcher while the process runs. The two threads share ONLY this single
+// `Shared<Atomic<u64>>`:
+//
+//   States:
+//     STOP_STATE_IDLE     (0)   - Waiting for input, reading notes, or flushing a normal reply.
+//     STOP_STATE_SAVING   (1)   - Mutating call is waiting for the lock, holding it, or saving.
+//     STOP_STATE_REPLYING (2)   - Save finished (or lock wait aborted) and lock is ALREADY
+//                                 released; server thread is flushing the final reply after a signal.
+//     STOP_STATE_TERM     (143) - SIGTERM caught while SAVING (or claimed IDLE).
+//     STOP_STATE_INT      (130) - SIGINT caught while SAVING (or claimed IDLE).
+//
+//   Transitions:
+//     Server thread (spawned; runs MCP stdio loop and graph ops):
+//       M1 (before acquire_lock): CAS(IDLE -> SAVING). If prev is STOP_*, _exit(prev) at once
+//                                 without taking any lock.
+//       M2 (between lock retries): load(Acquire). If STOP_*, abort wait immediately (0 files
+//                                 created, other lock untouched) and return "Nothing was saved."
+//       M3 (after release_lock):  CAS(SAVING -> IDLE). If prev is STOP_*, store(REPLYING),
+//                                 flush reply, and _exit(prev) without starting any next call.
+//     Signal thread (main thread; owns the one SignalWatcher):
+//       S0: Signals.wait(watcher, .None) in a loop (zero wakeups while idle).
+//       S1: On Term (143) or Int (130):
+//       S2: CAS(IDLE -> code). If ok: _exit(code) immediately.
+//       S3: If prev == SAVING: CAS(SAVING -> code).
+//             - If ok: wait until state != code (server moved to REPLYING after releasing lock),
+//               then Signals.wait(watcher, 800 ms) so a blocked client stdout still exits <= 1 s
+//               after the save (or immediately on a 2nd signal), then _exit(code).
+//             - If failed (server already moved SAVING -> IDLE): retry from S2.
+//       S4: If prev is REPLYING or STOP_*: _exit(code).
+//
+//   Overlapping-step check:
+//     - M1 vs S2: single CAS on IDLE. If S2 wins, M1 sees STOP_* and exits without locking.
+//       If M1 wins, S2 sees SAVING and moves to S3.
+//     - M2 vs S3: if S3 wins before M2, M2 aborts lock wait within <= retry_ms (~25-50 ms).
+//       If M2 checks before S3, next retry (or M3 after lock release) sees STOP_*.
+//     - M3 vs S3: single CAS on SAVING. If M3 wins (lock already released!), S3 retries S2,
+//       wins IDLE -> code, and exits immediately. If S3 wins, M3 sees STOP_*, sets REPLYING,
+//       flushes reply (bounded to <= 800 ms by S3), and exits code.
+//     - No Signals.close while running => zero window where a signal can be dropped.
+//     - Windows never allocates the atomic or spawns a thread (runs directly on main thread).
+
+pub const STOP_STATE_IDLE: u64 = 0u64
+pub const STOP_STATE_SAVING: u64 = 1u64
+pub const STOP_STATE_REPLYING: u64 = 2u64
+pub const STOP_STATE_TERM: u64 = 143u64
+pub const STOP_STATE_INT: u64 = 130u64
+
+pub fn stop_atomic_load(cell: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with(cell, |a: std.sync.Atomic<u64>| -> u64 {
+        a.load(std.sync.Ordering.Acquire)
+    })
 }
 
-pub fn stop_watcher_none() -> StopWatcher {
-    StopWatcher { watcher: .None, caught: .None }
+pub fn stop_atomic_store(cell: std.sync.Shared<std.sync.Atomic<u64>>, val: u64) {
+    std.sync.Shared.with(cell, |a: std.sync.Atomic<u64>| {
+        a.store(val, std.sync.Ordering.Release)
+    })
 }
 
-pub fn stop_watcher_open_posix() -> StopWatcher needs { std.sys.Signals } {
-    if std.os.target() is .Windows {
-        StopWatcher { watcher: .None, caught: .None }
+pub fn stop_atomic_cas(cell: std.sync.Shared<std.sync.Atomic<u64>>, expected: u64, desired: u64) -> (u64, bool) {
+    std.sync.Shared.with(cell, |a: std.sync.Atomic<u64>| -> (u64, bool) {
+        a.compare_exchange(expected, desired, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+    })
+}
+
+pub linear struct StopState {
+    cell: Option<std.sync.Shared<std.sync.Atomic<u64>>>,
+}
+
+pub fn stop_state_none() -> StopState {
+    StopState { cell: .None }
+}
+
+pub fn stop_state_from_shared(move cell: std.sync.Shared<std.sync.Atomic<u64>>) -> StopState {
+    StopState { cell: .Some(move cell) }
+}
+
+pub fn stop_state_is_stopping(st: StopState) -> bool {
+    if st.cell is .Some(c) {
+        let v = stop_atomic_load(c)
+        v == STOP_STATE_TERM || v == STOP_STATE_INT
     } else {
-        let w: Option<std.sys.SignalWatcher> = try {
-            Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
-        } catch {
-            std.sys.IoError { .. } => Option.None,
-        }
-        StopWatcher { watcher: move w, caught: .None }
+        false
     }
 }
 
-pub fn stop_watcher_poll(mut sw: StopWatcher) -> bool needs { std.sys.Signals } {
-    if sw.caught is .Some(_) {
-        return true
-    }
-    if sw.watcher is .Some(w) {
-        let got: Option<std.sys.Signal> = try {
-            std.sys.Signals.try_recv(w)?
-        } catch {
-            std.sys.IoError { .. } => Option.None,
-        }
-        if got is .Some(sig) {
-            sw.caught = .Some(sig)
-            return true
+/// M1: transition IDLE -> SAVING before asking for the lock. Returns `.Some(exit_code)` if a
+/// signal already claimed IDLE (caller must exit immediately without locking).
+pub fn stop_state_enter_saving(st: StopState) -> Option<u8> {
+    if st.cell is .Some(c) {
+        let (prev, ok) = stop_atomic_cas(c, STOP_STATE_IDLE, STOP_STATE_SAVING)
+        if !ok && (prev == STOP_STATE_TERM || prev == STOP_STATE_INT) {
+            return .Some(prev.to_u8())
         }
     }
-    false
+    .None
 }
 
-priv fn stop_watcher_exit_code(sig: std.sys.Signal) -> u8 {
-    match sig {
-        .Int => 130u8,
-        .Term => 143u8,
-        _ => 128u8 + sig.number().to_u8(),
+/// M3: transition SAVING -> IDLE after the lock is released (or lock wait aborted).
+/// If a signal arrived while SAVING, transitions to REPLYING so the signal thread bounds
+/// reply flushing to <= 800 ms, and returns `.Some(exit_code)`.
+pub fn stop_state_leave_saving(st: StopState) -> Option<u8> {
+    if st.cell is .Some(c) {
+        let (prev, ok) = stop_atomic_cas(c, STOP_STATE_SAVING, STOP_STATE_IDLE)
+        if !ok && (prev == STOP_STATE_TERM || prev == STOP_STATE_INT) {
+            stop_atomic_store(c, STOP_STATE_REPLYING)
+            return .Some(prev.to_u8())
+        }
     }
+    .None
 }
 
-pub fn stop_watcher_drain_and_close(move sw: StopWatcher) -> Option<u8> needs { std.sys.Signals } {
-    let StopWatcher { watcher, caught } = move sw
-    let final_sig = caught
-    match move watcher {
-        .Some(w) => {
-            loop {
-                let got: Option<std.sys.Signal> = try {
-                    std.sys.Signals.try_recv(w)?
-                } catch {
-                    std.sys.IoError { .. } => Option.None,
-                }
-                match got {
-                    .Some(sig) => {
-                        if final_sig is .None {
-                            final_sig = .Some(sig)
-                        }
-                    }
-                    .None => break,
-                }
-            }
-            try {
-                std.sys.Signals.close(move w)?
-            } catch {
-                std.sys.IoError { .. } => {},
-            }
-        }
+pub fn stop_state_release(move st: StopState) {
+    let StopState { cell } = move st
+    match move cell {
+        .Some(c) => std.sync.Shared.release_atomic(move c),
         .None => {}
-    }
-    match final_sig {
-        .Some(sig) => .Some(stop_watcher_exit_code(sig)),
-        .None => .None,
     }
 }
 
@@ -170,7 +213,7 @@ priv struct JudgedLock {
     file_id: Option<std.sys.FileId>,
 }
 
-pub service Proc {
+pub shareable service Proc {
     fn current_pid() -> u64;
     fn is_pid_alive(pid: u64) -> bool;
 }
@@ -691,16 +734,16 @@ pub fn refresh_held_lock(held: HeldLock) -> bool needs { std.sys.Fs } {
 }
 
 /// Acquire the exclusive file lock at `lock_path` using pre-cached hostname and PID.
-/// Checks `stop` between retries so SIGTERM/SIGINT while waiting for another process's lock
-/// stops waiting immediately without leaving any lock, guard, or staged file behind.
+/// Checks `stop` (shared atomic state) between retries so SIGTERM/SIGINT while waiting for
+/// another process's lock stops waiting immediately without leaving any lock, guard, or staged file.
 pub fn acquire_lock_cached(
     lock_path: str,
     opts: LockOptions,
     my_hostname: str,
     my_pid: u64,
     mut stale_warns: WarnBudget,
-    mut stop: StopWatcher,
-) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { LockError } {
+    stop: StopState,
+) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
     // Draw 24 random bytes once: 16 for the lock token, 8 for the initial stage suffix.
     let rand24 = try {
         std.sys.Random.bytes(24u64)?
@@ -718,7 +761,7 @@ pub fn acquire_lock_cached(
     let first_attempt = true
 
     loop {
-        if stop_watcher_poll(mut stop) {
+        if stop_state_is_stopping(stop) {
             fail LockError { message: "Interrupted by signal while waiting for the memory file lock ${lock_path}. Nothing was saved." }
         }
         let stage_suffix = if first_attempt {
@@ -780,7 +823,7 @@ pub fn acquire_lock_cached(
             continue
         }
 
-        if stop_watcher_poll(mut stop) {
+        if stop_state_is_stopping(stop) {
             fail LockError { message: "Interrupted by signal while waiting for the memory file lock ${lock_path}. Nothing was saved." }
         }
         if std.time.wall_ns() >= deadline_ns {
@@ -791,20 +834,20 @@ pub fn acquire_lock_cached(
 }
 
 /// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
-pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { LockError } {
+pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
     let my_hostname = try {
         std.sys.Env.hostname()?
     } catch {
         std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
     }
     let budget = WarnBudget {}
-    let stop = stop_watcher_none()
+    let stop = stop_state_none()
     let res: Result<HeldLock, LockError> = try {
-        .Ok(acquire_lock_cached(lock_path, opts, my_hostname, current_pid(), mut budget, mut stop)?)
+        .Ok(acquire_lock_cached(lock_path, opts, my_hostname, current_pid(), mut budget, stop)?)
     } catch {
         LockError { message } => .Err(LockError { message: move message }),
     }
-    let _ = stop_watcher_drain_and_close(move stop)
+    stop_state_release(move stop)
     match move res {
         .Ok(h) => h,
         .Err(e) => fail e,
