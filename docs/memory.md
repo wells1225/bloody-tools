@@ -65,36 +65,36 @@ Build requirement:
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/memory/tests/test_perf.mjs` on commit `cc1b388` (`brisk-memory.exe`, generic `--release`, `1,232,384` bytes). Memory is **private memory** of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking, median of 3 startup/idle copies). The memory saving comes from removing Node.js.
+Measured with `tools/memory/tests/test_perf.mjs` on commit `9feffd8` (`brisk-memory.exe`, generic `--release`, `1,233,920` bytes). Memory is **private memory** of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking, median of 3 startup/idle copies). The memory saving comes from removing Node.js.
 
 | Server | Ready (median) | Waiting (10 s, private) | After 5,000 calls (private) |
 | --- | ---: | ---: | ---: |
-| `brisk-memory` (Blood 0.0.23) | 16.4 ms | 2.34 MiB | 3.48 MiB (0.60 s) |
-| Official 2.2.4 (plain `node`) | 150.5 ms | 32.96 MiB | 107.07 MiB (2.59 s) |
-| Official 2.2.4 (`npx`) | 763.2 ms | 116.11 MiB | — |
+| `brisk-memory` (Blood 0.0.23) | 15.0 ms | 2.34 MiB | 3.47 MiB (0.62 s) |
+| Official 2.2.4 (plain `node`) | 146.1 ms | 33.29 MiB | 108.08 MiB (2.83 s) |
+| Official 2.2.4 (`npx`) | 745.5 ms | 115.80 MiB | — |
 
 Latency per call on Windows x64 (median / p95):
 
 | Operation | `brisk-memory` | Official (plain `node`) |
 | --- | ---: | ---: |
-| Empty file: `read_graph` | 0.06 / 0.23 ms | 0.34 / 0.81 ms |
-| Empty file: `search_nodes` | 0.07 / 0.17 ms | 0.31 / 0.43 ms |
-| Empty file: `open_nodes` | 0.06 / 0.18 ms | 0.29 / 0.54 ms |
-| Small file: `create_entities` (300 saves) | 6.05 / 7.00 ms | 3.70 / 4.23 ms |
-| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 24.85 / 27.83 ms | 36.08 / 53.67 ms |
-| 5.00 MiB file: `search(lim=10, early)` | 5.63 / 6.29 ms | 18.70 / 23.55 ms |
-| 5.00 MiB file: `search(full, 1 hit end)` | 7.48 / 10.03 ms | 19.02 / 21.85 ms |
-| 5.00 MiB file: `search(full, no hit)` | 5.90 / 6.98 ms | 19.99 / 24.17 ms |
-| 5.00 MiB file: `open_nodes(1)` | 5.50 / 5.96 ms | 17.32 / 27.25 ms |
-| 5.00 MiB file: `add_observations` (lock + save) | 18.31 / 22.44 ms | 33.05 / 38.67 ms |
+| Empty file: `read_graph` | 0.08 / 0.16 ms | 0.39 / 0.58 ms |
+| Empty file: `search_nodes` | 0.10 / 0.20 ms | 0.37 / 0.55 ms |
+| Empty file: `open_nodes` | 0.07 / 0.16 ms | 0.32 / 0.64 ms |
+| Small file: `create_entities` (300 saves) | 6.00 / 6.96 ms | 3.69 / 4.35 ms |
+| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 24.59 / 29.21 ms | 33.75 / 53.58 ms |
+| 5.00 MiB file: `search(lim=10, early)` | 5.66 / 6.61 ms | 14.05 / 21.73 ms |
+| 5.00 MiB file: `search(full, 1 hit end)` | 7.39 / 8.34 ms | 15.51 / 18.12 ms |
+| 5.00 MiB file: `search(full, no hit)` | 7.17 / 11.03 ms | 14.46 / 16.28 ms |
+| 5.00 MiB file: `open_nodes(1)` | 5.49 / 6.51 ms | 12.75 / 15.07 ms |
+| 5.00 MiB file: `add_observations` (lock + save) | 18.85 / 25.55 ms | 26.98 / 35.82 ms |
 
-On the 5.00 MiB file, walking the notes file as slices and skipping `raw_line`/extra-field copies on read-only tools also lowered single-call peak private memory (`PeakPagefileUsage`) on Windows from `21.94` to `15.94 MiB` (`read_graph`), `19.53` to `16.09 MiB` (`search_nodes`), `19.50` to `15.92 MiB` (`open_nodes`), and `24.02` to `23.07 MiB` (`add_observations`). `search_nodes` scans all-ASCII fields in place with zero per-field allocations and reuses a single scratch buffer for non-ASCII fields.
+On the 5.00 MiB file, reading lines as slices without keeping save-only copies on read-only tools also lowered single-call peak private memory (`PeakPagefileUsage`) on Windows from `21.94` to `15.94 MiB` (`read_graph`), `19.53` to `16.09 MiB` (`search_nodes`), `19.50` to `15.92 MiB` (`open_nodes`), and `24.02` to `23.07 MiB` (`add_observations`). `search_nodes` lowers each field into one reused buffer and runs the same linear-time substring search for both ASCII and non-ASCII text.
 
-Small-file saves take longer on Windows (`6.05` vs `3.70 ms`) and macOS (`1.32` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the target file so a power cut cannot leave an empty notes file (the official server skips flushing), and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
+Small-file saves take longer on Windows (`6.00` vs `3.69 ms`) and macOS (`1.32` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the target file so a power cut cannot leave an empty notes file (the official server skips flushing), and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
 
 ## Measured performance (Linux x86-64)
 
-Measured on Ubuntu x86-64 with Node 26.9.0 at commit `3b7e22b` (**private memory**). `read_graph` on the 5 MB file is equal to the official server on Linux (`52.22` vs `51.06 ms`), not faster. Full-scan search after the zero-allocation search change (`cc1b388`) is not measured yet on Linux.
+Measured on Ubuntu x86-64 with Node 26.9.0 at commit `3b7e22b` (**private memory**). `read_graph` on the 5 MB file is equal to the official server on Linux (`52.22` vs `51.06 ms`), not faster. Full-scan search after the search change (`9feffd8`) is not measured yet on Linux.
 
 | Metric | `brisk-memory` | Official 2.2.4 (plain `node`) |
 | --- | ---: | ---: |
@@ -112,7 +112,7 @@ Measured on Ubuntu x86-64 with Node 26.9.0 at commit `3b7e22b` (**private memory
 
 ## Measured performance (macOS arm64)
 
-Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3b7e22b` (**resident memory**, not directly comparable to the private-memory tables above). The macOS binary requires macOS 15. Full-scan search after the zero-allocation search change (`cc1b388`) is not measured yet on macOS.
+Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3b7e22b` (**resident memory**, not directly comparable to the private-memory tables above). The macOS binary requires macOS 15. Full-scan search after the search change (`9feffd8`) is not measured yet on macOS.
 
 | Metric | `brisk-memory` | Official 2.2.4 (plain `node`) | Official 2.2.4 (`npx`) |
 | --- | ---: | ---: | ---: |
