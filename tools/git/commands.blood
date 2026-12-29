@@ -666,57 +666,60 @@ pub fn cmd_git_show(repo_path: str, revision: str) -> str needs { std.sys.Fs, st
         fail GitErr { message: "Invalid revision: ''" }
     }
 
-    // Start 1: inspect object type (`blob`, `tree`, `commit`, or `tag`).
-    let type_raw = run_git(repo, "cat-file", ["cat-file", "-t", revision.clone()])?
-    let obj_type = decode_git_text(type_raw).trim().clone()
-
-    if obj_type == "blob" {
-        // Start 2: raw blob bytes decoded lossy UTF-8 (no newline stripped).
-        let raw = run_git(repo, "cat-file", ["cat-file", "blob", revision.clone()])?
-        return decode_git_raw(raw)
-    }
-
-    if obj_type == "tree" {
-        // Start 2: tree entries in Git's order (`name/` for subtrees).
-        let raw = run_git(repo, "ls-tree", ["ls-tree", "-z", revision.clone()])?
-        let text = decode_git_raw(raw)
-        return format_ls_tree_z(text)
-    }
-
-    // Commit or annotated tag (peeled to commit so tag-of-tree / tag-of-blob fails cleanly).
-    let commit_rev = if obj_type == "tag" {
-        "${revision}^{commit}"
-    } else {
+    // `:/text` searches commit messages and always resolves to a commit, while `git cat-file -t`
+    // rejects `:/` specs. Skip `cat-file -t` and pass directly to `git diff-tree`.
+    let commit_rev = if revision.starts_with(":/") {
         revision.clone()
+    } else {
+        // Start 1: inspect object type (`blob`, `tree`, `commit`, or `tag`).
+        let type_raw = run_git(repo, "cat-file", ["cat-file", "-t", revision.clone()])?
+        let obj_type = decode_git_text(type_raw).trim().clone()
+
+        if obj_type == "blob" {
+            // Start 2: raw blob bytes decoded lossy UTF-8 (no newline stripped).
+            let raw = run_git(repo, "cat-file", ["cat-file", "blob", revision.clone()])?
+            return decode_git_raw(raw)
+        }
+
+        if obj_type == "tree" {
+            // Start 2: tree entries in Git's order (`name/` for subtrees).
+            let raw = run_git(repo, "ls-tree", ["ls-tree", "-z", revision.clone()])?
+            let text = decode_git_raw(raw)
+            return format_ls_tree_z(text)
+        }
+
+        // Commit or annotated tag (peeled to commit so tag-of-tree / tag-of-blob fails cleanly).
+        if obj_type == "tag" {
+            "${revision}^{commit}"
+        } else {
+            revision.clone()
+        }
     }
 
-    // Start 2: header + first-parent unified patch in one git log -1 call (handles root,
-    // 1-parent, merge against parent[0] only, and empty commits cleanly).
+    // Start 2 (or 1 for `:/`): header + first-parent unified patch via plumbing `git diff-tree`.
+    // Using `diff-tree` instead of `git log` ignores porcelain display settings such as
+    // `log.showRoot=false`, `log.diffMerges=off/combined`, `diff.srcPrefix`, `diff.dstPrefix`,
+    // and `diff.interHunkContext`.
     let raw = run_git(
         repo,
-        "log",
+        "diff-tree",
         [
             "-c",
             "core.quotepath=false",
             "-c",
-            "diff.mnemonicPrefix=false",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
             "i18n.logOutputEncoding=UTF-8",
-            "log",
-            "-1",
-            "--first-parent",
-            "-m",
+            "diff-tree",
+            "--always",
+            "--root",
+            "-r",
+            "--diff-merges=first-parent",
             "--abbrev=40",
             "--full-index",
             "-M",
             "-p",
-            "--unified=3",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            "--no-show-signature",
             "--format=%H%x00%an%x00%ae%x00%ai%x00%B%x00",
             commit_rev,
         ],

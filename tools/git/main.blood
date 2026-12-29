@@ -198,47 +198,164 @@ priv fn parse_json_opt_string(b: [u8], mut at: u64) -> Option<str> fails { BadAr
     .Some(parse_json_string(b, mut at)?)
 }
 
+priv fn parse_whole_number_str(s: str, allow_plus: bool) -> i64 fails { BadArgs } {
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    let pos = 0u64
+    if n == 0u64 {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+    let neg = false
+    if b[pos] == 45u8 {
+        neg = true
+        pos = pos + 1u64
+    } else if allow_plus && b[pos] == 43u8 {
+        pos = pos + 1u64
+    }
+    let digits: Vec<u8> = []
+    let int_count = 0u64
+    while pos < n && b[pos] >= 48u8 && b[pos] <= 57u8 {
+        digits.push(b[pos] - 48u8)
+        int_count = int_count + 1u64
+        pos = pos + 1u64
+    }
+    if int_count == 0u64 {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+    let frac_count = 0u64
+    if pos < n && b[pos] == 46u8 {
+        pos = pos + 1u64
+        let fstart = pos
+        while pos < n && b[pos] >= 48u8 && b[pos] <= 57u8 {
+            digits.push(b[pos] - 48u8)
+            frac_count = frac_count + 1u64
+            pos = pos + 1u64
+        }
+        if pos == fstart {
+            fail BadArgs { message: "Input should be a valid integer" }
+        }
+    }
+    let exp = 0i64
+    if pos < n && (b[pos] == 101u8 || b[pos] == 69u8) {
+        pos = pos + 1u64
+        let exp_neg = false
+        if pos < n && b[pos] == 45u8 {
+            exp_neg = true
+            pos = pos + 1u64
+        } else if pos < n && b[pos] == 43u8 {
+            pos = pos + 1u64
+        }
+        let estart = pos
+        let eabs = 0i64
+        while pos < n && b[pos] >= 48u8 && b[pos] <= 57u8 {
+            if eabs < 1_000_000_000i64 {
+                eabs = eabs * 10i64 + (b[pos] - 48u8).to_i64()
+            }
+            pos = pos + 1u64
+        }
+        if pos == estart {
+            fail BadArgs { message: "Input should be a valid integer" }
+        }
+        exp = if exp_neg { 0i64 - eabs } else { eabs }
+    }
+    if pos != n {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+
+    // Strip leading zeros.
+    let start = 0u64
+    let dlen = digits.len()
+    while start < dlen && digits[start] == 0u8 {
+        start = start + 1u64
+    }
+    if start == dlen {
+        return 0i64
+    }
+
+    // Strip trailing zeros and adjust the decimal shift `exp - frac_count`.
+    let end = dlen
+    let trailing_zeros = 0i64
+    while end > start && digits[end - 1u64] == 0u8 {
+        end = end - 1u64
+        trailing_zeros = trailing_zeros + 1i64
+    }
+    let shift = exp - frac_count.to_i64() + trailing_zeros
+    if shift < 0i64 {
+        fail BadArgs { message: "Input should be a valid integer" }
+    }
+
+    let sig_len = (end - start).to_i64()
+    if sig_len + shift > 19i64 {
+        fail BadArgs { message: "Integer argument is out of range" }
+    }
+
+    let max_mag = if neg { 9_223_372_036_854_775_808u64 } else { 9_223_372_036_854_775_807u64 }
+    let acc = 0u64
+    let idx = start
+    while idx < end {
+        let d = digits[idx].to_u64()
+        if acc > (max_mag - d) / 10u64 {
+            fail BadArgs { message: "Integer argument is out of range" }
+        }
+        acc = acc * 10u64 + d
+        idx = idx + 1u64
+    }
+    let srem = shift
+    while srem > 0i64 {
+        if acc > max_mag / 10u64 {
+            fail BadArgs { message: "Integer argument is out of range" }
+        }
+        acc = acc * 10u64
+        srem = srem - 1i64
+    }
+    if neg {
+        if acc == 9_223_372_036_854_775_808u64 {
+            -9_223_372_036_854_775_807i64 - 1i64
+        } else {
+            0i64 - acc.to_i64()
+        }
+    } else {
+        acc.to_i64()
+    }
+}
+
+/// Parse an integer argument in JSON number or string form (`3`, `3.0`, `1e2`, `"3"`, `" 3 "`, `"3.0"`).
+/// Refuses fractional values (`3.5`), booleans (`true`/`false`), non-numeric strings (`"abc"`, `""`),
+/// null, and numbers outside signed 64-bit range.
 priv fn parse_json_int(b: [u8], mut at: u64) -> i64 fails { BadArgs } {
     skip_ws(b, mut at)
     if at >= b.len() {
         fail BadArgs { message: "Input should be a valid integer" }
     }
-    let neg = false
-    if b[at] == 45u8 {
-        neg = true
-        at = at + 1u64
+    if b[at] == 34u8 {
+        let raw_s = parse_json_string(b, mut at)?
+        let trimmed = raw_s.trim()
+        return parse_whole_number_str(trimmed, true)?
     }
     let start = at
-    let acc = 0u64
-    let overflow = false
-    while at < b.len() && b[at] >= 48u8 && b[at] <= 57u8 {
-        let d = (b[at] - 48u8).to_u64()
-        if acc > 9_223_372_036_854_775_80u64 {
-            overflow = true
+    while at < b.len() {
+        let d = b[at]
+        if (d >= 48u8 && d <= 57u8) || d == 45u8 || d == 43u8 || d == 46u8 || d == 101u8 || d == 69u8 {
+            at = at + 1u64
         } else {
-            let next = acc * 10u64 + d
-            if next > 9_223_372_036_854_775_807u64 {
-                overflow = true
-            } else {
-                acc = next
-            }
+            break
         }
-        at = at + 1u64
     }
     if at == start {
         fail BadArgs { message: "Input should be a valid integer" }
     }
-    if at < b.len() && (b[at] == 46u8 || b[at] == 101u8 || b[at] == 69u8) {
-        fail BadArgs { message: "Input should be a valid integer" }
+    let tok_bytes = std.bytes.Bytes.with_capacity(at - start)
+    let i = start
+    while i < at {
+        tok_bytes.push_byte(b[i])
+        i = i + 1u64
     }
-    if overflow {
-        fail BadArgs { message: "Integer argument is out of range" }
+    let tok = try {
+        std.bytes.Bytes.into_str(move tok_bytes)?
+    } catch {
+        std.Malformed { .. } => fail BadArgs { message: "Input should be a valid integer" },
     }
-    if neg {
-        0i64 - acc.to_i64()
-    } else {
-        acc.to_i64()
-    }
+    parse_whole_number_str(tok, false)?
 }
 
 priv fn skip_json_value(b: [u8], mut at: u64) fails { BadArgs } {

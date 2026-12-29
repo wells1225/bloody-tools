@@ -416,6 +416,29 @@ priv fn config_says_bare(git_dir: str) -> bool needs { std.sys.Fs } {
     bare
 }
 
+priv fn is_win_rooted_without_drive(p: str) -> bool {
+    if !is_windows() {
+        return false
+    }
+    let b = std.bytes.of_str(p)
+    b.len() >= 1u64 && is_sep(b[0u64]) && !(b.len() >= 2u64 && is_sep(b[1u64]))
+}
+
+priv fn extract_win_drive_prefix(cwd: str) -> Option<str> {
+    let b = std.bytes.of_str(cwd)
+    if b.len() >= 2u64 && is_ascii_alpha(b[0u64]) && b[1u64] == 58u8 {
+        return Option.Some(cwd[0u64..2u64].clone())
+    }
+    // Handle verbatim prefix `\\?\C:\...` if returned by `Fs.resolve`.
+    if b.len() >= 6u64
+        && b[0u64] == 92u8 && b[1u64] == 92u8 && b[2u64] == 63u8 && b[3u64] == 92u8
+        && is_ascii_alpha(b[4u64]) && b[5u64] == 58u8
+    {
+        return Option.Some(cwd[4u64..6u64].clone())
+    }
+    Option.None
+}
+
 /// Open a repository literally (no `~`/`$NAME` expansion, no parent-directory search),
 /// matching `_LiteralRepo(Path(repo_path).absolute(), expand_vars=False)`.
 pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
@@ -430,7 +453,12 @@ pub fn open_repo(repo_path: str) -> RepoInfo needs { std.sys.Fs, std.sys.Env } f
         } catch {
             std.sys.IoError { .. } => fail GitErr { message: "Cannot determine current working directory" },
         }
-        if repo_path.is_empty() || repo_path == "." {
+        if is_win_rooted_without_drive(repo_path) {
+            match extract_win_drive_prefix(cwd) {
+                .Some(drive) => "${drive}${repo_path}",
+                .None => repo_path.clone(),
+            }
+        } else if repo_path.is_empty() || repo_path == "." {
             cwd
         } else {
             path_join(cwd, repo_path)
