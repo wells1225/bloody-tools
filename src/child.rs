@@ -82,7 +82,7 @@ impl Managed {
     }
 
     pub fn spawn(cmd: &mut Command, #[cfg(windows)] reuse_console: bool) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
@@ -172,7 +172,7 @@ impl Managed {
     }
 
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
             // WNOWAIT pins the child's PID until its private process group is closed.
@@ -197,7 +197,7 @@ impl Managed {
         Ok(status)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn end_group(&self) {
         // Only this unreaped child's group was created by process_group(0).
         let pgid = self.child.id() as libc::pid_t;
@@ -220,7 +220,7 @@ fn millis_left(deadline: Instant) -> u32 {
 impl Drop for Managed {
     fn drop(&mut self) {
         if !self.reaped {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             self.end_group();
             let _ = self.child.kill();
             let _ = self.child.wait();
