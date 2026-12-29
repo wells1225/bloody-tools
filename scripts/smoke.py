@@ -242,6 +242,7 @@ def peer():
                                  "inputSchema": {"type": "object"}}]}
         else:
             assert method == "tools/call" and request["params"]["name"] == "project"
+            assert os.environ.get("DEMO_API_KEY") == "synthetic-value"
             result = {"content": [{"type": "text", "text": f"{Path.cwd().name} {os.getpid()}"}]}
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
@@ -306,11 +307,13 @@ def move_server(client, exe, first, second, env, shell):
     fixture = {"command": sys.executable, "args": ["-X", "utf8", "-I", "-S", str(Path(__file__).resolve()), "--peer"]}
     if client != "codex":
         config = home / ".claude.json"
+        fixture["env"] = {"DEMO_API_KEY": "synthetic-value"}
         config.write_text(json.dumps({"mcpServers": {"offline": fixture}}), encoding="utf-8")
     else:
         config = home / "config.toml"
         config.write_text("[mcp_servers.offline]\n" + "".join(
-            f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in fixture.items()), encoding="utf-8")
+            f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in fixture.items())
+            + 'env = { DEMO_API_KEY = "synthetic-value" }\n', encoding="utf-8")
 
     setup = [exe, "setup", "--pick", "offline=project", "--out", home / "catalogs"]
     for replacing in (False, True):
@@ -332,14 +335,16 @@ def move_server(client, exe, first, second, env, shell):
             run([*shell, lines[start]], first, env)
             assert "brisk" not in registrations(client, home)
             start += 1
-        assert " mcp add " in lines[start]
-        run([*shell, lines[start]], first, env)
+        assert "synthetic-value" not in output
+        assert " mcp add " in lines[start] and "DEMO_API_KEY=REPLACE_ME" in lines[start]
+        run([*shell, lines[start].replace("REPLACE_ME", "synthetic-value")], first, env)
         servers = registrations(client, home)
         assert "offline" in servers
         entry = servers["brisk"]
         assert Path(entry["command"]).samefile(exe)
+        assert entry["env"]["DEMO_API_KEY"] == "synthetic-value"
         if not replacing:
-            check_idle(entry, second, env)
+            check_idle(entry, second, {**env, **entry["env"]})
             original = entry["args"]
         else:
             assert original != entry["args"]

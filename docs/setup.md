@@ -18,9 +18,9 @@ By default, Brisk uses the working directory the client gives the server. Claude
 
 Setup never edits client settings. Run the printed commands in PowerShell on Windows or a POSIX shell on Linux or Mac.
 
-1. **Connect Brisk.** Paste only the commands for your client. A new connection applies to your user account. If Brisk is already connected, save its entry first. Paste the remove command followed by the add command. The new catalog replaces the old one. [Set the listed environment variables](#protect-credentials-and-output) if needed.
-2. **Restart and test.** Give your agent the printed request, for example, "Use `everything__echo` through Brisk. Ask me for any inputs you need."
-3. **Free memory.** Only after the tool works, save a private copy of the original entries, including environment values, headers, and tokens. Run the printed removal commands for the client you tested. Restart it so it stops launching the originals.
+1. **Connect Brisk.** Replace each `REPLACE_ME` with the value from the original entry before pasting your client's commands. Your shell may save the command in its history. To [edit settings instead](#protect-credentials-and-output), use `--json`. If Brisk is already connected, save its entry first, including its own variables. Run the remove command followed by the add command. The new catalog replaces the old one.
+2. **Restart and test.** Give your agent the printed request. It names one tool from each server you chose. If a tool fails, check the Brisk entry for an unchanged `REPLACE_ME`.
+3. **Free memory.** Save a private copy of the original entries, including environment values, headers, and tokens. In the client you tested, remove only the servers whose tool worked. Restart it so it stops launching those originals.
 
 Claude Code uses `claude mcp remove --scope user NAME` for user entries. In the project folder, use `--scope local` for local entries and `--scope project` for the project's reviewed `.mcp.json`. Codex uses `codex mcp remove NAME`. For another JSON file, merge the printed Brisk entry and remove the selected originals from the file setup names.
 
@@ -58,10 +58,10 @@ On Windows the launcher must be an `.exe`. Brisk converts `npx`, `npx.cmd`, and 
 
 ## Protect credentials and output
 
-Setup prints JSON and TOML when you need to configure environment variables. Brisk imports environment variable names into `pass_env`. It ignores the values and headers in client files. If startup fails, check for missing variables in the environment that launches Brisk.
+Use `--json` with your picks for the JSON and TOML entries. Brisk imports environment variable names into `pass_env`. It ignores the values and headers in client files. If startup fails, check for missing variables in the environment that launches Brisk.
 
 - In Claude Code, replace each `env` placeholder with the original value. Omit names that Claude Code already inherits.
-- In Codex, keep names in `env_vars` only when those variables exist where Codex runs. Copy values from original `env` tables into `[mcp_servers.brisk.env]`. Remove those names from `env_vars`.
+- The Codex add command saves the current values of forwarded variables. To keep forwarding them, edit the file and keep names in `env_vars` only when those variables exist where Codex runs. Copy values from original `env` tables into `[mcp_servers.brisk.env]`. Remove those names from `env_vars`.
 
 Review arguments before setup. The manifest and catalog store them. Brisk skips unresolved `${...}` references in commands and arguments. It also skips arguments with common secret flags, assignments, key prefixes, or credentials in URLs. This check is best effort. Keep secrets out of arguments and tool schemas.
 

@@ -28,9 +28,9 @@ The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Se
 
 1. Enter the numbers of servers you trust. Brisk starts them to list their tools.
 2. Choose which tools your agent may use. Use the range shown for all or press Enter to skip.
-3. Confirm your choices. Paste the commands for your client into the same terminal.
-4. Restart your client and give your agent the printed request.
-5. Once it works, save a private copy of the originals and run the printed removal commands to free memory.
+3. Confirm your choices. Replace each `REPLACE_ME` with the value from the original entry before pasting your client's commands. To keep values out of shell history, use `--json` and edit the settings file instead.
+4. Restart your client and give your agent the printed request to test one tool from each server.
+5. Save a private copy of the originals. Remove only the servers whose tool worked.
 
 ## Try it with your agent
 
