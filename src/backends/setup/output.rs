@@ -119,7 +119,12 @@ impl Written {
                 self.pass_env.iter().cloned().collect::<Vec<_>>().join(", ")
             )?;
         }
-        self.entries.print(w)?;
+        self.entries.print_commands(w)?;
+        writeln!(
+            w,
+            "\nOr merge one entry into your settings.\n\nClaude Code\n{:#}\n\nCodex\n{}\n",
+            self.entries.claude, self.entries.codex
+        )?;
         for step in &self.steps {
             writeln!(w, "{step}")?;
         }
@@ -156,18 +161,45 @@ fn path_arg(path: &Path) -> Result<&str> {
         .ok_or_else(|| Error::invalid("Use a UTF-8 path without control characters"))
 }
 
+pub(crate) fn shell_command() -> Result<String> {
+    let exe = env::current_exe()?;
+    if let Ok(found) = super::launch::resolve(Path::new("brisk"))
+        && same_file::is_same_file(&found, &exe).unwrap_or(false)
+        && !(cfg!(windows) && found.with_extension("ps1").exists())
+    {
+        return Ok("brisk".into());
+    }
+    let prefix = if cfg!(windows) { "& " } else { "" };
+    Ok(format!("{prefix}{}", quote(path_arg(&exe)?)))
+}
+
+fn client_command(name: &str) -> String {
+    // npm installs a .ps1 shim that Restricted PowerShell refuses to run.
+    #[cfg(windows)]
+    if let Ok(path) = super::launch::resolve(Path::new(name))
+        && path.extension().is_some_and(|ext| ext == "cmd")
+    {
+        return format!("{name}.cmd");
+    }
+    name.to_owned()
+}
+
 impl Entries {
-    pub fn print(&self, w: &mut impl Write) -> Result<()> {
+    fn print_commands(&self, w: &mut impl Write) -> Result<()> {
         let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
         writeln!(
             w,
-            "\nRun one command in {shell}, then restart your client.\n\n{}\n{}",
+            "\nPaste one command in {shell}, then restart your client.\n\nClaude Code\n{}\n\nCodex\n{}",
             self.claude_command, self.codex_command
         )?;
+        Ok(())
+    }
+
+    pub fn print(&self, w: &mut impl Write) -> Result<()> {
+        self.print_commands(w)?;
         writeln!(
             w,
-            "\nOr merge one entry into your settings.\n\nClaude Code\n{:#}\n\nCodex\n{}\n",
-            self.claude, self.codex
+            "\nFor other MCP clients, run setup with --json and use standalone.claude."
         )?;
         Ok(())
     }
@@ -217,8 +249,11 @@ pub(super) fn entries(
     Ok(Entries {
         claude,
         codex,
-        claude_command: format!("claude mcp add --scope user brisk -- {launch}"),
-        codex_command: format!("codex mcp add brisk -- {launch}"),
+        claude_command: format!(
+            "{} mcp add --scope user brisk -- {launch}",
+            client_command("claude")
+        ),
+        codex_command: format!("{} mcp add brisk -- {launch}", client_command("codex")),
     })
 }
 

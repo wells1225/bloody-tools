@@ -3,6 +3,8 @@ mod launch;
 mod output;
 mod sources;
 
+pub(crate) use output::shell_command;
+
 use super::{Client, Manifest, Request, Server, valid_name};
 use crate::{Error, Result, blood::Browser};
 use serde::{Deserialize, Serialize};
@@ -205,7 +207,7 @@ fn show_list(w: &mut impl Write, inventory: &Inventory) -> Result<()> {
         }
     }
     if inventory.servers.is_empty() {
-        writeln!(w, "No servers found.")?;
+        writeln!(w, "Brisk works without other servers.")?;
     }
     Ok(())
 }
@@ -249,7 +251,7 @@ pub(crate) fn run(
     w: &mut impl Write,
 ) -> Result<u8> {
     let opts = Options::parse(words)?;
-    let inventory = Inventory::load(root, &opts.files);
+    let inventory = Inventory::load(root, &opts.files, json);
     let list = opts.inspect.is_empty() && opts.picks.is_empty();
     let interactive = list && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
     let workspace = sources::client_path(root).to_string_lossy();

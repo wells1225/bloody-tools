@@ -146,7 +146,7 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
-fn resolve(path: &Path) -> Check<PathBuf> {
+pub(super) fn resolve(path: &Path) -> Check<PathBuf> {
     if path.is_absolute() {
         return executable(path)
             .then(|| path.to_owned())

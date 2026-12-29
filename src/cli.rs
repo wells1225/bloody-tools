@@ -532,14 +532,16 @@ pub fn main() -> ExitCode {
         .collect();
     let result = args.and_then(|v| {
         if v.is_empty() {
+            let command = backends::setup::shell_command()?;
             writeln!(
                 out,
                 "Brisk {VERSION} helps you and your agent search files and work with data.
 Blood inside. Rust outside.
 
-Try brisk ls to list files here.
-Run brisk setup to connect Claude Code or Codex.
-Run brisk help for all commands."
+List files, connect your agent, or see all commands.
+{command} ls
+{command} setup
+{command} help"
             )?;
             return Ok(0);
         }

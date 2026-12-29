@@ -179,6 +179,7 @@ impl Inventory {
         &mut self,
         name: &str,
         path: Option<PathBuf>,
+        report_missing: bool,
         parse: impl FnOnce(&mut Self, &str) -> Result<(), &'static str>,
     ) {
         let result = path
@@ -189,19 +190,21 @@ impl Inventory {
                     std::str::from_utf8(crate::without_bom(&data)).map_err(|_| "expected UTF-8")?;
                 parse(self, text)
             });
-        if let Err(reason) = result {
+        if let Err(reason) = result
+            && (report_missing || reason != "file not found")
+        {
             self.notices.push(format!("{name}: {reason}"));
         }
     }
 
-    pub fn load(root: &Path, files: &[PathBuf]) -> Self {
+    pub fn load(root: &Path, files: &[PathBuf], json: bool) -> Self {
         let mut inventory = Self::default();
         let claude = env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
             .or_else(env::home_dir)
             .map(|p| p.join(".claude.json"));
-        inventory.source("Claude Code", claude, |inv, data| {
+        inventory.source("Claude Code", claude, json, |inv, data| {
             inv.json("Claude Code (user)", data, Some(root))
         });
         let codex = env::var_os("CODEX_HOME")
@@ -211,6 +214,7 @@ impl Inventory {
         inventory.source(
             "Codex",
             codex.map(|p| p.join("config.toml")),
+            json,
             |inv, data| {
                 let config: Codex = toml::from_str(data).map_err(|_| "invalid TOML config")?;
                 for (name, CodexEntry(entry)) in config.mcp_servers {
@@ -221,7 +225,7 @@ impl Inventory {
         );
         for file in files {
             let name = file.display().to_string();
-            inventory.source(&name, Some(file.clone()), |inv, data| {
+            inventory.source(&name, Some(file.clone()), true, |inv, data| {
                 inv.json(&name, data, None)
             });
         }
