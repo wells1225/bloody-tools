@@ -55,8 +55,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
             return 0u8
         }
         .Error { message } => {
-            brisk_mcp_stdio.warn_stderr(message)
-            return 1u8
+            return brisk_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run { cli_file } => cli_file,
     }
@@ -69,8 +68,10 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         },
     }
     if raw_path.trim().is_empty() {
-        brisk_mcp_stdio.warn_stderr("A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
-        return 1u8
+        return brisk_mcp_stdio.fail_stderr(
+            "A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).",
+            1u8,
+        )
     }
 
     let store = try {
@@ -90,24 +91,19 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         }
     } catch {
         GraphError { message } => {
-            brisk_mcp_stdio.warn_stderr("Fatal error starting server: ${message}")
-            return 1u8
+            return brisk_mcp_stdio.fail_stderr("Fatal error starting server: ${message}", 1u8)
         }
     }
 
     try {
         serve_mcp(move store)?
     } catch {
-        mcp.Error { message, .. } => {
-            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
-            1u8
-        }
+        mcp.Error { message, .. } => brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8),
         std.sys.IoError { kind, .. } => {
             if kind is .BrokenPipe {
                 0u8
             } else {
-                brisk_mcp_stdio.warn_stderr("Transport error: ${kind.message()}")
-                1u8
+                brisk_mcp_stdio.fail_stderr("Transport error: ${kind.message()}", 1u8)
             }
         }
     }

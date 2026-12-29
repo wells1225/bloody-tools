@@ -28,33 +28,78 @@ priv fn lt_read_counter(path: str) -> u64 needs { std.sys.Fs } {
     }
 }
 
-priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, brisk_memory.Proc } {
+priv fn format_warn_tag(i: u64) -> str {
+    if i < 10u64 {
+        "warn-00${i}"
+    } else if i < 100u64 {
+        "warn-0${i}"
+    } else {
+        "warn-${i}"
+    }
+}
+
+priv fn lt_flush_warnings(mut budget: brisk_memory.WarnBudget, exit_code: u8) needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Process } {
+    let warns: Vec<str> = []
+    brisk_memory.warn_budget_take(mut budget, mut warns)
+    if warns.len() == 0u64 {
+        return
+    }
+    if brisk_mcp_stdio.warn_writer_start(warns[0u64]) is .Some(w) {
+        let i = 1u64
+        while i < warns.len() {
+            brisk_mcp_stdio.warn_writer_push(w, warns[i])
+            i = i + 1u64
+        }
+        brisk_mcp_stdio.warn_writer_finish(move w, exit_code)
+    }
+}
+
+priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.Process, brisk_memory.Proc } {
     let args = std.os.args()
     if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: brisk-memory-lock-test <hold|increment|refresh> <path> [args...]")
-        return 2u8
+        return brisk_mcp_stdio.fail_stderr(
+            "usage: brisk-memory-lock-test <hold|increment|refresh|warn-burst> <arg> [args...]",
+            2u8,
+        )
     }
     let cmd = args[0u64]
     let path = args[1u64]
 
+    if cmd == "warn-burst" {
+        let count = lt_parse_u64(path, 200u64)
+        if count == 0u64 {
+            return 0u8
+        }
+        let .Some(w) = brisk_mcp_stdio.warn_writer_start(format_warn_tag(0u64)) else {
+            return 1u8
+        }
+        let i = 1u64
+        while i < count {
+            brisk_mcp_stdio.warn_writer_push(w, format_warn_tag(i))
+            i = i + 1u64
+        }
+        brisk_mcp_stdio.warn_writer_finish(move w, 0u8)
+        return 0u8
+    }
+
+    let stale_warns = brisk_memory.WarnBudget {}
     if cmd == "hold" {
         let hold_ms = if args.len() > 2u64 { lt_parse_u64(args[2u64], 500u64) } else { 500u64 }
         let stale_ms = if args.len() > 3u64 { lt_parse_u64(args[3u64], 30000u64) } else { 30000u64 }
         let timeout_ms = if args.len() > 4u64 { lt_parse_u64(args[4u64], 60000u64) } else { 60000u64 }
         let opts = brisk_memory.LockOptions { stale_ms: stale_ms, timeout_ms: timeout_ms, retry_ms: 10u64 }
-        try {
-            let held = brisk_memory.acquire_lock(path, opts)?
+        let rc: u8 = try {
+            let held = brisk_memory.acquire_lock(path, opts, mut stale_warns)?
             defer brisk_memory.release_held_lock(held)
             lt_write_line("LOCKED ${brisk_memory.current_pid()}")
             std.time.sleep(std.time.millis(hold_ms.to_i64()))
             lt_write_line("RELEASING")
             0u8
         } catch {
-            brisk_memory.LockError { message } => {
-                std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                1u8
-            }
+            brisk_memory.LockError { message } => brisk_mcp_stdio.fail_stderr("LOCK_ERR: ${message}", 1u8),
         }
+        lt_flush_warnings(mut stale_warns, rc)
+        rc
     } else if cmd == "increment" {
         let count = if args.len() > 2u64 { lt_parse_u64(args[2u64], 20u64) } else { 20u64 }
         let stale_ms = if args.len() > 3u64 { lt_parse_u64(args[3u64], 30000u64) } else { 30000u64 }
@@ -62,33 +107,33 @@ priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env
         let opts = brisk_memory.LockOptions { stale_ms: stale_ms, timeout_ms: 60000u64, retry_ms: 5u64 }
         let i = 0u64
         while i < count {
-            try {
-                let held = brisk_memory.acquire_lock(lock_path, opts)?
+            let step_err: Option<str> = try {
+                let held = brisk_memory.acquire_lock(lock_path, opts, mut stale_warns)?
                 defer brisk_memory.release_held_lock(held)
                 let cur = lt_read_counter(path)
                 let next = cur + 1u64
                 try {
                     std.sys.Fs.write(path, std.bytes.of_str("${next}\n"))?
+                    .None
                 } catch {
-                    std.sys.IoError { kind, .. } => {
-                        std.sys.Stdio.eprintln("WRITE_ERR: ${kind.message()}")
-                        return 1u8
-                    }
+                    std.sys.IoError { kind, .. } => .Some("WRITE_ERR: ${kind.message()}"),
                 }
             } catch {
-                brisk_memory.LockError { message } => {
-                    std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                    return 1u8
-                }
+                brisk_memory.LockError { message } => .Some("LOCK_ERR: ${message}"),
+            }
+            if step_err is .Some(msg) {
+                lt_flush_warnings(mut stale_warns, 1u8)
+                return brisk_mcp_stdio.fail_stderr(msg, 1u8)
             }
             i = i + 1u64
         }
+        lt_flush_warnings(mut stale_warns, 0u8)
         0u8
     } else if cmd == "refresh" {
         let sleep_ms = if args.len() > 2u64 { lt_parse_u64(args[2u64], 150u64) } else { 150u64 }
         let opts = brisk_memory.LockOptions { stale_ms: 30000u64, timeout_ms: 10000u64, retry_ms: 10u64 }
-        try {
-            let held = brisk_memory.acquire_lock(path, opts)?
+        let rc: u8 = try {
+            let held = brisk_memory.acquire_lock(path, opts, mut stale_warns)?
             defer brisk_memory.release_held_lock(held)
             let m1 = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
             std.time.sleep(std.time.millis(sleep_ms.to_i64()))
@@ -97,18 +142,16 @@ priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env
             lt_write_line("ok=${ok} m1=${m1} m2=${m2} advanced=${m2 > m1}")
             0u8
         } catch {
-            brisk_memory.LockError { message } => {
-                std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                1u8
-            }
+            brisk_memory.LockError { message } => brisk_mcp_stdio.fail_stderr("LOCK_ERR: ${message}", 1u8),
         }
+        lt_flush_warnings(mut stale_warns, rc)
+        rc
     } else {
-        std.sys.Stdio.eprintln("unknown command: ${cmd}")
-        2u8
+        brisk_mcp_stdio.fail_stderr("unknown command: ${cmd}", 2u8)
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.Process } {
     if std.os.target() is .Windows {
         provide { brisk_memory.WinProc } {
             provide { brisk_memory.WinProcLayer } { run_lock_test_cli() }

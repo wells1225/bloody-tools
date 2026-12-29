@@ -47,13 +47,25 @@ pub linear struct StdioLoop {
 }
 
 /// Write one diagnostic line to stderr without raising SIGPIPE, ignoring write errors.
-pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
+/// Private: every stderr write in the workspace must go through the bounded writer thread
+/// (`StdioLoop`, `warn_writer_*`, or `fail_stderr`) so a full unread stderr can never block.
+priv fn warn_stderr(msg: str) needs { std.sys.Stdio } {
     let line = "${msg}\n"
     try {
         std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
     } catch {
         std.sys.IoError { .. } => {},
     }
+}
+
+/// Write a startup/CLI error message via the bounded writer thread and return `exit_code`.
+/// When stderr is read normally, the full message arrives before returning. When stderr is
+/// full and unread, waits up to WARN_SHUTDOWN_WAIT_MS and exits with `exit_code` without hanging.
+pub fn fail_stderr(msg: str, exit_code: u8) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Process } {
+    if warn_writer_start(msg) is .Some(w) {
+        warn_writer_finish(move w, exit_code)
+    }
+    exit_code
 }
 
 /// Write one line to stdout without raising SIGPIPE, ignoring write errors (for --version etc.).
@@ -293,21 +305,22 @@ priv fn flush_startup_if_ready(mut lp: StdioLoop, wrote_count: u64) needs { std.
     }
 }
 
-/// Create the MCP session, print the startup line only when stderr is a terminal, and prepare
-/// the stdio framing buffers. Any startup warnings are deferred until after the first reply.
+/// Create the MCP session, print the startup line only when stderr is a terminal (via the
+/// bounded writer thread), and prepare the stdio framing buffers. Any startup warnings are
+/// deferred until after the first reply.
 pub fn StdioLoop.start(
     server_name: str,
     server_version: str,
     move catalog: mcp.Catalog,
     move startup_warnings: Vec<str>,
-) -> Option<StdioLoop> needs { std.sys.Stdio } {
+) -> Option<StdioLoop> needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Process } {
     let session_opt: Option<mcp.Session> = try {
         let base_cfg = mcp.Session.Config.new(server_name.clone(), server_version.clone())
         let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
         Option.Some(mcp.Session.new(move cfg, move catalog)?)
     } catch {
         mcp.Error { message, .. } => {
-            warn_stderr("MCP error: ${message}")
+            let _ = fail_stderr("MCP error: ${message}", 1u8)
             Option.None
         }
     }
@@ -315,11 +328,7 @@ pub fn StdioLoop.start(
         return .None
     }
 
-    if std.sys.Stdio.is_tty(2i32) {
-        warn_stderr("${server_name} ${server_version} running on stdio")
-    }
-
-    .Some(StdioLoop {
+    let lp = StdioLoop {
         session: move session,
         max_buf: MAX_INBOUND_BYTES + 2u64,
         pending: std.bytes.Bytes.with_capacity(8192u64),
@@ -330,7 +339,13 @@ pub fn StdioLoop.start(
         startup_warnings: move startup_warnings,
         first_reply_sent: false,
         warn_writer: .None,
-    })
+    }
+
+    if std.sys.Stdio.is_tty(2i32) {
+        enqueue_warning(mut lp, "${server_name} ${server_version} running on stdio")
+    }
+
+    .Some(move lp)
 }
 
 /// Single shutdown path for every exit (EOF, closed stdout, transport error, or signal).

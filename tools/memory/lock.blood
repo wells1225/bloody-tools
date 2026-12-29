@@ -840,28 +840,21 @@ pub fn acquire_lock_cached(
 }
 
 /// Acquire the exclusive file lock at `lock_path` (used by the standalone lock-test helper).
-/// Flushes any collected stale-lock warnings after `acquire_lock_cached` returns.
-pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+/// Has no `std.sys.Stdio` effect: stale-lock warnings are collected into `stale_warns` so callers
+/// flush them through the bounded writer only after releasing the lock.
+pub fn acquire_lock(lock_path: str, opts: LockOptions, mut stale_warns: WarnBudget) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } fails { LockError } {
     let my_hostname = try {
         std.sys.Env.hostname()?
     } catch {
         std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
     }
-    let budget = WarnBudget {}
     let stop = stop_state_none()
     let res: Result<HeldLock, LockError> = try {
-        .Ok(acquire_lock_cached(lock_path, opts, my_hostname, current_pid(), mut budget, stop)?)
+        .Ok(acquire_lock_cached(lock_path, opts, my_hostname, current_pid(), mut stale_warns, stop)?)
     } catch {
         LockError { message } => .Err(LockError { message: move message }),
     }
     stop_state_release(move stop)
-    let warns: Vec<str> = []
-    warn_budget_take(mut budget, mut warns)
-    let wi = 0u64
-    while wi < warns.len() {
-        brisk_mcp_stdio.warn_stderr(warns[wi])
-        wi = wi + 1u64
-    }
     match move res {
         .Ok(h) => h,
         .Err(e) => fail e,

@@ -127,8 +127,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
             return 0u8
         }
         .Error { message } => {
-            brisk_mcp_stdio.warn_stderr(message)
-            return 1u8
+            return brisk_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run => {}
     }
@@ -143,8 +142,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
         Option.Some(build_catalog()?)
     } catch {
         mcp.Error { message, .. } => {
-            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
-            Option.None
+            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {

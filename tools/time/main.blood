@@ -589,8 +589,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
             return 0u8
         }
         .Error { message } => {
-            brisk_mcp_stdio.warn_stderr(message)
-            return 1u8
+            return brisk_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run { local_tz_override } => local_tz_override,
     }
@@ -608,8 +607,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
                 move tz_name
             } else {
                 let q = python_repr_str(tz_name)
-                brisk_mcp_stdio.warn_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name")
-                return 1u8
+                return brisk_mcp_stdio.fail_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name", 1u8)
             }
         }
         .None => {
@@ -625,8 +623,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         Option.Some(build_catalog(local_tz)?)
     } catch {
         mcp.Error { message, .. } => {
-            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
-            Option.None
+            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {
