@@ -21,7 +21,7 @@ brisk-time --transport stdio
 brisk-time --version
 ```
 
-When `--local-timezone` is omitted, `brisk-time` checks `TZ` (if it names one of the 598 IANA zones, with optional leading `:`, or on Linux/macOS an existing absolute path into a zoneinfo tree), then the OS local time zone: Windows `GetDynamicTimeZoneInformation` mapped via the embedded Windows-to-IANA list; Linux `/etc/timezone` reconciled with `/etc/localtime` (resolved path first, plain link target second — keeping `/etc/timezone` when both map to the same embedded zone data and trusting `/etc/localtime` when they disagree); macOS `/etc/localtime` (resolved path first, plain link target second); falling back to `UTC`. It never fails to start because of a host setting. An invalid `--local-timezone` exits non-zero with a single error line on stderr.
+When `--local-timezone` is omitted, `brisk-time` checks `TZ` (if it names one of the 598 IANA zones, with optional leading `:`, or on Linux/macOS an existing absolute path into a zoneinfo tree), then the OS local time zone: Windows `GetDynamicTimeZoneInformation` mapped via the embedded Windows-to-IANA list; Linux `/etc/timezone` reconciled with `/etc/localtime` (resolved path first, plain link target second — keeping `/etc/timezone` when both map to the same embedded zone data and trusting `/etc/localtime` when they disagree; when `/etc/localtime` is a plain copy without a name, `/etc/timezone` decides, also when it is stale, matching `tzlocal`); macOS `/etc/localtime` (resolved path first, plain link target second); falling back to `UTC`. It never fails to start because of a host setting. An invalid `--local-timezone` exits non-zero with a single error line on stderr. On Linux, `brisk-time` opens only `/proc/self/environ` once at startup and `/etc/timezone` (plus reading `/etc/localtime` link metadata), with no sockets.
 
 Build shipped binaries with `BLOOD_CPU=generic` and `--release` (from `tools/`):
 
@@ -50,9 +50,9 @@ To refresh to a newer `tzdata` or `tzlocal` release, install the new packages in
 
 1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-time", "version": "0.1.0" }`, and `--version` prints `brisk-time 0.1.0 (compatible with mcp-server-time 2026.12.25)`.
 2. **Always uses embedded IANA 2026f data:** `brisk-time` never reads `/usr/share/zoneinfo` or `PYTHONTZPATH`, so summer-time and transition answers are identical across Windows, Linux, and macOS (avoiding macOS `rearguard` differences).
-3. **Simpler local time zone detection than `tzlocal`:** Checks `TZ` (exact known IANA name with optional leading `:`, or on Linux/macOS an existing absolute path into a zoneinfo tree), then Windows `GetDynamicTimeZoneInformation` (`TimeZoneKeyName`, then `StandardName`) via the 142-entry `win_tz` table, Linux `/etc/timezone` reconciled with `/etc/localtime` (resolved path first, plain link target second — keeping `/etc/timezone`'s name when both point to the same embedded zone data and using `/etc/localtime` when they disagree), macOS `/etc/localtime` (resolved path first, plain link target second), and finally `UTC`. Unlike `tzlocal`, it does not read `/etc/sysconfig/clock`, `/var/db/zoneinfo`, `/etc/conf.d/clock`, `timedatectl`, or hash a copied `/etc/localtime` without a zone name (returning `UTC` instead), ignores unknown zone names rather than failing startup, and follows IANA-named POSIX zones in `TZ` such as `TZ=EST5EDT` (which `tzlocal` ignores in favor of the system zone).
+3. **Simpler local time zone detection than `tzlocal`:** Checks `TZ` (exact known IANA name with optional leading `:`, or on Linux/macOS an existing absolute path into a zoneinfo tree), then Windows `GetDynamicTimeZoneInformation` (`TimeZoneKeyName`, then `StandardName`) via the 142-entry `win_tz` table, Linux `/etc/timezone` reconciled with `/etc/localtime` (resolved path first, plain link target second — keeping `/etc/timezone`'s name when both point to the same embedded zone data and using `/etc/localtime` when they disagree; when `/etc/localtime` is a plain copy without a name, `/etc/timezone` decides, also when it is stale, as `tzlocal` does), macOS `/etc/localtime` (resolved path first, plain link target second), and finally `UTC`. Unlike `tzlocal`, it does not read `/etc/sysconfig/clock`, `/var/db/zoneinfo`, `/etc/conf.d/clock`, `timedatectl`, or hash a copied `/etc/localtime` without a zone name (returning `UTC` when neither `/etc/localtime` nor `/etc/timezone` gives a name), ignores unknown zone names rather than failing startup, and follows IANA-named POSIX zones in `TZ` such as `TZ=EST5EDT` (which `tzlocal` ignores in favor of the system zone).
 4. **Stdio transport only:** `--transport stdio` (and `--transport=stdio`) is accepted; `--transport streamable-http` and unknown flags exit non-zero with a short message on stderr.
-5. **Quiet stderr on healthy piped start:** `brisk-time` writes nothing to stderr on a healthy start when stderr is a pipe (preventing a full unread stderr pipe from blocking the first reply), and only prints `brisk-time 0.1.0 running on stdio` when stderr is a terminal. Per-call tool errors are returned in MCP replies only, not logged to stderr.
+5. **Quiet, non-blocking stderr:** `brisk-time` writes nothing to stderr and starts no writer thread on a healthy piped start (`brisk-time 0.1.0 running on stdio` is printed only when stderr is a terminal). CLI startup errors (such as an invalid `--local-timezone`) go through the shared bounded background stderr writer thread (waiting at most 200 ms before exiting if stderr is full and unread), so an unread stderr pipe never blocks startup or exit while still printing the full error when stderr is read. Per-call tool errors are returned in MCP replies only, not logged to stderr.
 6. **Closed stdout exit code:** Any failed write to stdout other than `WouldBlock` ends quietly with exit code `0`.
 7. **Inbound message size limit:** Messages over `10 MiB` (`10,485,760` bytes) receive a JSON-RPC `-32600` error and the server continues answering.
 8. **Supported MCP protocol versions:** Blood `mcp` 0.0.23 negotiates `2025-06-18`, `2025-11-25`, and `2026-07-28`. Older protocol versions are not supported, and `initialize` advertises `capabilities: { "tools": {} }` without empty `prompts` or `resources` sections.
@@ -63,15 +63,37 @@ To refresh to a newer `tzdata` or `tzlocal` release, install the new packages in
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/time/tests/test_edge_and_perf.py`, alternating between `brisk-time.exe` (generic `--release`, `875,008` bytes) and `mcp-server-time` 2026.12.25 started directly with the test environment's Python 3.11 (`PYTHONTZPATH=""`). Memory is private memory of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking); the memory saving comes from removing Python and its packages.
+Measured with `tools/time/tests/test_edge_and_perf.py` at commit `470dfb7`, alternating between `brisk-time.exe` (generic `--release`, `1,109,504` bytes) and `mcp-server-time` 2026.12.25 started directly with the test environment's Python 3.11 (`PYTHONTZPATH=""`). Memory is **private memory** of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking); the memory saving comes from removing Python and its packages.
 
 | Metric | `brisk-time` | Official 2026.12.25 (venv Python 3.11) |
 | --- | ---: | ---: |
-| Ready (median of 3) | 4.1 ms | 595.1 ms |
-| Idle memory (10 s) | 2.15 MiB | 57.32 MiB |
-| 5,000 calls (total) | 0.09 s | 5.96 s |
-| Per-call latency (median / p95) | 0.015 / 0.023 ms | 1.175 / 1.719 ms |
-| Private memory after 5,000 calls | 2.14 MiB | 57.81 MiB |
+| Ready (median of 3) | 4.5 ms | 611.2 ms |
+| Idle memory (10 s, private) | 2.23 MiB | 57.63 MiB |
+| 5,000 calls (total) | 0.09 s | 6.01 s |
+| Per-call latency (median / p95) | 0.017 / 0.022 ms | 1.175 / 1.718 ms |
+| Private memory after 5,000 calls | 2.24 MiB | 57.84 MiB |
+
+## Measured performance (Linux x86-64)
+
+Measured on Ubuntu at commit `3c8cc3c` (**private memory**).
+
+| Metric | `brisk-time` | Official 2026.12.25 |
+| --- | ---: | ---: |
+| Ready | 1.0 ms | 795.1 ms |
+| Idle memory (private) | 0.81 MiB | 69.07 MiB |
+| After 5,000 calls (private) | 0.95 MiB | 69.14 MiB |
+| One call | 0.014 ms | 1.277 ms |
+
+## Measured performance (macOS arm64)
+
+Measured on macOS 27.2.1 (arm64) with Python 3.11.17 at commit `3c8cc3c` (**resident memory**, not directly comparable to the private-memory tables above).
+
+| Metric | `brisk-time` | Official 2026.12.25 (Python 3.11.17) |
+| --- | ---: | ---: |
+| Ready | 2.9 ms | 252.2 ms |
+| Idle memory (resident) | 2.33 MiB | 71.20 MiB |
+| After 5,000 calls (resident) | 2.47 MiB | 71.45 MiB |
+| One call | 0.012 ms | 0.786 ms |
 
 ## Credit and notices
 

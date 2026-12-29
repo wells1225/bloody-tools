@@ -39,7 +39,8 @@ Build requirement:
 - **Safe atomic saving:** Writes go to an exclusive sibling temp file (`<file>.<32hex>.tmp`), flush with `SyncMode.Ordered`, verify temp file identity (`FileId`) before closing, and atomically rename over the target (retrying briefly on Windows when another process holds the target open). In a Windows stress test with 2 busy readers continuously calling `read_graph` on a 1,500-entity file while a writer runs 200 sequential saves, `brisk-memory` failed `0/200` writes with either Blood or official readers.
 - **Orphaned temp files after a hard kill (`SIGKILL`):** If a process is hard-killed mid-save before the rename finishes, a `*.tmp` file can remain next to the memory file; it is safe to delete manually once no writer holds the lock.
 - **Graceful stop on `SIGTERM` / `SIGINT` (Linux and macOS):** `brisk-memory` opens one `std.sys.Signals` watcher for `SIGTERM` and `SIGINT` at startup and keeps it open for the life of the process on a dedicated thread synchronized with a single shared atomic state. While waiting for input, reading notes, or writing an ordinary reply, one signal exits immediately with `143` (`SIGTERM`) or `130` (`SIGINT`), even if the launcher had `SIGINT` ignored. While waiting for another process's lock, `brisk-memory` stops waiting between retries without touching the other lock or leaving any files behind, replies that nothing was saved, and exits `143` or `130`. While saving, it finishes the in-flight save, releases the lock, sends the reply, starts nothing else, and exits `143` or `130` (or at most one second after the save if the client stopped reading stdout).
-- **Closed or unread `stderr` and closed `stdout`:** On a healthy piped start, nothing is written to `stderr` (the `running on stdio` line is printed only when `stderr` is a terminal), so an already-full `stderr` pipe never delays `initialize` or any answer. No warning is written while `.lock` or `.lock.break` is held or while the state is `SAVING` (enforced by omitting `std.sys.Stdio` from the lock-acquisition and graph-operation functions). Warnings are collected in memory (capped for the lifetime of the process at 5 unreadable-line warnings plus 1 notice and 5 stale-lock warnings plus 1 notice) and flushed via `write_err_bytes_no_sigpipe` (ignoring errors) only after the lock is released, `SAVING` ends, and the reply is flushed. Even if `stderr` is closed or already completely full and unread, the client still receives its reply, the note is saved with no leftover lock/temp files, and one `SIGTERM`/`SIGINT` exits cleanly (`143`/`130`). On a closed `stdout` (any failed stdout write other than `WouldBlock`), `brisk-memory` exits quietly with code `0`; any saved note stays saved and no lock or temp file is left behind.
+- **Closed or unread `stderr` and closed `stdout`:** On a healthy piped start, nothing is written to `stderr` (`running on stdio` is printed only when `stderr` is a terminal) and no stderr writer thread is started. No warning is written while `.lock` or `.lock.break` is held or while the state is `SAVING` (enforced by omitting `std.sys.Stdio` from the lock-acquisition and graph-operation functions). Warnings are collected in memory (capped for the lifetime of the process at 5 unreadable-line warnings plus 1 notice and 5 stale-lock warnings plus 1 notice) and handed only after the lock is released, `SAVING` ends, and the reply is flushed to a lazy, bounded (512-item FIFO) background writer thread using `write_err_bytes_no_sigpipe`. Startup and CLI failures (such as an invalid `MEMORY_MAX_ENTITIES`) use the same bounded writer thread. While the writer is stuck on a full unread `stderr`, excess warnings are dropped without blocking answers; at exit the program waits up to 200 ms for normal draining and then exits cleanly with the expected exit code (`0` on normal EOF, `1` on startup error, `143`/`130` on `SIGTERM`/`SIGINT`). When `stderr` is read normally, every warning and startup error arrives complete and in order before exit. On a closed `stdout` (any failed stdout write other than `WouldBlock`), `brisk-memory` exits quietly with code `0`; any saved note stays saved and no lock or temp file is left behind.
+- **Opened files (Linux audit):** Only `/proc/self/environ` once at startup plus the notes file and its lock and temporary files. No sockets are opened.
 - **Permissions and read-only files:** Read-only targets are refused before replacement so they remain read-only and unchanged. On Linux and macOS, a new notes file is private to the user (`0600`), while the official server follows the umask (`0644` or `0664`); existing files retain their permission bits (`mode & 0o777`).
 - **Symbolic links:** Saving through a link to a file replaces the link with a normal file (in both `brisk-memory` and `@modelcontextprotocol/server-memory` 2.2.4), so the file it pointed to gets no new notes. A linked folder is fine — link the folder or pass the real file path.
 - **Cross-process locking:** Every mutation acquires `<file>.lock` coordinated by `<file>.lock.break` using the official JSON payload (`{ pid, hostname, token }`), real OS PID liveness checks (`OpenProcess` + `WaitForSingleObject` on Windows; `kill(pid, 0)` on Linux and macOS), and 30-second staleness for locks from other hosts or unreadable locks. Both `.lock` and `.lock.break` are created via staged write + atomic hard link (`link_os`, falling back to `O_EXCL` if hard links are unsupported) so a hard kill cannot leave a 0-byte lock or guard file behind. `brisk-memory` and `@modelcontextprotocol/server-memory` 2.2.4 can safely share one memory file.
@@ -64,42 +65,62 @@ Build requirement:
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/memory/tests/test_perf.mjs` (`brisk-memory.exe`, generic `--release`, `1,173,504` bytes; private memory of the whole process tree excluding `conhost.exe` with parent/child creation-time checking, median of 3 startup/idle copies). The memory saving comes from removing Node.js.
+Measured with `tools/memory/tests/test_perf.mjs` on commit `470dfb7` (`brisk-memory.exe`, generic `--release`, `1,232,384` bytes). Memory is **private memory** of the whole process tree excluding `conhost.exe` (with parent/child creation-time checking, median of 3 startup/idle copies). The memory saving comes from removing Node.js.
 
-| Server | Ready (median) | Waiting (10 s) | After 5,000 calls |
+| Server | Ready (median) | Waiting (10 s, private) | After 5,000 calls (private) |
 | --- | ---: | ---: | ---: |
-| `brisk-memory` (Blood 0.0.23) | 15.2 ms | 2.34 MiB | 3.47 MiB (0.58 s) |
-| Official 2.2.4 (plain `node`) | 146.4 ms | 33.58 MiB | 107.26 MiB (2.59 s) |
-| Official 2.2.4 (`npx`) | 762.4 ms | 115.49 MiB | — |
+| `brisk-memory` (Blood 0.0.23) | 14.7 ms | 2.34 MiB | 3.48 MiB (0.50 s) |
+| Official 2.2.4 (plain `node`) | 146.2 ms | 33.32 MiB | 107.89 MiB (2.62 s) |
+| Official 2.2.4 (`npx`) | 753.5 ms | 115.32 MiB | — |
 
-Latency per call (median / p95):
+Latency per call on Windows x64 (median / p95):
 
 | Operation | `brisk-memory` | Official (plain `node`) |
 | --- | ---: | ---: |
-| Empty file: `read_graph` | 0.06 / 0.13 ms | 0.30 / 0.79 ms |
-| Empty file: `search_nodes` | 0.06 / 0.17 ms | 0.27 / 0.42 ms |
-| Empty file: `open_nodes` | 0.06 / 0.14 ms | 0.32 / 0.55 ms |
-| Small file: `create_entities` (300 saves) | 6.23 / 7.21 ms | 3.71 / 4.19 ms |
-| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 28.03 / 31.76 ms | 34.73 / 53.39 ms |
-| 5.00 MiB file: `search_nodes(limit=10)` | 10.14 / 12.78 ms | 16.10 / 27.33 ms |
-| 5.00 MiB file: `open_nodes(1)` | 9.51 / 15.06 ms | 13.05 / 15.40 ms |
-| 5.00 MiB file: `add_observations` (lock + save) | 19.84 / 33.78 ms | 31.24 / 48.21 ms |
+| Empty file: `read_graph` | 0.07 / 0.14 ms | 0.39 / 0.76 ms |
+| Empty file: `search_nodes` | 0.07 / 0.11 ms | 0.35 / 0.60 ms |
+| Empty file: `open_nodes` | 0.07 / 0.17 ms | 0.36 / 0.75 ms |
+| Small file: `create_entities` (300 saves) | 6.16 / 7.23 ms | 3.74 / 4.34 ms |
+| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 24.73 / 28.17 ms | 33.82 / 52.11 ms |
+| 5.00 MiB file: `search_nodes(limit=10)` | 6.39 / 6.95 ms | 15.91 / 25.07 ms |
+| 5.00 MiB file: `open_nodes(1)` | 5.83 / 6.36 ms | 12.66 / 17.12 ms |
+| 5.00 MiB file: `add_observations` (lock + save) | 19.11 / 24.85 ms | 26.76 / 32.92 ms |
 
-Small-file saves take about 7 ms (up to 10 ms seen when run from a temporary folder) against about 4 ms for the official server, measured across four alternating rounds of 300 saves from the same folder, because `brisk-memory` flushes the temporary file to disk (`SyncMode.Ordered`) before renaming (the official server skips flushing and can lose the file in a power cut) and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
+On the 5.00 MiB file, walking the notes file as slices and skipping `raw_line`/extra-field copies on read-only tools also lowered the single-call peak private memory (`PeakPagefileUsage`) on Windows from `21.94` to `15.94 MiB` (`read_graph`), `19.53` to `16.09 MiB` (`search_nodes`), `19.50` to `15.92 MiB` (`open_nodes`), and `24.02` to `23.07 MiB` (`add_observations`).
 
-## Measured performance (Linux x86-64 and macOS Apple silicon)
+Small-file saves take longer on Windows (`6.16` vs `3.74 ms`) and macOS (`1.4` vs `0.7 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the target file so a power cut cannot leave an empty notes file (the official server skips flushing), and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
 
-Measured at commit `36c860e`. Linux numbers are from Ubuntu 26.04.1 (private memory); macOS numbers are from macOS 27.2.1 on Apple silicon (memory footprint). The macOS binary requires macOS 15.
+## Measured performance (Linux x86-64)
 
-| Metric | Linux (Ubuntu 26.04.1): ours / official | macOS 27.2.1 (Apple silicon): ours / official |
-| --- | --- | --- |
-| Idle memory | 1.24 / 34.8 MiB (private) | 1.4 / 42 MB (footprint) |
-| After a 5 MiB file is read | 1.71 / 94.2 MiB | 39 / 126 MB |
-| Ready | 1.1 / 127 ms | 2.2 / 66 ms |
-| Small save | 1.41 to 1.56 / 1.02 to 1.08 ms | 1.23 to 1.33 / 0.67 to 0.70 ms |
-| Threads when idle | 2 / 7 | 2 / 7 |
+Measured on Ubuntu with Node 26.9.0 at commit `3c8cc3c` (**private memory**). The 5 MB file figures below were recorded before the slice-loader change (`50fcb1b`/`470dfb7`); at `3c8cc3c`, `brisk-memory` was slower than the official server on the 5 MB file on Linux.
 
-macOS keeps freed memory with the process, so the post-5 MiB footprint row is higher there than on Linux.
+| Metric | `brisk-memory` | Official 2.2.4 (plain `node`) |
+| --- | ---: | ---: |
+| Ready | 2.4 ms | 135.1 ms |
+| Idle memory (private) | 0.15 MiB | 34.39 MiB |
+| After 5,000 calls (private) | 0.23 MiB | 76.61 MiB |
+| Small save | 0.34 ms | 0.93 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `read_graph` | 63.17 ms | 51.00 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `search_nodes` | 26.51 ms | 21.72 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `open_nodes` | 26.30 ms | 16.53 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `add_observations` | 33.99 ms | 32.03 ms |
+
+## Measured performance (macOS arm64)
+
+Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3c8cc3c` (**resident memory**, not directly comparable to the private-memory tables above). The macOS binary requires macOS 15. The 5 MB file figures below were recorded before the slice-loader change (`50fcb1b`/`470dfb7`).
+
+| Metric | `brisk-memory` | Official 2.2.4 (plain `node`) |
+| --- | ---: | ---: |
+| Ready | 2.8 ms | 69.7 ms |
+| Idle memory (resident) | 2.84 MiB | 88.39 MiB |
+| After 5,000 calls (resident) | 2.97 MiB | 126.84 MiB |
+| Small save | 1.4 ms | 0.7 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `read_graph` | 18.53 ms | 18.37 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `search_nodes` | 6.04 ms | 10.82 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `open_nodes` | 5.50 ms | 7.51 ms |
+| 5 MB file (at `3c8cc3c`, pre-slice-loader): `add_observations` | 9.05 ms | 14.57 ms |
+
+Small saves take a little longer on macOS (`1.4` vs `0.7 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the file so a power cut cannot leave an empty notes file, while the official server does not flush.
 
 ## Notices
 

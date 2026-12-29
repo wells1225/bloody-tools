@@ -1,6 +1,6 @@
 # Brisk Thinking (`brisk-thinking`)
 
-`brisk-thinking` is a small, standalone MCP server built for Brisk in Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)). It is a drop-in stdio stand-in for `@modelcontextprotocol/server-sequential-thinking` 2.2.2 (by the Model Context Protocol project) that needs no Node.js runtime, keeps no files or locks, and runs on a single thread.
+`brisk-thinking` is a small, standalone MCP server built for Brisk in Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)). It is a drop-in stdio stand-in for `@modelcontextprotocol/server-sequential-thinking` 2.2.2 (by the Model Context Protocol project) that needs no Node.js runtime, keeps no files or locks, and runs on a single thread on healthy runs (lazily spawning one bounded stderr writer thread only if a warning or CLI error is emitted). On Linux it opens only `/proc/self/environ` once at startup and opens no other files or sockets.
 
 ## What it does
 
@@ -37,7 +37,7 @@ Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 
 ## Differences from `@modelcontextprotocol/server-sequential-thinking` 2.2.2
 
-1. **Server identity and quiet start:** `initialize` reports `serverInfo` `{ "name": "brisk-thinking", "version": "0.1.0" }`, and `--version` prints `brisk-thinking 0.1.0 (compatible with @modelcontextprotocol/server-sequential-thinking 2.2.2)`. Nothing is written to stderr on a healthy piped start (`brisk-thinking 0.1.0 running on stdio` is printed only when stderr is a terminal); startup warnings such as an invalid `MAX_THOUGHT_HISTORY` are written after the first reply has been flushed.
+1. **Server identity, quiet start, and non-blocking stderr:** `initialize` reports `serverInfo` `{ "name": "brisk-thinking", "version": "0.1.0" }`, and `--version` prints `brisk-thinking 0.1.0 (compatible with @modelcontextprotocol/server-sequential-thinking 2.2.2)`. Nothing is written to stderr on a healthy piped start (`brisk-thinking 0.1.0 running on stdio` is printed only when stderr is a terminal) and no stderr writer thread is started. Warnings (such as an invalid `MAX_THOUGHT_HISTORY`, queued after the first reply) and CLI startup errors go through a lazy, bounded background writer thread that waits at most 200 ms at exit if stderr is full and unread, so an unread stderr pipe never blocks an answer or exit while still delivering complete messages when stderr is read normally.
 2. **No thought-box logging to stderr:** Thought boxes are never drawn or logged to stderr, preventing private thought text from entering log files and preventing an unread stderr pipe from stalling the server. `DISABLE_THOUGHT_LOGGING` is accepted with no effect.
 3. **Stdio transport only:** `--transport stdio` (or `--transport=stdio`) is accepted; `--transport streamable-http` exits non-zero with an explanatory line on stderr. Unknown command-line flags are also refused with a short usage line and non-zero exit (the official server ignores unrelated flags).
 4. **No signal handler:** Because nothing is saved to disk, default OS signal handling stops the process immediately.
@@ -50,27 +50,36 @@ Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/thinking/tests/test_edge_and_perf.mjs`, alternating between `brisk-thinking.exe` (generic `--release`, `683,008` bytes) and `@modelcontextprotocol/server-sequential-thinking` 2.2.2 started with plain `node` (`DISABLE_THOUGHT_LOGGING=true`). Memory is private memory of the process tree excluding `conhost.exe` (with parent/child creation-time checking); the memory saving comes from removing Node.js.
+Measured with `tools/thinking/tests/test_edge_and_perf.mjs` at commit `470dfb7`, alternating between `brisk-thinking.exe` (generic `--release`, `931,840` bytes) and `@modelcontextprotocol/server-sequential-thinking` 2.2.2 started with plain `node` (`DISABLE_THOUGHT_LOGGING=true`). Memory is **private memory** of the process tree excluding `conhost.exe` (with parent/child creation-time checking); the memory saving comes from removing Node.js.
 
 | Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
 | --- | ---: | ---: |
-| Ready (median of 3) | 13.2 ms | 146.0 ms |
-| Idle memory (10 s) | 2.15 MiB | 31.74 MiB |
-| 5,000 calls (total) | 0.15 s | 0.50 s |
-| Per-call latency (median / p95) | 0.025 / 0.065 ms | 0.074 / 0.195 ms |
-| Private memory after 5,000 calls | 2.18 MiB | 117.21 MiB |
-| After 1,500 thoughts x 100 KB (150 MB text) | 2.34 MiB | — |
+| Ready (median of 3) | 13.7 ms | 147.5 ms |
+| Idle memory (10 s, private) | 2.23 MiB | 32.28 MiB |
+| 5,000 calls (total) | 0.15 s | 0.49 s |
+| Per-call latency (median / p95) | 0.024 / 0.059 ms | 0.074 / 0.191 ms |
+| Private memory after 5,000 calls | 2.26 MiB | 117.71 MiB |
+| After 1,500 thoughts x 100 KB (150 MB text, private) | 2.43 MiB | — |
 
-## Measured performance (Linux x86-64 and macOS Apple silicon)
+## Measured performance (Linux x86-64)
 
-Measured at commit `9bd4e7b`. Linux numbers are from Ubuntu 26.04.1 (Node 26.9.0, private memory); macOS numbers are from macOS 27.2.1 on Apple M4 Pro (Node 26.9.0, resident memory).
+Measured on Ubuntu with Node 26.9.0 at commit `3c8cc3c` (**private memory**).
 
-| Metric | Linux (Ubuntu 26.04.1): ours / official | macOS 27.2.1 (Apple M4 Pro): ours / official |
+| Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
 | --- | ---: | ---: |
-| Ready | 2.1 / 131.2 ms | 3.2 / 92.3 ms |
-| Idle memory | 0.72 / 34.21 MiB | 2.30 / 85.17 MiB |
-| After 5,000 calls | 0.76 / 100.64 MiB | 2.53 / 156.22 MiB |
-| Per-call latency | 0.034 / 0.089 ms | 0.017 / 0.035 ms |
+| Ready | 2.1 ms | 130.9 ms |
+| Idle memory (private) | 0.73 MiB | 33.13 MiB |
+| After 5,000 calls (private) | 0.77 MiB | 101.16 MiB |
+
+## Measured performance (macOS arm64)
+
+Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3c8cc3c` (**resident memory**, not directly comparable to the private-memory tables above).
+
+| Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
+| --- | ---: | ---: |
+| Ready | 2.3 ms | 76.8 ms |
+| Idle memory (resident) | 2.31 MiB | 85.59 MiB |
+| After 5,000 calls (resident) | 2.55 MiB | 156.41 MiB |
 
 ## Credit and notices
 
