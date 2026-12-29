@@ -2,7 +2,9 @@
 
 **Blood inside. Rust outside.**
 
-Brisk helps you and your coding agent find files, search logs, and read data in a project. One download includes everything you need to read tables, sort lines, and work with lists. You choose whether your agent can open web pages.
+AI coding agents keep every connected tool server running. Brisk opens a server when your agent needs it and closes it when idle. You also get fast tools for finding files, searching text, and working with data.
+
+[On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory three seconds after listing tools was 332.0 MiB for the direct connections and 2,172 KiB for Brisk and its console host.
 
 ## Install
 
@@ -20,17 +22,25 @@ irm https://github.com/wells1225/brisk/releases/latest/download/install.ps1 | ie
 curl -fsSL https://github.com/wells1225/brisk/releases/latest/download/install.sh | sh
 ```
 
-The installer checks the archive's SHA-256 and starts setup. Press Enter at each question to skip other servers and leave browsing off. Paste the command for Claude Code or Codex into the same terminal. Restart your client in your project.
+The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Setup leaves your client settings alone.
 
-Setup leaves your settings alone. The command you paste registers Brisk for your account. Each session uses the project where your client starts Brisk. See [setup options](docs/setup.md) to pin one project or add other servers.
+## Move the tools you already use
 
-For a manual install, [download the archive and SHA256SUMS](https://github.com/wells1225/brisk/releases/latest). Check the hash and unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
-
-To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
+1. Enter the numbers of servers you trust. Brisk starts them to list their tools.
+2. Choose which tools your agent may use. Use the range shown for all or press Enter to skip.
+3. Confirm your choices. Paste the commands for your client into the same terminal.
+4. Restart your client and give your agent the printed request.
+5. Once it works, save a private copy of the originals and run the printed removal commands to free memory.
 
 ## Try it with your agent
 
 > Use Brisk to list the files in this project. Which file should I read first?
+
+## Other ways to install
+
+For a manual install, [download the archive and SHA256SUMS](https://github.com/wells1225/brisk/releases/latest). Check the hash and unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
+
+To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
 
 [Anomaly](https://github.com/anomalyco/blood) makes the included `bcsv`, `btoml`, `bsort`, and `bjq` programs. [Context.dev](https://github.com/context-dot-dev/blood-browser) makes Blood Browser. The browser has had no security audit. Use it only with trusted pages.
 

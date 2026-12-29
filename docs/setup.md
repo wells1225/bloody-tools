@@ -1,27 +1,32 @@
 # Connect Brisk to your agent
 
-Run `brisk setup` with Brisk 0.5.0. You can start with no other servers. Press Enter to leave Blood Browser off. It has had no security audit. Allow it only for trusted pages. The four bundled data tools work immediately.
+Run `brisk setup` in your project. Your agent can keep every connected tool server running. Brisk starts the servers you choose on demand and closes them when idle. Keep servers that need a login or an open page between calls connected directly.
 
-Paste **one** printed command into PowerShell on Windows or a POSIX shell on Linux or Mac. Restart Claude Code or Codex in your project. Setup itself never edits client settings. The command registers Brisk for your user account. If you already have a Brisk entry, update it with the JSON or TOML from `brisk setup --json`. Setup prints both entries when it writes a catalog.
+If you have no other servers, paste the printed command for Claude Code or Codex. Restart your client and ask it to list the project files with Brisk. The four bundled data tools work immediately.
 
 By default, Brisk uses the working directory the client gives the server. Claude Code starts it in the project and Codex uses the thread directory. Every request stays relative to that one root. For a client with a different working directory, use `brisk setup --root DIR` to pin a project. That path then applies in every session using this entry.
 
 ## Choose tools in a terminal
 
-1. Run `brisk setup`. Check the workspace on the first line. To discover project-specific tools, start setup from that project. Check each server's source, alias, and status. Listing starts no programs.
-2. Enter the numbers of servers you trust. Brisk starts each selected server to read its identity and tools. A package launcher such as `npx` may download and run code.
-3. Enter tool numbers for each server. Use a list or range such as `1,3-5`. Press Enter to skip. There is no select-all word. Servers provide their own descriptions and hints. A read-only hint does not enforce read-only access.
-4. Choose whether to allow browsing. Check the selection and output directory. Confirm to write the manifest. Brisk starts the selected servers again to [index the approved tools](backends.md) and verify their identities.
+1. Check the numbered servers and the workspace. Setup lists unsupported servers separately with a reason. Listing starts no programs.
+2. Enter the numbers of servers you trust. Brisk starts each one to list its tools. A package launcher such as `npx` may download and run code.
+3. Choose which tools your agent may use through Brisk. At either question, enter a list such as `1,3-5`, use the full range shown for all, or press Enter to skip. Servers supply their own descriptions and hints. A read-only hint does not enforce read-only access.
+4. Press Enter to leave Blood Browser off. It has had no security audit. Allow it only for trusted pages.
+5. Check the selection and output directory. Confirm with `y`. Brisk starts the selected servers again to [index the approved tools](backends.md) and verify their identities.
 
-Setup never changes client settings. Finish the switch in this order.
+## Move the selected tools
 
-1. Paste the command for your client or merge the printed JSON or TOML entry into your client settings. [Set the listed environment variables](#protect-credentials-and-output).
-2. Check that you can call a selected tool through Brisk. Tool names use `alias__tool`.
-3. Keep a private copy of the original entries and their values. Then remove those entries from the client. You save memory only once the client stops launching those servers itself.
+Setup never edits client settings. Run the printed commands in PowerShell on Windows or a POSIX shell on Linux or Mac.
+
+1. **Connect Brisk.** Paste only the commands for your client. A new connection applies to your user account. If Brisk is already connected, save its entry first. Paste the remove command followed by the add command. The new catalog replaces the old one. [Set the listed environment variables](#protect-credentials-and-output) if needed.
+2. **Restart and test.** Give your agent the printed request, for example, "Use `everything__echo` through Brisk. Ask me for any inputs you need."
+3. **Free memory.** Only after the tool works, save a private copy of the original entries, including environment values, headers, and tokens. Run the printed removal commands for the client you tested. Restart it so it stops launching the originals.
+
+Claude Code uses `claude mcp remove --scope user NAME` for user entries. In the project folder, use `--scope local` for local entries and `--scope project` for the project's reviewed `.mcp.json`. Codex uses `codex mcp remove NAME`. For another JSON file, merge the printed Brisk entry and remove the selected originals from the file setup names.
 
 Setup sets `max_live` to the number of servers you chose, up to four. For one server it omits the setting. Keeping servers open makes switching faster and uses more memory while you work. Each server closes after its idle time. Only Brisk remains when all servers are idle.
 
-For the least memory use, set `"max_live": 1` beside `"version": 1` in the manifest and [re-index](backends.md#build-and-inspect-the-catalog). Brisk then closes the current server before starting another. A server that keeps a login or an open page between calls is a poor fit.
+For the least memory use, set `"max_live": 1` beside `"version": 1` in the manifest and [re-index](backends.md#build-and-inspect-the-catalog). Brisk then closes the current server before starting another.
 
 ## Use scripts or agents
 
@@ -39,11 +44,11 @@ Listing never prompts with `--json` or when either input or output is redirected
 
 Check `root` for the resolved workspace and `notices` for missing or malformed sources. Each row in `servers` gives the alias, original names and sources, and status. Identical launch settings share an alias. Different launches with the same name get numbered aliases. `start_ms` measures startup through tool discovery.
 
-A failed probe does not prevent later probes. If any selection fails, setup exits nonzero. Successful selections can still produce a complete pair. Check `written` for the newest paths and client entries. Without a new catalog, `standalone` holds the entries. Both include `claude_command` and `codex_command`. If indexing fails, setup removes the new manifest and keeps earlier pairs.
+A failed probe does not prevent later probes. If any selection fails, setup exits nonzero. Successful selections can still produce a complete pair. Check `written` for the newest paths and client entries. Without a new catalog, `standalone` holds the entries. Both include `claude_command` and `codex_command`. Check `warnings`, `claude_remove`, and `codex_remove` before replacing an existing entry. If indexing fails, setup removes the new manifest and keeps earlier pairs.
 
 ## Choose sources
 
-- Claude Code uses `~/.claude.json`, or `.claude.json` under `CLAUDE_CONFIG_DIR`. Brisk reads user-level `mcpServers` and the project entry for the resolved workspace.
+- Claude Code uses `~/.claude.json`, or `.claude.json` under `CLAUDE_CONFIG_DIR`. Brisk reads user-level `mcpServers` and local entries under `projects` for the resolved workspace.
 - Codex uses `~/.codex/config.toml`, or `config.toml` under `CODEX_HOME`. Brisk reads `mcp_servers` and skips disabled entries. It accepts local `env_vars` names and tables. Servers that need remote variables are skipped.
 - Add `--from FILE` for a JSON file with a top-level `mcpServers` object. You can repeat the flag. This works with Cursor and Claude Desktop. Brisk reports a workspace `.mcp.json` without reading it. Review it before passing `--from .mcp.json`.
 
@@ -53,7 +58,7 @@ On Windows the launcher must be an `.exe`. Brisk converts `npx`, `npx.cmd`, and 
 
 ## Protect credentials and output
 
-Brisk imports environment variable names into `pass_env`. It ignores the values and headers in client files. If startup fails, check for missing variables in the environment that launches Brisk.
+Setup prints JSON and TOML when you need to configure environment variables. Brisk imports environment variable names into `pass_env`. It ignores the values and headers in client files. If startup fails, check for missing variables in the environment that launches Brisk.
 
 - In Claude Code, replace each `env` placeholder with the original value. Omit names that Claude Code already inherits.
 - In Codex, keep names in `env_vars` only when those variables exist where Codex runs. Copy values from original `env` tables into `[mcp_servers.brisk.env]`. Remove those names from `env_vars`.
