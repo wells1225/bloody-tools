@@ -1,4 +1,26 @@
-# Brisk 0.3.0 performance
+# Brisk performance
+
+## Brisk 0.4.0 on Windows
+
+Set [`max_live`](backends.md#lifecycle-and-trust-boundaries) to 2 if you switch often between Gateway and Warden. After both servers started, switching took about as long as calling the same server again. Grouped calls showed little difference.
+
+These medians come from 16 matched pairs per workload on Windows 11. Both limits used the same release build, prepared Node 26.14.0 servers and populated compile caches. The [switch benchmark](../examples/switches.rs) ran with extra timing and Windows job counters. It rotated the starting server and profile order. Ten-call times include startup, MCP discovery and reply checks. Repeat switches cover calls 3 through 10. Brackets show their full range.
+
+| Measure | `max_live` 1 | `max_live` 2 |
+| --- | ---: | ---: |
+| First call | 46.87 ms | 47.02 ms |
+| Repeat switch | 42.31 ms [37.43, 55.86] | 1.79 ms [0.71, 3.18] |
+| Ten alternating calls | 447.59 ms | 120.97 ms |
+| Ten grouped calls | 117.07 ms | 120.89 ms |
+| Peak job commit | 28.51 MiB | 56.71 MiB |
+| Processes created | 13 | 6 |
+| Shutdown after EOF | 5.44 ms | 6.21 ms |
+
+The memory, process and shutdown rows use the alternating workload. Job commit after the last reply rose from 28.31 to 56.53 MiB. After 5.6 idle seconds, only Brisk remained in all 10 extra pairs. Median commit was 1,054 KiB at both limits.
+
+With two seconds between calls, repeat switches fell from 46.55 to 2.23 ms across six pairs of four calls. With eight seconds between calls, both limits needed cold starts. The five-second idle timers had expired. Medians were 52.4 and 51.0 ms across five pairs.
+
+## Brisk 0.3.0 results
 
 **Use the [prepared Gateway and Warden profile](prepare.md) for faster switching.** With the browser and all four data tools available, median switch time fell from **89.51 to 49.85 ms** on the Windows test PC. That is **44.3% less time**. Median peak memory committed by the Windows job fell **23.5%**, from 37.34 to 28.56 MiB. The add-ons were enabled for these measurements. Their separate execution costs appear below.
 
@@ -16,7 +38,7 @@ Each run starts the process or processes, initializes MCP, lists tools, and veri
 
 The prepared profile cut total alternating time by at least 30% in all 24 paired comparisons with 0.2.0, with and without the add-ons. With both add-ons, the median was 42.1% lower in the matched run and 32.3% below the [earlier 774.32 ms measurement](performance-0.2.0.md). Nineteen of the 24 runs with both add-ons beat the fixed 542.02 ms target. Individual calls vary with system load.
 
-If your client can group requests, the prepared profile finished the grouped workload fastest. The direct connections won on constant alternation because they keep both Node processes alive. Brisk keeps at most one active specialist. The binary-only control shows how much the saved launch configuration matters.
+If your client can group requests, the prepared profile finished the grouped workload fastest. The direct connections won on constant alternation because they keep both Node processes alive. Brisk 0.3.0 kept at most one active specialist. The binary-only control shows how much the saved launch configuration matters.
 
 ### What changed
 
