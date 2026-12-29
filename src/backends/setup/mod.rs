@@ -323,10 +323,11 @@ pub(crate) fn run(
         ));
     }
     let mut rows = Vec::new();
+    let mut examples = Vec::new();
     let mut failed = false;
     let mut servers = BTreeMap::new();
     let destination = if !opts.picks.is_empty() || (interactive && !selected.is_empty()) {
-        Some(output::destination(opts.out, root)?)
+        Some(output::destination(opts.out.clone(), root)?)
     } else {
         None
     };
@@ -338,6 +339,9 @@ pub(crate) fn run(
                 if !json && opts.picks.is_empty() {
                     writeln!(w, "\nTools from {}", candidate.alias)?;
                     show_tools(w, &inspection.tools)?;
+                    if !interactive && let Some(tool) = inspection.tools.first() {
+                        examples.push(format!("--pick {}={}", candidate.alias, tool.name));
+                    }
                 }
                 if interactive && !inspection.tools.is_empty() {
                     for i in choose::numbers(
@@ -423,8 +427,20 @@ pub(crate) fn run(
     }
     let standalone = if written.is_none() {
         let entries = output::entries(&connection, None, &Default::default(), &inventory)?;
-        if !json {
+        if !json && list {
             entries.print(w)?;
+        } else if !examples.is_empty() {
+            write!(w, "\nExample selection\n{} setup", output::shell_command()?)?;
+            for (flag, path) in connection
+                .root
+                .map(|p| ("--root", p))
+                .into_iter()
+                .chain(opts.files.iter().map(|p| ("--from", p.as_path())))
+                .chain(opts.out.as_deref().map(|p| ("--out", p)))
+            {
+                write!(w, " {flag} {}", output::quote(&path.to_string_lossy()))?;
+            }
+            writeln!(w, " {}", examples.join(" "))?;
         }
         Some(entries)
     } else {

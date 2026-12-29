@@ -12,7 +12,7 @@ pub(super) struct Entry {
     command: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
-    env: BTreeMap<String, IgnoredAny>,
+    env: BTreeMap<String, Option<IgnoredAny>>,
     env_vars: Vec<EnvVar>,
     enabled: Option<bool>,
     url: Option<IgnoredAny>,
@@ -223,6 +223,22 @@ fn is_npx(path: &Path) -> bool {
 pub(super) const SELF_LAUNCH: &str = "Brisk cannot launch itself";
 
 impl Entry {
+    pub fn variables(&self) -> BTreeMap<String, bool> {
+        let mut names = BTreeMap::new();
+        for var in &self.env_vars {
+            let (EnvVar::Name(name) | EnvVar::Table { name, .. }) = var;
+            if valid_variable(name) {
+                names.insert(name.clone(), false);
+            }
+        }
+        for (name, value) in &self.env {
+            if valid_variable(name) {
+                names.insert(name.clone(), value.is_some());
+            }
+        }
+        names
+    }
+
     pub fn catalog(&self) -> Option<PathBuf> {
         let mut args = self.args.iter();
         while let Some(arg) = args.next() {
@@ -272,10 +288,7 @@ impl Entry {
                 },
             }
         }
-        if env
-            .iter()
-            .any(|s| s.is_empty() || !s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()))
-        {
+        if env.iter().any(|s| !valid_variable(s)) {
             return Err("invalid environment variable name");
         }
         env.sort();
@@ -312,4 +325,8 @@ impl Entry {
             slow,
         })
     }
+}
+
+fn valid_variable(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
 }

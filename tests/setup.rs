@@ -41,6 +41,7 @@ impl Sandbox {
             .env("CLAUDE_CONFIG_DIR", self.path("claude"))
             .env("CODEX_HOME", self.path("codex"))
             .env("PATH", self.path("bin"))
+            .env("DEMO_API_KEY", "SENTINEL-other")
             .env_remove("BRISK_MISSING_TEST")
             .args(["--root", "work"]);
         command
@@ -475,7 +476,7 @@ fn keyed_servers() {
         let mut servers = json!({"everything":{"command":exe,"args":["--peer"]}});
         if claude {
             servers["keyed"] = json!({"command":exe,"args":["--peer"],
-                "env":{"DEMO_API_KEY":"SENTINEL-original","HOME":null}});
+                "env":{"DEMO_API_KEY":"SENTINEL-original","HOME":null,"BRISK_MISSING_TEST":null}});
             servers["brisk"] = json!({"env":{"OLD_CLAUDE":"SENTINEL-old"}});
         }
         fs::write(
@@ -491,7 +492,7 @@ fn keyed_servers() {
 [mcp_servers.keyed]
 command = {}
 args = ["--peer"]
-env_vars = ["HOME"]
+env_vars = ["HOME", "BRISK_MISSING_TEST"]
 env = {{ DEMO_API_KEY = "SENTINEL-original" }}
 [mcp_servers.brisk.env]
 OLD_CODEX = "SENTINEL-old"
@@ -512,12 +513,15 @@ OLD_CODEX = "SENTINEL-old"
         let output = String::from_utf8(human.stdout).unwrap();
         for (client, flag) in [("claude", "-e"), ("codex", "--env")] {
             let command = written[format!("{client}_command")].as_str().unwrap();
-            assert!(output.contains(command));
+            assert!(output.contains(command.split_once(" -- ").unwrap().0));
             assert!(
-                command.contains(&format!("brisk {flag} 'DEMO_API_KEY=REPLACE_ME'")),
+                command.contains(&format!(
+                    "brisk {flag} 'BRISK_MISSING_TEST=REPLACE_ME' {flag} 'DEMO_API_KEY=REPLACE_ME'"
+                )),
                 "{command}"
             );
             assert!(!command.contains("HOME=REPLACE_ME"));
+            assert_eq!(command.contains("HOME=$"), client == "codex");
             assert_eq!(
                 command.contains("OLD_CLAUDE=REPLACE_ME"),
                 claude && client == "claude"

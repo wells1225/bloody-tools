@@ -6,7 +6,7 @@ use crate::{Error, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::Write,
     path::{Path, PathBuf},
@@ -111,15 +111,7 @@ fn next_pair(dir: &Path) -> Result<(PathBuf, PathBuf)> {
 impl Written {
     pub fn print(&self, w: &mut impl Write) -> Result<()> {
         self.entries.print_commands(w)?;
-        if !self.pass_env.is_empty() {
-            writeln!(
-                w,
-                "\nSet {} where Brisk runs. If needed, merge these settings into your client entry.\nClaude Code\n{:#}\nCodex\n{}",
-                self.pass_env.iter().cloned().collect::<Vec<_>>().join(", "),
-                self.entries.claude,
-                self.entries.codex
-            )?;
-        } else if self.file_entry {
+        if self.file_entry && self.pass_env.is_empty() {
             writeln!(
                 w,
                 "\nFor a client with a JSON file, merge this entry.\n{:#}",
@@ -135,7 +127,7 @@ impl Written {
     }
 }
 
-fn quote(word: &str) -> String {
+pub(super) fn quote(word: &str) -> String {
     if word
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -256,7 +248,7 @@ impl Entries {
         self.print_commands(w)?;
         writeln!(
             w,
-            "\n2. Restart your client and ask your agent to list the files in this project with Brisk.\nFor other MCP clients, run setup with --json and use standalone.claude."
+            "\n2. Restart your client and ask your agent to list the files in this project with Brisk.\nFor Cursor or Claude Desktop, run setup with --json and copy the brisk entry from the Claude settings into your client's list of MCP servers."
         )?;
         Ok(())
     }
@@ -265,7 +257,7 @@ impl Entries {
 pub(super) fn entries(
     connection: &super::Connection<'_>,
     catalog: Option<&Path>,
-    pass_env: &BTreeSet<String>,
+    variables: &BTreeMap<String, bool>,
     inventory: &Inventory,
 ) -> Result<Entries> {
     let exe = env::current_exe()?.canonicalize()?;
@@ -291,19 +283,8 @@ pub(super) fn entries(
         .map(quote)
         .collect::<Vec<_>>()
         .join(" ");
-    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
-    let mut codex = format!(
-        "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
-        json!(command),
-        json!(args),
-        json!(pass_env)
-    );
-    if !pass_env.is_empty() {
-        for name in pass_env {
-            claude["mcpServers"]["brisk"]["env"][name] = json!("<copy from the original entry>");
-        }
-        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
-    }
+    let mut claude_env = variables.clone();
+    let mut codex_env = variables.clone();
     let mut claude_scope = "user";
     let mut claude_remove = None;
     let mut codex_remove = None;
@@ -312,16 +293,19 @@ pub(super) fn entries(
         warnings
             .push("Save a private copy of the existing Brisk entry before replacing it.".into());
     }
-    for &(scope, ref previous) in &inventory.connections {
+    for (scope, previous, old_env) in &inventory.connections {
+        let scope = *scope;
         let remove = removal(scope, "brisk", "");
         let client = match scope {
             Scope::Claude(scope) => {
                 claude_scope = scope;
                 claude_remove = Some(remove);
+                merge_variables(&mut claude_env, old_env);
                 "Claude Code"
             }
             Scope::Codex => {
                 codex_remove = Some(remove);
+                merge_variables(&mut codex_env, old_env);
                 "Codex"
             }
             Scope::File => continue,
@@ -342,6 +326,45 @@ pub(super) fn entries(
             warnings.push(format!("In {client}, this {replacement}{count}."));
         }
     }
+    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
+    let mut codex = format!(
+        "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
+        json!(command),
+        json!(args),
+        json!(codex_env.keys().collect::<Vec<_>>())
+    );
+    if !codex_env.is_empty() {
+        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
+    }
+    let mut claude_flags = String::new();
+    for (name, explicit) in claude_env {
+        if explicit || env::var_os(&name).is_none() {
+            claude["mcpServers"]["brisk"]["env"][&name] = json!("<copy from the original entry>");
+            claude_flags.push_str(&format!(" -e '{name}=REPLACE_ME'"));
+        }
+    }
+    let mut codex_flags = String::new();
+    for (name, explicit) in codex_env {
+        let assignment =
+            if explicit || env::var_os(&name).is_none() || name.as_bytes()[0].is_ascii_digit() {
+                format!("'{name}=REPLACE_ME'")
+            } else if cfg!(windows) {
+                format!("\"{name}=$env:{name}\"")
+            } else {
+                format!("\"{name}=${{{name}}}\"")
+            };
+        codex_flags.push_str(&format!(" --env {assignment}"));
+    }
+    if codex_flags.contains("=$") {
+        warnings.push("The Codex command saves the current values of forwarded variables. Use env_vars in the settings file to keep forwarding them.".into());
+    }
+    if !claude_flags.is_empty() || codex_flags.contains("=REPLACE_ME") {
+        warnings.push(
+            "Before pasting, replace each REPLACE_ME with the value from the original entry."
+                .into(),
+        );
+        warnings.push("Your shell may save the command in its history, so use --json for the entry if you prefer to edit the settings file.".into());
+    }
     Ok(Entries {
         claude_remove,
         codex_remove,
@@ -349,11 +372,20 @@ pub(super) fn entries(
         claude,
         codex,
         claude_command: format!(
-            "{} mcp add --scope {claude_scope} brisk -- {launch}",
+            "{} mcp add --scope {claude_scope} brisk{claude_flags} -- {launch}",
             client_command("claude")
         ),
-        codex_command: format!("{} mcp add brisk -- {launch}", client_command("codex")),
+        codex_command: format!(
+            "{} mcp add brisk{codex_flags} -- {launch}",
+            client_command("codex")
+        ),
     })
+}
+
+fn merge_variables(names: &mut BTreeMap<String, bool>, source: &BTreeMap<String, bool>) {
+    for (name, explicit) in source {
+        *names.entry(name.clone()).or_default() |= explicit;
+    }
 }
 
 pub(super) fn write(
@@ -374,31 +406,35 @@ pub(super) fn write(
     let dir = outside(dir, root)?;
     let (source, dest) = next_pair(&dir)?;
     let catalog = client_path(&dest);
-    let pass_env = manifest
-        .servers
-        .values()
-        .flat_map(|s| s.pass_env.iter().cloned())
-        .collect();
-    let entries = entries(connection, Some(catalog), &pass_env, inventory)?;
     let origins = inventory
         .servers
         .iter()
         .filter(|s| manifest.servers.contains_key(&s.alias))
         .flat_map(|s| &s.origins);
+    let mut variables = BTreeMap::new();
+    for origin in origins.clone() {
+        merge_variables(&mut variables, &origin.variables);
+    }
+    let entries = entries(connection, Some(catalog), &variables, inventory)?;
+    let pass_env = variables.into_keys().collect();
     let file_entry = origins.clone().any(|o| o.scope == Scope::File);
     let originals = origins
         .map(|o| removal(o.scope, &o.name, &o.source))
         .collect::<Vec<_>>()
         .join("\n");
-    let (alias, server) = manifest.servers.first_key_value().unwrap();
-    let tool = &server.allow[0];
+    let tools = manifest
+        .servers
+        .iter()
+        .map(|(alias, server)| format!("{alias}__{}", server.allow[0]))
+        .collect::<Vec<_>>()
+        .join(", ");
     let steps = vec![
         "1. Connect Brisk with the entry above for your client.".into(),
         format!(
-            "2. Restart your client and ask your agent to try a tool.\n   \"Use {alias}__{tool} through Brisk. Ask me for any inputs you need.\""
+            "2. Restart your client and test one tool from each server.\n   \"Use {tools} through Brisk. Ask me for any inputs you need.\""
         ),
         format!(
-            "3. Only after that works, remove the originals in that client to free memory.\nSave a private copy first, including any environment values, headers or tokens.\n{originals}"
+            "3. Remove only the servers whose tool worked in that client.\nSave a private copy first, including any environment values, headers or tokens.\n{originals}"
         ),
         "Set max_live to 1 in the manifest and re-index to use the least memory.".into(),
     ];

@@ -19,6 +19,8 @@ pub(super) enum Scope {
 
 #[derive(Serialize)]
 pub(super) struct Origin {
+    #[serde(skip)]
+    pub variables: BTreeMap<String, bool>,
     pub source: String,
     pub name: String,
     #[serde(skip)]
@@ -50,7 +52,7 @@ pub(super) struct Candidate {
 pub(super) struct Inventory {
     pub servers: Vec<Candidate>,
     pub notices: Vec<String>,
-    pub connections: Vec<(Scope, Option<PathBuf>)>,
+    pub connections: Vec<(Scope, Option<PathBuf>, BTreeMap<String, bool>)>,
 }
 
 #[derive(Deserialize)]
@@ -139,14 +141,19 @@ impl Inventory {
         name: String,
         entry: Result<Entry, &'static str>,
     ) {
+        let mut variables = entry.as_ref().map(|e| e.variables()).unwrap_or_default();
         let entry = if name == "brisk" && scope != Scope::File {
-            self.connections
-                .push((scope, entry.ok().and_then(|e| e.catalog())));
+            self.connections.push((
+                scope,
+                entry.ok().and_then(|e| e.catalog()),
+                std::mem::take(&mut variables),
+            ));
             Err(super::launch::SELF_LAUNCH)
         } else {
             entry
         };
         let origin = Origin {
+            variables,
             scope,
             source: source.to_owned(),
             name,
