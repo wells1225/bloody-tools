@@ -553,9 +553,85 @@ try {
       assert.deepEqual(leftovers, [], `unread-err-5000 leftover files: ${leftovers.join(", ")}`);
     }
 
+    // 8d: 1,000 read_graph calls + final save on a file with 6 broken lines and an unread stderr pipe
+    {
+      const dir = fs.mkdtempSync(path.join(tmpDir, "unread-err-many-"));
+      const f = path.join(dir, "mem.jsonl");
+      fs.writeFileSync(f, "broken\n".repeat(6) + '{"type":"entity","name":"A","entityType":"t","observations":[]}\n', "utf8");
+
+      const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      p.stderr.pause();
+      let buf = "";
+      const waiters = new Map();
+      let nextId = 0;
+      p.stdout.setEncoding("utf8").on("data", (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          if (msg.id !== undefined && waiters.has(msg.id)) {
+            const w = waiters.get(msg.id);
+            waiters.delete(msg.id);
+            w.resolve(msg);
+          }
+        }
+      });
+      const ask = (method, params = {}) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextId;
+          const t = setTimeout(() => reject(new Error(`unread-err-many: timeout on ${method} (id=${id})`)), 10_000);
+          t.unref();
+          waiters.set(id, {
+            resolve: (m) => {
+              clearTimeout(t);
+              resolve(m);
+            },
+            reject: (e) => {
+              clearTimeout(t);
+              reject(e);
+            },
+          });
+          p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+
+      await ask("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "unread-many", version: "1" } });
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+      for (let i = 0; i < 1000; i++) {
+        const r = await ask("tools/call", { name: "read_graph", arguments: {} });
+        assert.equal(r.result?.isError ?? false, false, `unread-err-many read ${i} failed`);
+      }
+      const w = await ask("tools/call", {
+        name: "create_entities",
+        arguments: { entities: [{ name: "After1000Reads", entityType: "t", observations: [] }] },
+      });
+      assert.equal(w.result?.isError ?? false, false, `unread-err-many final save failed: ${JSON.stringify(w)}`);
+
+      p.stdin.end();
+      await new Promise((r) => {
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          r();
+        }, 3000);
+        t.unref();
+        p.once("close", () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+
+      const saved = fs.readFileSync(f, "utf8");
+      assert(saved.includes('"name":"After1000Reads"'), "Entity missing after 1,000 unread-stderr reads + save");
+      const leftovers = fs.readdirSync(dir).filter((n) => n !== "mem.jsonl");
+      assert.deepEqual(leftovers, [], `unread-err-many leftover files: ${leftovers.join(", ")}`);
+    }
+
     passed++;
     const sigNote = process.platform === "win32" ? " (POSIX SIGPIPE path only exercised on Linux/macOS)" : "";
-    console.log(`PASS 8: Closed stderr (broken line + dead lock) and unread stderr with 5,000 broken lines saved cleanly with 0 leftovers${sigNote}`);
+    console.log(`PASS 8: Closed stderr (broken line + dead lock) and unread stderr (5,000 broken lines + 1,000 reads) saved cleanly with 0 leftovers${sigNote}`);
   }
 
   console.log(`EDGE FILE TESTS PASSED (${passed} passed)`);

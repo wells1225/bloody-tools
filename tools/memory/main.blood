@@ -105,7 +105,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
     }
 
     try {
-        serve_mcp(store)?
+        serve_mcp(mut store)?
     } catch {
         mcp.Error { message, .. } => {
             warn_stderr("MCP error: ${message}")

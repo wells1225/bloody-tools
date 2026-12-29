@@ -22,6 +22,14 @@ pub struct LockError {
     message: str,
 }
 
+pub const MAX_PROCESS_WARNINGS: u64 = 5u64
+
+@derive(Copy)
+pub struct WarnBudget {
+    emitted: u64 = 0u64,
+    notice_sent: bool = false,
+}
+
 /// Write one diagnostic line to stderr without triggering SIGPIPE, ignoring write errors so a
 /// closed or broken stderr pipe can never kill or interrupt a save.
 pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
@@ -30,6 +38,100 @@ pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
         std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
     } catch {
         std.sys.IoError { .. } => {},
+    }
+}
+
+/// Emit at most MAX_PROCESS_WARNINGS lines for the life of the process, followed by one notice
+/// that further warnings of that kind are suppressed, so an unread stderr pipe can never fill.
+pub fn warn_budget_emit(mut budget: WarnBudget, msg: str, suppressed_notice: str) needs { std.sys.Stdio } {
+    if budget.emitted < MAX_PROCESS_WARNINGS {
+        warn_stderr(msg)
+        budget.emitted = budget.emitted + 1u64
+    } else if !budget.notice_sent {
+        budget.notice_sent = true
+        warn_stderr(suppressed_notice)
+    }
+}
+
+pub linear struct StopWatcher {
+    watcher: Option<std.sys.SignalWatcher>,
+    caught: Option<std.sys.Signal>,
+}
+
+pub fn stop_watcher_none() -> StopWatcher {
+    StopWatcher { watcher: .None, caught: .None }
+}
+
+pub fn stop_watcher_open_posix() -> StopWatcher needs { std.sys.Signals } {
+    if std.os.target() is .Windows {
+        StopWatcher { watcher: .None, caught: .None }
+    } else {
+        let w: Option<std.sys.SignalWatcher> = try {
+            Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        StopWatcher { watcher: move w, caught: .None }
+    }
+}
+
+pub fn stop_watcher_poll(mut sw: StopWatcher) -> bool needs { std.sys.Signals } {
+    if sw.caught is .Some(_) {
+        return true
+    }
+    if sw.watcher is .Some(w) {
+        let got: Option<std.sys.Signal> = try {
+            std.sys.Signals.try_recv(w)?
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        if got is .Some(sig) {
+            sw.caught = .Some(sig)
+            return true
+        }
+    }
+    false
+}
+
+priv fn stop_watcher_exit_code(sig: std.sys.Signal) -> u8 {
+    match sig {
+        .Int => 130u8,
+        .Term => 143u8,
+        _ => 128u8 + sig.number().to_u8(),
+    }
+}
+
+pub fn stop_watcher_drain_and_close(move sw: StopWatcher) -> Option<u8> needs { std.sys.Signals } {
+    let StopWatcher { watcher, caught } = move sw
+    let final_sig = caught
+    match move watcher {
+        .Some(w) => {
+            loop {
+                let got: Option<std.sys.Signal> = try {
+                    std.sys.Signals.try_recv(w)?
+                } catch {
+                    std.sys.IoError { .. } => Option.None,
+                }
+                match got {
+                    .Some(sig) => {
+                        if final_sig is .None {
+                            final_sig = .Some(sig)
+                        }
+                    }
+                    .None => break,
+                }
+            }
+            try {
+                std.sys.Signals.close(move w)?
+            } catch {
+                std.sys.IoError { .. } => {},
+            }
+        }
+        .None => {}
+    }
+    match final_sig {
+        .Some(sig) => .Some(stop_watcher_exit_code(sig)),
+        .None => .None,
     }
 }
 
@@ -459,7 +561,7 @@ priv fn restore_lock(aside_path: str, lock_path: str, guard_taken_ns: i64, stale
     }
 }
 
-priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
+priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64, mut stale_warns: WarnBudget) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
     let guard_path = guard_path_of(lock_path)
     let guard_taken_ns = std.time.wall_ns()
     if !try_take_guard(guard_path, stale_ms, my_hostname, my_pid)? {
@@ -484,7 +586,11 @@ priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostna
         restore_lock(aside_path, lock_path, guard_taken_ns, stale_ms, retry_ms)?
         return false
     }
-    warn_stderr("Breaking stale memory file lock ${lock_path}")
+    warn_budget_emit(
+        mut stale_warns,
+        "Breaking stale memory file lock ${lock_path}",
+        "Further stale-lock warnings will not be shown for the rest of this session.",
+    )
     std.sys.Fs.remove(aside_path)?
     true
 }
@@ -585,7 +691,16 @@ pub fn refresh_held_lock(held: HeldLock) -> bool needs { std.sys.Fs } {
 }
 
 /// Acquire the exclusive file lock at `lock_path` using pre-cached hostname and PID.
-pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, my_pid: u64) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+/// Checks `stop` between retries so SIGTERM/SIGINT while waiting for another process's lock
+/// stops waiting immediately without leaving any lock, guard, or staged file behind.
+pub fn acquire_lock_cached(
+    lock_path: str,
+    opts: LockOptions,
+    my_hostname: str,
+    my_pid: u64,
+    mut stale_warns: WarnBudget,
+    mut stop: StopWatcher,
+) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { LockError } {
     // Draw 24 random bytes once: 16 for the lock token, 8 for the initial stage suffix.
     let rand24 = try {
         std.sys.Random.bytes(24u64)?
@@ -603,6 +718,9 @@ pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, 
     let first_attempt = true
 
     loop {
+        if stop_watcher_poll(mut stop) {
+            fail LockError { message: "Interrupted by signal while waiting for the memory file lock ${lock_path}. Nothing was saved." }
+        }
         let stage_suffix = if first_attempt {
             first_attempt = false
             init_suffix.clone()
@@ -641,7 +759,7 @@ pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, 
         // Someone else holds the lock. Break it if abandoned.
         let broke = try {
             if is_lock_stale(lock_path, opts.stale_ms, my_hostname)? {
-                break_stale_lock(lock_path, opts.stale_ms, opts.retry_ms, my_hostname, my_pid)?
+                break_stale_lock(lock_path, opts.stale_ms, opts.retry_ms, my_hostname, my_pid, mut stale_warns)?
             } else {
                 false
             }
@@ -662,6 +780,9 @@ pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, 
             continue
         }
 
+        if stop_watcher_poll(mut stop) {
+            fail LockError { message: "Interrupted by signal while waiting for the memory file lock ${lock_path}. Nothing was saved." }
+        }
         if std.time.wall_ns() >= deadline_ns {
             fail LockError { message: "Timed out after ${opts.timeout_ms} ms waiting for the memory file lock ${lock_path}" }
         }
@@ -670,11 +791,22 @@ pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, 
 }
 
 /// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
-pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { LockError } {
     let my_hostname = try {
         std.sys.Env.hostname()?
     } catch {
         std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
     }
-    acquire_lock_cached(lock_path, opts, my_hostname, current_pid())?
+    let budget = WarnBudget {}
+    let stop = stop_watcher_none()
+    let res: Result<HeldLock, LockError> = try {
+        .Ok(acquire_lock_cached(lock_path, opts, my_hostname, current_pid(), mut budget, mut stop)?)
+    } catch {
+        LockError { message } => .Err(LockError { message: move message }),
+    }
+    let _ = stop_watcher_drain_and_close(move stop)
+    match move res {
+        .Ok(h) => h,
+        .Err(e) => fail e,
+    }
 }

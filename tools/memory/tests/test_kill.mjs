@@ -427,6 +427,113 @@ try {
       }
       console.log(`PASS POSIX SIGTERM 40-SAVE BURST (${rounds}/${rounds}, 0 leftovers, caughtInSave=${caughtInSave})`);
     }
+
+    // SIGTERM while waiting for another live process's 20-second lock:
+    // must end within 1 second (exit 143), reply nothing was saved, leave other lock untouched and 0 own files.
+    {
+      const dir = fs.mkdtempSync(path.join(tmpDir, "sig-lock-wait-"));
+      const f = path.join(dir, "locked.jsonl");
+      const lockPath = `${f}.lock`;
+      const initial = '{"type":"entity","name":"Original","entityType":"t","observations":[]}\n';
+      fs.writeFileSync(f, initial, "utf8");
+
+      // Spawn a live sleeper process that stays alive for 20s so the lock's PID is genuinely live.
+      const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      const lockPayload = JSON.stringify({
+        pid: holder.pid,
+        hostname: os.hostname(),
+        token: "0123456789abcdef0123456789abcdef",
+      });
+      fs.writeFileSync(lockPath, lockPayload, "utf8");
+
+      try {
+        const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        let buf = "";
+        const replies = [];
+        p.stdout.setEncoding("utf8").on("data", (chunk) => {
+          buf += chunk;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.trim()) replies.push(JSON.parse(line));
+          }
+        });
+        p.stderr.resume();
+        p.stdin.on("error", () => {});
+
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("lock-wait init timeout")), 5_000);
+          t.unref();
+          const checkInit = () => {
+            if (replies.some((m) => m.id === 1)) {
+              clearTimeout(t);
+              resolve();
+            } else {
+              setTimeout(checkInit, 2);
+            }
+          };
+          p.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "wait", version: "1" } },
+            }) + "\n"
+          );
+          checkInit();
+        });
+        p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+        const exited = new Promise((resolve) => {
+          const t = setTimeout(() => {
+            p.kill("SIGKILL");
+            resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+          }, 5_000);
+          t.unref();
+          p.once("close", (code, signal) => {
+            clearTimeout(t);
+            resolve({ timedOut: false, code, signal });
+          });
+        });
+
+        p.stdin.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "create_entities", arguments: { entities: [{ name: "Blocked", entityType: "t", observations: [] }] } },
+          }) + "\n"
+        );
+
+        await new Promise((res) => setTimeout(res, 200));
+        const tSig = Date.now();
+        p.kill("SIGTERM");
+        const ex = await exited;
+        const stopMs = Date.now() - tSig;
+
+        assert.equal(ex.timedOut, false, "Server hung waiting for 20s lock instead of stopping on SIGTERM");
+        assert(stopMs < 1000, `Server took ${stopMs} ms to exit on SIGTERM while waiting for lock (must be < 1000 ms)`);
+        assert.equal(ex.code, 143, `Expected exit code 143 when interrupted waiting for lock, got code=${ex.code} signal=${ex.signal}`);
+
+        const reply2 = replies.find((m) => m.id === 2);
+        assert(reply2 && reply2.result?.isError === true, `Expected error reply that nothing was saved, got ${JSON.stringify(reply2)}`);
+        const replyText = JSON.stringify(reply2);
+        assert(replyText.includes("Nothing was saved"), `Expected 'Nothing was saved' in reply: ${replyText}`);
+
+        assert.equal(fs.readFileSync(f, "utf8"), initial, "Memory file changed while lock was held by another process");
+        assert.equal(fs.readFileSync(lockPath, "utf8"), lockPayload, "Other process's live lock was modified or removed");
+        const extraFiles = fs.readdirSync(dir).filter((n) => n !== "locked.jsonl" && n !== "locked.jsonl.lock");
+        assert.deepEqual(extraFiles, [], `Leftover files after SIGTERM during lock wait: ${extraFiles.join(", ")}`);
+        console.log(`PASS POSIX SIGTERM DURING LOCK WAIT: exited 143 in ${stopMs} ms, replied error, other lock untouched, 0 leftovers`);
+      } finally {
+        holder.kill("SIGKILL");
+        await new Promise((r) => (holder.exitCode !== null || holder.signalCode !== null ? r() : holder.once("close", r)));
+      }
+    }
   }
 
   console.log(

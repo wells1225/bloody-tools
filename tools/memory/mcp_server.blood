@@ -659,12 +659,12 @@ priv fn skipped_relations_notice(skipped: [RelationInput]) -> str {
     "Skipped ${skipped.len()} ${noun}: ${listed}. ${pron1} already in the graph, so nothing was added for ${pron2}."
 }
 
-pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
+pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, mut stop: StopWatcher) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } {
     try {
         let obj = decode_arg_object(call.arguments_raw)?
         if call.name == "create_entities" {
             let entities = decode_entities_arg(obj)?
-            let outcome = op_create_entities(store, entities.view_of())?
+            let outcome = op_create_entities(mut store, entities.view_of(), mut stop)?
             let arr_json = encode_entity_inputs_array(outcome.created.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = if outcome.skipped.len() > 0u64 {
@@ -676,7 +676,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
             make_tool_result(move content, structured)
         } else if call.name == "create_relations" {
             let relations = decode_relations_arg(obj)?
-            let outcome = op_create_relations(store, relations.view_of())?
+            let outcome = op_create_relations(mut store, relations.view_of(), mut stop)?
             let arr_json = encode_relation_inputs_array(outcome.created.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = if outcome.skipped.len() > 0u64 {
@@ -689,14 +689,14 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
             make_tool_result(move content, structured)
         } else if call.name == "add_observations" {
             let obs = decode_add_obs_arg(obj)?
-            let res = op_add_observations(store, obs.view_of())?
+            let res = op_add_observations(mut store, obs.view_of(), mut stop)?
             let arr_json = encode_add_obs_results_array(res.view_of())
             let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
             let structured = "{\"results\":${arr_json}}"
             make_tool_result(move content, structured)
         } else if call.name == "delete_entities" {
             let names = req_str_array(obj, "entityNames")?
-            let outcome = op_delete_entities(store, names.view_of())?
+            let outcome = op_delete_entities(mut store, names.view_of(), mut stop)?
             let message = if outcome.not_found.len() == 0u64 {
                 "Entities deleted successfully"
             } else {
@@ -708,7 +708,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
             make_tool_result(move content, structured)
         } else if call.name == "delete_observations" {
             let deletions = decode_del_obs_arg(obj)?
-            let outcome = op_delete_observations(store, deletions.view_of())?
+            let outcome = op_delete_observations(mut store, deletions.view_of(), mut stop)?
             let message = if outcome.deleted_count == outcome.requested {
                 "Observations deleted successfully"
             } else {
@@ -724,7 +724,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
             make_tool_result(move content, structured)
         } else if call.name == "delete_relations" {
             let relations = decode_relations_arg(obj)?
-            let outcome = op_delete_relations(store, relations.view_of())?
+            let outcome = op_delete_relations(mut store, relations.view_of(), mut stop)?
             let message = if outcome.deleted_count == outcome.requested {
                 "Relations deleted successfully"
             } else {
@@ -736,7 +736,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
         } else if call.name == "read_graph" {
             let entity_types = opt_entity_types(obj)?
             let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
-            let res = op_read_graph(store, entity_types, obs_limit)?
+            let res = op_read_graph(mut store, entity_types, obs_limit)?
             let compact = encode_read_graph_compact(res)
             let pretty = format_pretty_2(compact)
             let content: Vec<mcp.Content> = [.Text(move pretty)]
@@ -748,7 +748,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
             }
             let limit = opt_nonneg_int(obj, "limit", 1u64)?
             let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
-            let res = op_search_nodes(store, query, limit, obs_limit)?
+            let res = op_search_nodes(mut store, query, limit, obs_limit)?
             let compact = encode_read_graph_compact(res)
             let pretty = format_pretty_2(compact)
             let content: Vec<mcp.Content> = [.Text(move pretty)]
@@ -756,7 +756,7 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
         } else if call.name == "open_nodes" {
             let names = req_str_array(obj, "names")?
             let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
-            let res = op_open_nodes(store, names.view_of(), obs_limit)?
+            let res = op_open_nodes(mut store, names.view_of(), obs_limit)?
             let compact = encode_read_graph_compact(res)
             let pretty = format_pretty_2(compact)
             let content: Vec<mcp.Content> = [.Text(move pretty)]
@@ -892,40 +892,7 @@ priv fn is_mutating_tool(name: str) -> bool {
         || name == "delete_relations"
 }
 
-priv fn signal_exit_code(sig: std.sys.Signal) -> u8 {
-    match sig {
-        .Int => 130u8,
-        .Term => 143u8,
-        _ => 128u8 + sig.number().to_u8(),
-    }
-}
-
-priv fn drain_and_close_watcher(move w: std.sys.SignalWatcher) -> Option<u8> needs { std.sys.Signals } {
-    let exit_code: Option<u8> = .None
-    loop {
-        let got: Option<std.sys.Signal> = try {
-            std.sys.Signals.try_recv(w)?
-        } catch {
-            std.sys.IoError { .. } => Option.None,
-        }
-        match got {
-            .Some(sig) => {
-                if exit_code is .None {
-                    exit_code = .Some(signal_exit_code(sig))
-                }
-            }
-            .None => break,
-        }
-    }
-    try {
-        std.sys.Signals.close(move w)?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-    exit_code
-}
-
-priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8]) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { std.sys.IoError } {
+priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line: [u8]) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { std.sys.IoError } {
     // Strip optional trailing CR from CRLF stdio streams.
     let end = raw_line.len()
     if end > 0u64 && raw_line[end - 1u64] == 13u8 {
@@ -948,25 +915,19 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
         match event {
             .CallTool { call } => {
                 if !(std.os.target() is .Windows) && is_mutating_tool(call.name) {
-                    // Hold SIGTERM/SIGINT across lock + save + reply so an in-flight write
-                    // finishes cleanly, replies, releases the lock, and exits 143/130 without
-                    // starting another call.
-                    let watcher_opt: Option<std.sys.SignalWatcher> = try {
-                        Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
-                    } catch {
-                        std.sys.IoError { .. } => Option.None,
-                    }
-                    let result = handle_tool_call(store, call)
+                    // Hold SIGTERM/SIGINT across lock + save (polling between lock-wait retries
+                    // so waiting on someone else's lock aborts immediately), then close the
+                    // watcher BEFORE flushing the reply so a second signal can terminate a
+                    // blocked stdout write.
+                    let stop = stop_watcher_open_posix()
+                    let result = handle_tool_call(mut store, call, mut stop)
                     let _ = session.reply_tool(call.id, move result)
+                    let sig_exit = stop_watcher_drain_and_close(move stop)
                     let flush_err: Option<std.sys.IoError> = try {
                         flush_outbound(mut session)?
                         Option.None
                     } catch {
                         std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
-                    }
-                    let sig_exit: Option<u8> = match move watcher_opt {
-                        .Some(w) => drain_and_close_watcher(move w),
-                        .None => Option.None,
                     }
                     if sig_exit is .Some(code) {
                         return .Some(code)
@@ -976,7 +937,9 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
                     }
                     return .None
                 }
-                let result = handle_tool_call(store, call)
+                let stop = stop_watcher_none()
+                let result = handle_tool_call(mut store, call, mut stop)
+                let _ = stop_watcher_drain_and_close(move stop)
                 let _ = session.reply_tool(call.id, move result)
             }
             .ReadResource { request } => {
@@ -989,7 +952,7 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
                     let _ = session.reply_error(request.id, move err)
                 } else {
                     try {
-                        let res = op_read_graph(store, .None, .None)?
+                        let res = op_read_graph(mut store, .None, .None)?
                         let compact = encode_read_graph_compact(res)
                         let pretty = format_pretty_2(compact)
                         let _ = session.reply_resource_contents(request.id, [
@@ -1018,7 +981,7 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
     .None
 }
 
-pub fn serve_mcp(store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { mcp.Error, std.sys.IoError } {
+pub fn serve_mcp(mut store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { mcp.Error, std.sys.IoError } {
     let catalog = build_catalog()?
     let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
     let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
@@ -1038,7 +1001,7 @@ pub fn serve_mcp(store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
                 session.reject_oversized()
                 flush_outbound(mut session)?
             } else if pending.len() > 0u64 {
-                if dispatch_line(store, mut session, pending.view_of())? is .Some(code) {
+                if dispatch_line(mut store, mut session, pending.view_of())? is .Some(code) {
                     return code
                 }
             }
@@ -1055,7 +1018,7 @@ pub fn serve_mcp(store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
                     oversized_line = false
                     pending.clear()
                 } else if pending.len() == 0u64 {
-                    if dispatch_line(store, mut session, data[start..i])? is .Some(code) {
+                    if dispatch_line(mut store, mut session, data[start..i])? is .Some(code) {
                         return code
                     }
                 } else {
@@ -1065,7 +1028,7 @@ pub fn serve_mcp(store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
                         pending.clear()
                     } else {
                         pending.push_bytes(data[start..i])
-                        let sig_exit = dispatch_line(store, mut session, pending.view_of())?
+                        let sig_exit = dispatch_line(mut store, mut session, pending.view_of())?
                         pending.clear()
                         if sig_exit is .Some(code) {
                             return code

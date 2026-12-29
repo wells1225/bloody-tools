@@ -28,7 +28,7 @@ priv fn lt_read_counter(path: str) -> u64 needs { std.sys.Fs } {
     }
 }
 
-priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, brisk_memory.Proc } {
+priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals, brisk_memory.Proc } {
     let args = std.os.args()
     if args.len() < 2u64 {
         std.sys.Stdio.eprintln("usage: brisk-memory-lock-test <hold|increment|refresh> <path> [args...]")
@@ -108,7 +108,7 @@ priv fn run_lock_test_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals } {
     if std.os.target() is .Windows {
         provide { brisk_memory.WinProc } {
             provide { brisk_memory.WinProcLayer } { run_lock_test_cli() }

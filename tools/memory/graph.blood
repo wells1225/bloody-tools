@@ -124,6 +124,8 @@ pub struct GraphStore {
     lock_options: LockOptions,
     hostname: str,
     pid: u64,
+    unreadable_warns: WarnBudget = WarnBudget {},
+    stale_lock_warns: WarnBudget = WarnBudget {},
 }
 
 /// Expand a leading "~" to the user's home directory, matching official expandHome().
@@ -714,18 +716,15 @@ priv fn as_str_vec_value(v: std.json.Value) -> Option<Vec<str>> {
     }
 }
 
-priv const MAX_LOAD_WARNINGS: u64 = 5u64
-
-priv fn emit_load_warning(msg: str, mut count: u64, mut suppressed: u64) needs { std.sys.Stdio } {
-    if count < MAX_LOAD_WARNINGS {
-        warn_stderr(msg)
-        count = count + 1u64
-    } else {
-        suppressed = suppressed + 1u64
-    }
+priv fn emit_load_warning(msg: str, mut budget: WarnBudget) needs { std.sys.Stdio } {
+    warn_budget_emit(
+        mut budget,
+        msg,
+        "Further unreadable-line warnings will not be shown for the rest of this session.",
+    )
 }
 
-pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) -> LoadedGraph needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
     let opened: Option<std.os.Fd> = try {
         Option.Some(std.sys.Fs.open(memory_file_path, .Read)?)
     } catch {
@@ -771,8 +770,6 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
     let entities: Vec<Entity> = []
     let relations: Vec<Relation> = []
     let unreadable: Vec<Vec<u8>> = []
-    let warn_count = 0u64
-    let suppressed_warnings = 0u64
     let raw_lines = split_lf_bytes(raw.view_of())
 
     for line_bytes in move raw_lines {
@@ -780,7 +777,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             std.text.from_utf8_slice(line_bytes.view_of())?
         } catch {
             std.Malformed { .. } => {
-                emit_load_warning("Skipping non-UTF-8 line in memory file", mut warn_count, mut suppressed_warnings)
+                emit_load_warning("Skipping non-UTF-8 line in memory file", mut warns)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -792,7 +789,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             std.json.decode<std.json.Value>(line)?
         } catch {
             std.json.Bad { .. } => {
-                emit_load_warning("Skipping malformed line in memory file", mut warn_count, mut suppressed_warnings)
+                emit_load_warning("Skipping malformed line in memory file", mut warns)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -800,7 +797,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
         let entries = match parsed {
             .Object { keys, values } => dedup_object_entries(keys.view_of(), values.view_of()),
             _ => {
-                emit_load_warning("Skipping non-object line in memory file", mut warn_count, mut suppressed_warnings)
+                emit_load_warning("Skipping non-object line in memory file", mut warns)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -840,7 +837,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
                     })
                 }
                 _ => {
-                    emit_load_warning("Skipping invalid entity in memory file", mut warn_count, mut suppressed_warnings)
+                    emit_load_warning("Skipping invalid entity in memory file", mut warns)
                     unreadable.push(move line_bytes)
                 }
             }
@@ -875,16 +872,13 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
                     })
                 }
                 _ => {
-                    emit_load_warning("Skipping invalid relation in memory file", mut warn_count, mut suppressed_warnings)
+                    emit_load_warning("Skipping invalid relation in memory file", mut warns)
                     unreadable.push(move line_bytes)
                 }
             }
         } else {
             unreadable.push(move line_bytes)
         }
-    }
-    if suppressed_warnings > 0u64 {
-        warn_stderr("Suppressed ${suppressed_warnings} additional unreadable-line warnings while reading memory file")
     }
 
     let size = GraphSize {
@@ -1117,11 +1111,11 @@ pub fn save_graph(
     }
 }
 
-priv fn acquire_store_lock(store: GraphStore) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+priv fn acquire_store_lock(mut store: GraphStore, mut stop: StopWatcher) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
     require_memory_directory(store.memory_file_path)?
     let lock_path = "${store.memory_file_path}.lock"
     try {
-        acquire_lock_cached(lock_path, store.lock_options, store.hostname, store.pid)?
+        acquire_lock_cached(lock_path, store.lock_options, store.hostname, store.pid, mut store.stale_lock_warns, mut stop)?
     } catch {
         LockError { message } => fail GraphError { message: message },
     }
@@ -1151,11 +1145,11 @@ priv fn dedup_strings(items: [str]) -> Vec<str> {
     out
 }
 
-pub fn op_create_entities(store: GraphStore, requested: [EntityInput]) -> CreateEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], mut stop: StopWatcher) -> CreateEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let seen: Set<str> = Set.new()
     for e in loaded.graph.entities {
         seen.insert(e.name.clone())
@@ -1188,11 +1182,11 @@ pub fn op_create_entities(store: GraphStore, requested: [EntityInput]) -> Create
     CreateEntitiesOutcome { created: move created, skipped: move skipped }
 }
 
-pub fn op_create_relations(store: GraphStore, requested: [RelationInput]) -> CreateRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_create_relations(mut store: GraphStore, requested: [RelationInput], mut stop: StopWatcher) -> CreateRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let entity_names: Set<str> = Set.new()
     for e in loaded.graph.entities {
         entity_names.insert(e.name.clone())
@@ -1254,11 +1248,11 @@ priv fn first_entity_index_by_name(entities: [Entity]) -> Map<str, u64> {
     by_name
 }
 
-pub fn op_add_observations(store: GraphStore, observations: [AddObservationInput]) -> Vec<AddObservationResult> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationInput], mut stop: StopWatcher) -> Vec<AddObservationResult> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
     for o in observations {
         if !by_name.contains(o.entity_name) {
@@ -1295,11 +1289,11 @@ pub fn op_add_observations(store: GraphStore, observations: [AddObservationInput
     results
 }
 
-pub fn op_delete_entities(store: GraphStore, entity_names: [str]) -> DeleteEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_delete_entities(mut store: GraphStore, entity_names: [str], mut stop: StopWatcher) -> DeleteEntitiesOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let present: Set<str> = Set.new()
     for e in loaded.graph.entities {
         present.insert(e.name.clone())
@@ -1353,11 +1347,11 @@ pub fn count_distinct_observations(deletions: [DeleteObservationInput]) -> u64 {
     seen.len()
 }
 
-pub fn op_delete_observations(store: GraphStore, deletions: [DeleteObservationInput]) -> DeleteObservationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservationInput], mut stop: StopWatcher) -> DeleteObservationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
     let deleted_count = 0u64
     let missing_entities: Vec<str> = []
@@ -1405,11 +1399,11 @@ pub fn op_delete_observations(store: GraphStore, deletions: [DeleteObservationIn
     }
 }
 
-pub fn op_delete_relations(store: GraphStore, relations: [RelationInput]) -> DeleteRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
-    let held = acquire_store_lock(store)?
+pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], mut stop: StopWatcher) -> DeleteRelationsOutcome needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Proc } fails { GraphError } {
+    let held = acquire_store_lock(mut store, mut stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let stored: Set<str> = Set.new()
     for r in loaded.graph.relations {
         stored.insert(relation_key(r.from, r.to, r.relation_type))
@@ -1497,8 +1491,8 @@ priv fn all_relations(relations: [Relation]) -> Vec<RelationInput> {
     out
 }
 
-pub fn op_read_graph(store: GraphStore, entity_types: Option<Vec<str>>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+pub fn op_read_graph(mut store: GraphStore, entity_types: Option<Vec<str>>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     match entity_types {
         .None => {
             ReadGraphResult {
@@ -1575,8 +1569,8 @@ pub fn unicode_lower(s: str) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
 }
 
-pub fn op_search_nodes(store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let q = unicode_lower(query)
     let kept: Vec<Entity> = []
     let names: Set<str> = Set.new()
@@ -1610,8 +1604,8 @@ pub fn op_search_nodes(store: GraphStore, query: str, limit: Option<u64>, observ
     }
 }
 
-pub fn op_open_nodes(store: GraphStore, names_req: [str], observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+pub fn op_open_nodes(mut store: GraphStore, names_req: [str], observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
     let want: Set<str> = Set.new()
     for n in names_req {
         want.insert(n.clone())
