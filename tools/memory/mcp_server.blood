@@ -883,14 +883,56 @@ priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails {
     }
 }
 
-priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8]) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+priv fn is_mutating_tool(name: str) -> bool {
+    name == "create_entities"
+        || name == "create_relations"
+        || name == "add_observations"
+        || name == "delete_entities"
+        || name == "delete_observations"
+        || name == "delete_relations"
+}
+
+priv fn signal_exit_code(sig: std.sys.Signal) -> u8 {
+    match sig {
+        .Int => 130u8,
+        .Term => 143u8,
+        _ => 128u8 + sig.number().to_u8(),
+    }
+}
+
+priv fn drain_and_close_watcher(move w: std.sys.SignalWatcher) -> Option<u8> needs { std.sys.Signals } {
+    let exit_code: Option<u8> = .None
+    loop {
+        let got: Option<std.sys.Signal> = try {
+            std.sys.Signals.try_recv(w)?
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(sig) => {
+                if exit_code is .None {
+                    exit_code = .Some(signal_exit_code(sig))
+                }
+            }
+            .None => break,
+        }
+    }
+    try {
+        std.sys.Signals.close(move w)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    exit_code
+}
+
+priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8]) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { std.sys.IoError } {
     // Strip optional trailing CR from CRLF stdio streams.
     let end = raw_line.len()
     if end > 0u64 && raw_line[end - 1u64] == 13u8 {
         end = end - 1u64
     }
     if end == 0u64 {
-        return
+        return .None
     }
     let slice = raw_line[0u64..end]
     let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
@@ -905,6 +947,35 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
     if ev is .Some(event) {
         match event {
             .CallTool { call } => {
+                if !(std.os.target() is .Windows) && is_mutating_tool(call.name) {
+                    // Hold SIGTERM/SIGINT across lock + save + reply so an in-flight write
+                    // finishes cleanly, replies, releases the lock, and exits 143/130 without
+                    // starting another call.
+                    let watcher_opt: Option<std.sys.SignalWatcher> = try {
+                        Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
+                    } catch {
+                        std.sys.IoError { .. } => Option.None,
+                    }
+                    let result = handle_tool_call(store, call)
+                    let _ = session.reply_tool(call.id, move result)
+                    let flush_err: Option<std.sys.IoError> = try {
+                        flush_outbound(mut session)?
+                        Option.None
+                    } catch {
+                        std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
+                    }
+                    let sig_exit: Option<u8> = match move watcher_opt {
+                        .Some(w) => drain_and_close_watcher(move w),
+                        .None => Option.None,
+                    }
+                    if sig_exit is .Some(code) {
+                        return .Some(code)
+                    }
+                    if flush_err is .Some(err) {
+                        fail err
+                    }
+                    return .None
+                }
                 let result = handle_tool_call(store, call)
                 let _ = session.reply_tool(call.id, move result)
             }
@@ -944,14 +1015,15 @@ priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8
         }
     }
     flush_outbound(mut session)?
+    .None
 }
 
-pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { mcp.Error, std.sys.IoError } {
+pub fn serve_mcp(store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } fails { mcp.Error, std.sys.IoError } {
     let catalog = build_catalog()?
     let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
     let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
     let session = mcp.Session.new(move cfg, move catalog)?
-    std.sys.Stdio.eprintln("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
+    warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
 
     let max_buf = MAX_INBOUND_BYTES + 2u64
     let pending = std.bytes.Bytes.with_capacity(8192u64)
@@ -966,7 +1038,9 @@ pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.C
                 session.reject_oversized()
                 flush_outbound(mut session)?
             } else if pending.len() > 0u64 {
-                dispatch_line(store, mut session, pending.view_of())?
+                if dispatch_line(store, mut session, pending.view_of())? is .Some(code) {
+                    return code
+                }
             }
             break
         }
@@ -981,7 +1055,9 @@ pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.C
                     oversized_line = false
                     pending.clear()
                 } else if pending.len() == 0u64 {
-                    dispatch_line(store, mut session, data[start..i])?
+                    if dispatch_line(store, mut session, data[start..i])? is .Some(code) {
+                        return code
+                    }
                 } else {
                     if pending.len() + (i - start) > max_buf {
                         session.reject_oversized()
@@ -989,8 +1065,11 @@ pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.C
                         pending.clear()
                     } else {
                         pending.push_bytes(data[start..i])
-                        dispatch_line(store, mut session, pending.view_of())?
+                        let sig_exit = dispatch_line(store, mut session, pending.view_of())?
                         pending.clear()
+                        if sig_exit is .Some(code) {
+                            return code
+                        }
                     }
                 }
                 start = i + 1u64
@@ -1007,4 +1086,5 @@ pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.C
             }
         }
     }
+    0u8
 }

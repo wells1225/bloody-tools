@@ -56,7 +56,7 @@ priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
+priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals, Proc } {
     let args = std.os.args()
     let cli_file = match parse_cli_args(args.view_of()) {
         .Version => {
@@ -64,7 +64,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
             return 0u8
         }
         .Error { message } => {
-            std.sys.Stdio.eprintln(message)
+            warn_stderr(message)
             return 1u8
         }
         .Run { cli_file } => cli_file,
@@ -78,7 +78,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         },
     }
     if raw_path.trim().is_empty() {
-        std.sys.Stdio.eprintln("A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
+        warn_stderr("A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
         return 1u8
     }
 
@@ -99,31 +99,30 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         }
     } catch {
         GraphError { message } => {
-            std.sys.Stdio.eprintln("Fatal error starting server: ${message}")
+            warn_stderr("Fatal error starting server: ${message}")
             return 1u8
         }
     }
 
     try {
         serve_mcp(store)?
-        0u8
     } catch {
         mcp.Error { message, .. } => {
-            std.sys.Stdio.eprintln("MCP error: ${message}")
+            warn_stderr("MCP error: ${message}")
             1u8
         }
         std.sys.IoError { kind, .. } => {
             if kind is .BrokenPipe {
                 0u8
             } else {
-                std.sys.Stdio.eprintln("Transport error: ${kind.message()}")
+                warn_stderr("Transport error: ${kind.message()}")
                 1u8
             }
         }
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Signals } {
     if std.os.target() is .Windows {
         provide { WinProc } {
             provide { WinProcLayer } { run_server() }

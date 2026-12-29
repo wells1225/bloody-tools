@@ -22,6 +22,17 @@ pub struct LockError {
     message: str,
 }
 
+/// Write one diagnostic line to stderr without triggering SIGPIPE, ignoring write errors so a
+/// closed or broken stderr pipe can never kill or interrupt a save.
+pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
+    let line = "${msg}\n"
+    try {
+        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
 @derive(Copy)
 pub struct LockOptions {
     stale_ms: u64 = 30000u64,
@@ -473,7 +484,7 @@ priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostna
         restore_lock(aside_path, lock_path, guard_taken_ns, stale_ms, retry_ms)?
         return false
     }
-    std.sys.Stdio.eprintln("Breaking stale memory file lock ${lock_path}")
+    warn_stderr("Breaking stale memory file lock ${lock_path}")
     std.sys.Fs.remove(aside_path)?
     true
 }

@@ -6,6 +6,7 @@
 // 5. Read-only file refusal & attribute preservation
 // 6. Symlink behavior matching official 2.2.4
 // 7. Closed client stdout while replies are pending: file stays whole, no lock/tmp left, server exits cleanly on its own
+// 8. Closed stderr during saves (broken line + dead lock) and unread stderr pipe with 5,000 broken lines
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -381,6 +382,180 @@ try {
     assert.deepEqual(leftovers, [], `Leftover lock/temp files after closed stdout: ${leftovers.join(", ")}`);
     passed++;
     console.log("PASS 7: Closed client stdout exited cleanly (code=0), kept file whole (161/161 lines), and left 0 lock/tmp files");
+  }
+
+  // 8. Closed stderr during saves (broken line & dead-PID stale lock) + unread stderr with 5,000 broken lines
+  {
+    const runClosedStderrSave = async (label, setupFn) => {
+      const dir = fs.mkdtempSync(path.join(tmpDir, `closed-err-${label}-`));
+      const f = path.join(dir, "mem.jsonl");
+      setupFn(f);
+
+      const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      let buf = "";
+      const waiters = new Map();
+      let nextId = 0;
+      p.stdout.setEncoding("utf8").on("data", (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          if (msg.id !== undefined && waiters.has(msg.id)) {
+            const w = waiters.get(msg.id);
+            waiters.delete(msg.id);
+            w.resolve(msg);
+          }
+        }
+      });
+      p.on("close", (code, sig) => {
+        for (const [, w] of waiters) w.reject(new Error(`${label}: exited early code=${code} sig=${sig}`));
+        waiters.clear();
+      });
+      const ask = (method, params = {}) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextId;
+          const t = setTimeout(() => reject(new Error(`${label}: timeout on ${method}`)), 10_000);
+          t.unref();
+          waiters.set(id, {
+            resolve: (m) => {
+              clearTimeout(t);
+              resolve(m);
+            },
+            reject: (e) => {
+              clearTimeout(t);
+              reject(e);
+            },
+          });
+          p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+
+      await ask("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "err", version: "1" } });
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+      // Close the client's read end of stderr BEFORE the save that emits warnings.
+      p.stderr.destroy();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const res = await ask("tools/call", {
+        name: "create_entities",
+        arguments: { entities: [{ name: `Saved_${label}`, entityType: "t", observations: ["ok"] }] },
+      });
+      assert.equal(res.result?.isError ?? false, false, `${label}: save failed with closed stderr: ${JSON.stringify(res)}`);
+
+      p.stdin.end();
+      await new Promise((r) => {
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          r();
+        }, 3000);
+        t.unref();
+        p.once("close", () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+
+      const saved = fs.readFileSync(f, "utf8");
+      assert(saved.includes(`"name":"Saved_${label}"`), `${label}: saved entity missing`);
+      const leftovers = fs.readdirSync(dir).filter((n) => n !== "mem.jsonl");
+      assert.deepEqual(leftovers, [], `${label}: leftover lock/break/stale/tmp files: ${leftovers.join(", ")}`);
+    };
+
+    // 8a: notes file contains a broken line (triggers warning while lock is held)
+    await runClosedStderrSave("broken-line", (f) => {
+      fs.writeFileSync(f, 'broken line\n{"type":"entity","name":"Base","entityType":"t","observations":[]}\n', "utf8");
+    });
+
+    // 8b: dead-PID stale lock exists (triggers lock-breaking warning while .break/.stale exist)
+    await runClosedStderrSave("dead-lock", (f) => {
+      fs.writeFileSync(f, '{"type":"entity","name":"Base","entityType":"t","observations":[]}\n', "utf8");
+      fs.writeFileSync(
+        `${f}.lock`,
+        JSON.stringify({ pid: 99999999, hostname: os.hostname(), token: "deadbeef0123456789abcdef01234567" }),
+        "utf8"
+      );
+    });
+
+    // 8c: 5,000 broken lines with an unread stderr pipe must not block a save
+    {
+      const dir = fs.mkdtempSync(path.join(tmpDir, "unread-err-5000-"));
+      const f = path.join(dir, "mem.jsonl");
+      const broken = Array.from({ length: 5000 }, (_, i) => `broken line ${i}`).join("\n");
+      fs.writeFileSync(f, `${broken}\n{"type":"entity","name":"Valid","entityType":"t","observations":[]}\n`, "utf8");
+
+      const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      // Explicitly pause stderr and never read it so the OS pipe buffer would fill if warnings were uncapped.
+      p.stderr.pause();
+      let buf = "";
+      const waiters = new Map();
+      let nextId = 0;
+      p.stdout.setEncoding("utf8").on("data", (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          if (msg.id !== undefined && waiters.has(msg.id)) {
+            const w = waiters.get(msg.id);
+            waiters.delete(msg.id);
+            w.resolve(msg);
+          }
+        }
+      });
+      const ask = (method, params = {}) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextId;
+          const t = setTimeout(() => reject(new Error(`unread-err-5000: timeout on ${method} (blocked on unread stderr?)`)), 10_000);
+          t.unref();
+          waiters.set(id, {
+            resolve: (m) => {
+              clearTimeout(t);
+              resolve(m);
+            },
+            reject: (e) => {
+              clearTimeout(t);
+              reject(e);
+            },
+          });
+          p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+
+      await ask("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "unread", version: "1" } });
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+      const res = await ask("tools/call", {
+        name: "create_entities",
+        arguments: { entities: [{ name: "After5000Broken", entityType: "t", observations: ["saved"] }] },
+      });
+      assert.equal(res.result?.isError ?? false, false, `unread-err-5000 save failed: ${JSON.stringify(res)}`);
+
+      p.stdin.end();
+      await new Promise((r) => {
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          r();
+        }, 3000);
+        t.unref();
+        p.once("close", () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+
+      const saved = fs.readFileSync(f, "utf8");
+      assert(saved.includes('"name":"After5000Broken"'), "Entity missing after 5,000-broken-lines save");
+      const leftovers = fs.readdirSync(dir).filter((n) => n !== "mem.jsonl");
+      assert.deepEqual(leftovers, [], `unread-err-5000 leftover files: ${leftovers.join(", ")}`);
+    }
+
+    passed++;
+    const sigNote = process.platform === "win32" ? " (POSIX SIGPIPE path only exercised on Linux/macOS)" : "";
+    console.log(`PASS 8: Closed stderr (broken line + dead lock) and unread stderr with 5,000 broken lines saved cleanly with 0 leftovers${sigNote}`);
   }
 
   console.log(`EDGE FILE TESTS PASSED (${passed} passed)`);

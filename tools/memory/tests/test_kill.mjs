@@ -229,6 +229,206 @@ try {
     console.log(`PASS REMOTE 30s RULE: 35s-old other-host lock broken immediately in ${ms} ms`);
   }
 
+  // Graceful SIGTERM / SIGINT during saves (Linux and macOS only; Windows has no POSIX SIGTERM/SIGINT delivery)
+  if (process.platform === "win32") {
+    console.log("SKIP POSIX SIGTERM/SIGINT SAVE TESTS: skipped on Windows (no POSIX SIGTERM/SIGINT signal delivery; run on Linux/macOS)");
+  } else {
+    const runSignalBigSave = async (sigName, expectedCode, rounds) => {
+      const dir = fs.mkdtempSync(path.join(tmpDir, `sig-${sigName.toLowerCase()}-`));
+      const f = path.join(dir, "big.jsonl");
+      const bigPayload = "Y".repeat(420);
+      const baseLines = Array.from({ length: 10900 }, (_, idx) =>
+        JSON.stringify({ type: "entity", name: `n${idx}`, entityType: "t", observations: [bigPayload] })
+      );
+      fs.writeFileSync(f, baseLines.join("\n") + "\n", "utf8");
+
+      let caughtInSave = 0;
+      let killedOutside = 0;
+      for (let r = 0; r < rounds; r++) {
+        const obsTag = `sig_${sigName}_${r}`;
+        const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        let buf = "";
+        let replies = [];
+        p.stdout.setEncoding("utf8").on("data", (chunk) => {
+          buf += chunk;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.trim()) replies.push(JSON.parse(line));
+          }
+        });
+        p.stderr.resume();
+        p.stdin.on("error", () => {});
+
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`${sigName} round ${r} init timeout`)), 10_000);
+          t.unref();
+          const checkInit = () => {
+            if (replies.some((m) => m.id === 1)) {
+              clearTimeout(t);
+              resolve();
+            } else {
+              setTimeout(checkInit, 2);
+            }
+          };
+          p.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "sig", version: "1" } },
+            }) + "\n"
+          );
+          checkInit();
+        });
+        p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+        const exited = new Promise((resolve) => {
+          const t = setTimeout(() => {
+            p.kill("SIGKILL");
+            resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+          }, 10_000);
+          t.unref();
+          p.once("close", (code, signal) => {
+            clearTimeout(t);
+            resolve({ timedOut: false, code, signal });
+          });
+        });
+
+        p.stdin.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "add_observations", arguments: { observations: [{ entityName: "n5", contents: [obsTag] }] } },
+          }) + "\n"
+        );
+        const delayMs = 2 + (r % 14);
+        await new Promise((res) => setTimeout(res, delayMs));
+        if (p.exitCode === null && p.signalCode === null) {
+          p.kill(sigName);
+        }
+        const ex = await exited;
+        assert.equal(ex.timedOut, false, `${sigName} round ${r}: server hung instead of exiting`);
+        assert(
+          ex.code === expectedCode || ex.signal === sigName,
+          `${sigName} round ${r}: unexpected exit code=${ex.code} signal=${ex.signal}`
+        );
+        if (ex.code === expectedCode) caughtInSave++;
+        else killedOutside++;
+
+        const leftovers = fs.readdirSync(dir).filter((n) => n !== "big.jsonl");
+        assert.deepEqual(leftovers, [], `${sigName} round ${r}: leftover lock/tmp files: ${leftovers.join(", ")}`);
+
+        const raw = fs.readFileSync(f, "utf8");
+        const parsed = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        assert.equal(parsed.length, 10900, `${sigName} round ${r}: truncated file (${parsed.length} lines)`);
+        const gotReply = replies.some((m) => m.id === 2 && !m.result?.isError);
+        if (ex.code === expectedCode || gotReply) {
+          assert(gotReply, `${sigName} round ${r}: exited ${expectedCode} without replying to in-flight save`);
+          const n5 = parsed.find((e) => e.name === "n5");
+          assert(n5.observations.includes(obsTag), `${sigName} round ${r}: acknowledged observation missing from disk`);
+        }
+      }
+      console.log(`PASS POSIX ${sigName} 5 MiB SAVE (${rounds}/${rounds}, 0 leftovers, caughtInSave=${caughtInSave}, outside=${killedOutside})`);
+    };
+
+    await runSignalBigSave("SIGTERM", 143, 12);
+    await runSignalBigSave("SIGINT", 130, 12);
+
+    // 40 queued small saves in one write + SIGTERM: no leftover locks/temps, no extra saves after signal
+    {
+      const rounds = 15;
+      let caughtInSave = 0;
+      for (let r = 0; r < rounds; r++) {
+        const dir = fs.mkdtempSync(path.join(tmpDir, `sig-burst-${r}-`));
+        const f = path.join(dir, "burst.jsonl");
+        const p = spawn(binPath, ["--file", f], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        let buf = "";
+        let replies = [];
+        p.stdout.setEncoding("utf8").on("data", (chunk) => {
+          buf += chunk;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.trim()) replies.push(JSON.parse(line));
+          }
+        });
+        p.stderr.resume();
+        p.stdin.on("error", () => {});
+
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`burst round ${r} init timeout`)), 10_000);
+          t.unref();
+          const checkInit = () => {
+            if (replies.some((m) => m.id === 1)) {
+              clearTimeout(t);
+              resolve();
+            } else {
+              setTimeout(checkInit, 2);
+            }
+          };
+          p.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "burst", version: "1" } },
+            }) + "\n"
+          );
+          checkInit();
+        });
+        p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+        const exited = new Promise((resolve) => {
+          const t = setTimeout(() => {
+            p.kill("SIGKILL");
+            resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+          }, 10_000);
+          t.unref();
+          p.once("close", (code, signal) => {
+            clearTimeout(t);
+            resolve({ timedOut: false, code, signal });
+          });
+        });
+
+        const batch = Array.from({ length: 40 }, (_, k) =>
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 100 + k,
+            method: "tools/call",
+            params: { name: "create_entities", arguments: { entities: [{ name: `B_${k}`, entityType: "t", observations: ["x"] }] } },
+          })
+        ).join("\n") + "\n";
+        p.stdin.write(batch);
+
+        await new Promise((res) => setTimeout(res, 3 + (r % 15)));
+        if (p.exitCode === null && p.signalCode === null) {
+          p.kill("SIGTERM");
+        }
+        const ex = await exited;
+        assert.equal(ex.timedOut, false, `burst round ${r}: server hung`);
+        assert(ex.code === 143 || ex.signal === "SIGTERM", `burst round ${r}: unexpected exit code=${ex.code} sig=${ex.signal}`);
+        if (ex.code === 143) caughtInSave++;
+
+        const leftovers = fs.readdirSync(dir).filter((n) => n !== "burst.jsonl");
+        assert.deepEqual(leftovers, [], `burst round ${r}: leftover lock/tmp files: ${leftovers.join(", ")}`);
+
+        const ackIds = replies.filter((m) => typeof m.id === "number" && m.id >= 100 && !m.result?.isError).map((m) => m.id - 100);
+        const savedNames = fs.existsSync(f) ? parseJsonlNames(f) : [];
+        for (const k of ackIds) {
+          assert(savedNames.includes(`B_${k}`), `burst round ${r}: acknowledged B_${k} missing on disk`);
+        }
+        if (ex.code === 143) {
+          assert.equal(savedNames.length, ackIds.length, `burst round ${r}: started extra save after SIGTERM (${savedNames.length} vs ${ackIds.length})`);
+        }
+      }
+      console.log(`PASS POSIX SIGTERM 40-SAVE BURST (${rounds}/${rounds}, 0 leftovers, caughtInSave=${caughtInSave})`);
+    }
+  }
+
   console.log(
     `KILL TEST PASS: ${KILLS}/${KILLS} mid-save kills atomic (old=${keptOld}, new=${landedNew}, dead-locks-taken-over=${lockSeenLeftBehind}, max_recover_ms=${maxRecoverMs})`
   );

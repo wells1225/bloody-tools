@@ -714,6 +714,17 @@ priv fn as_str_vec_value(v: std.json.Value) -> Option<Vec<str>> {
     }
 }
 
+priv const MAX_LOAD_WARNINGS: u64 = 5u64
+
+priv fn emit_load_warning(msg: str, mut count: u64, mut suppressed: u64) needs { std.sys.Stdio } {
+    if count < MAX_LOAD_WARNINGS {
+        warn_stderr(msg)
+        count = count + 1u64
+    } else {
+        suppressed = suppressed + 1u64
+    }
+}
+
 pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
     let opened: Option<std.os.Fd> = try {
         Option.Some(std.sys.Fs.open(memory_file_path, .Read)?)
@@ -760,6 +771,8 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
     let entities: Vec<Entity> = []
     let relations: Vec<Relation> = []
     let unreadable: Vec<Vec<u8>> = []
+    let warn_count = 0u64
+    let suppressed_warnings = 0u64
     let raw_lines = split_lf_bytes(raw.view_of())
 
     for line_bytes in move raw_lines {
@@ -767,7 +780,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             std.text.from_utf8_slice(line_bytes.view_of())?
         } catch {
             std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("Skipping non-UTF-8 line in memory file")
+                emit_load_warning("Skipping non-UTF-8 line in memory file", mut warn_count, mut suppressed_warnings)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -779,7 +792,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             std.json.decode<std.json.Value>(line)?
         } catch {
             std.json.Bad { .. } => {
-                std.sys.Stdio.eprintln("Skipping malformed line in memory file")
+                emit_load_warning("Skipping malformed line in memory file", mut warn_count, mut suppressed_warnings)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -787,7 +800,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
         let entries = match parsed {
             .Object { keys, values } => dedup_object_entries(keys.view_of(), values.view_of()),
             _ => {
-                std.sys.Stdio.eprintln("Skipping non-object line in memory file")
+                emit_load_warning("Skipping non-object line in memory file", mut warn_count, mut suppressed_warnings)
                 unreadable.push(move line_bytes)
                 continue
             }
@@ -827,7 +840,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
                     })
                 }
                 _ => {
-                    std.sys.Stdio.eprintln("Skipping invalid entity in memory file")
+                    emit_load_warning("Skipping invalid entity in memory file", mut warn_count, mut suppressed_warnings)
                     unreadable.push(move line_bytes)
                 }
             }
@@ -862,13 +875,16 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
                     })
                 }
                 _ => {
-                    std.sys.Stdio.eprintln("Skipping invalid relation in memory file")
+                    emit_load_warning("Skipping invalid relation in memory file", mut warn_count, mut suppressed_warnings)
                     unreadable.push(move line_bytes)
                 }
             }
         } else {
             unreadable.push(move line_bytes)
         }
+    }
+    if suppressed_warnings > 0u64 {
+        warn_stderr("Suppressed ${suppressed_warnings} additional unreadable-line warnings while reading memory file")
     }
 
     let size = GraphSize {
