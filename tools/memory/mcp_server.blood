@@ -1,0 +1,740 @@
+/// MCP tool catalog, strict input validation, exact response formatting, and resource serving
+/// for brisk-memory (standing in for @modelcontextprotocol/server-memory 2.2.4).
+namespace brisk_memory
+
+pub const RESOURCE_URI: str = "memory://knowledge-graph"
+pub const SEARCH_QUERY_MAX_LENGTH: u64 = 2048u64
+
+priv struct BadArgs {
+    message: str,
+}
+
+// --- Exact JSON Schemas matching @modelcontextprotocol/server-memory 2.2.4 ---
+
+priv const ENTITY_SCHEMA_FRAG: str = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"The name of the entity\"},\"entityType\":{\"type\":\"string\",\"description\":\"The type of the entity\"},\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of observation contents associated with the entity\"}},\"required\":[\"name\",\"entityType\",\"observations\"]}"
+
+priv const ENTITY_OUT_SCHEMA_FRAG: str = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"The name of the entity\"},\"entityType\":{\"type\":\"string\",\"description\":\"The type of the entity\"},\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of observation contents associated with the entity\"}},\"required\":[\"name\",\"entityType\",\"observations\"],\"additionalProperties\":false}"
+
+priv const READ_ENTITY_OUT_SCHEMA_FRAG: str = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"The name of the entity\"},\"entityType\":{\"type\":\"string\",\"description\":\"The type of the entity\"},\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of observation contents associated with the entity\"},\"observationCount\":{\"description\":\"How many observations the entity holds in total; present only when observationLimit was given\",\"type\":\"integer\",\"minimum\":0,\"maximum\":9007199254740991}},\"required\":[\"name\",\"entityType\",\"observations\"],\"additionalProperties\":false}"
+
+priv const RELATION_SCHEMA_FRAG: str = "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"The name of the entity where the relation starts\"},\"to\":{\"type\":\"string\",\"description\":\"The name of the entity where the relation ends\"},\"relationType\":{\"type\":\"string\",\"description\":\"The type of the relation\"}},\"required\":[\"from\",\"to\",\"relationType\"]}"
+
+priv const RELATION_OUT_SCHEMA_FRAG: str = "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"The name of the entity where the relation starts\"},\"to\":{\"type\":\"string\",\"description\":\"The name of the entity where the relation ends\"},\"relationType\":{\"type\":\"string\",\"description\":\"The type of the relation\"}},\"required\":[\"from\",\"to\",\"relationType\"],\"additionalProperties\":false}"
+
+priv const OBS_LIMIT_PROP: str = "\"observationLimit\":{\"description\":\"Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount. Use 0 for names, types and counts only: a cheap overview of a large graph, after which open_nodes reads the entities you need in full. Omit to return every observation.\",\"type\":\"integer\",\"minimum\":0,\"maximum\":9007199254740991}"
+
+priv const DELETE_OUT_SCHEMA: str = "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"success\":{\"type\":\"boolean\"},\"message\":{\"type\":\"string\"}},\"required\":[\"success\",\"message\"],\"additionalProperties\":false}"
+
+priv fn read_graph_out_schema() -> str {
+    "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"entities\":{\"type\":\"array\",\"items\":${READ_ENTITY_OUT_SCHEMA_FRAG}},\"relations\":{\"type\":\"array\",\"items\":${RELATION_OUT_SCHEMA_FRAG}}},\"required\":[\"entities\",\"relations\"],\"additionalProperties\":false}"
+}
+
+pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let ann_write = mcp.Tool.Annotations {
+        read_only_hint: .Some(false),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+    let ann_delete = mcp.Tool.Annotations {
+        read_only_hint: .Some(false),
+        destructive_hint: .Some(true),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+    let ann_read = mcp.Tool.Annotations {
+        read_only_hint: .Some(true),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+
+    let create_entities_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"entities\":{\"type\":\"array\",\"items\":${ENTITY_SCHEMA_FRAG},\"description\":\"The entities to create, each with a name unique in the graph\"}},\"required\":[\"entities\"]}"
+    )?
+    let create_entities_out = mcp.Schema.parse(
+        "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"entities\":{\"type\":\"array\",\"items\":${ENTITY_OUT_SCHEMA_FRAG}},\"skipped\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"entities\"],\"additionalProperties\":false}"
+    )?
+    let t_create_entities = mcp.Tool.new(
+        "create_entities",
+        "Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped and its observations are not added; the result lists the skipped names in `skipped`. Use add_observations to add observations to an existing entity.",
+        move create_entities_in,
+    )
+        .with_title("Create Entities")
+        .with_output_schema(move create_entities_out)
+        .with_annotations(ann_write.clone())
+
+    let create_relations_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"relations\":{\"type\":\"array\",\"items\":${RELATION_SCHEMA_FRAG},\"description\":\"The relations to create. Both ends must name existing entities; a relation already in the graph is not added again\"}},\"required\":[\"relations\"]}"
+    )?
+    let create_relations_out = mcp.Schema.parse(
+        "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"relations\":{\"type\":\"array\",\"items\":${RELATION_OUT_SCHEMA_FRAG}},\"skipped\":{\"type\":\"array\",\"items\":${RELATION_OUT_SCHEMA_FRAG}}},\"required\":[\"relations\"],\"additionalProperties\":false}"
+    )?
+    let t_create_relations = mcp.Tool.new(
+        "create_relations",
+        "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`.",
+        move create_relations_in,
+    )
+        .with_title("Create Relations")
+        .with_output_schema(move create_relations_out)
+        .with_annotations(ann_write.clone())
+
+    let add_obs_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"entityName\":{\"type\":\"string\",\"description\":\"The name of the entity to add the observations to\"},\"contents\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of observation contents to add\"}},\"required\":[\"entityName\",\"contents\"]},\"description\":\"The observations to add, grouped by entity. Each entity must already exist; an observation it already has is not added again\"}},\"required\":[\"observations\"]}"
+    )?
+    let add_obs_out = mcp.Schema.parse(
+        "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"results\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"entityName\":{\"type\":\"string\"},\"addedObservations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"entityName\",\"addedObservations\"],\"additionalProperties\":false}}},\"required\":[\"results\"],\"additionalProperties\":false}"
+    )?
+    let t_add_obs = mcp.Tool.new(
+        "add_observations",
+        "Add new observations to existing entities in the knowledge graph. If any entity named in the call does not exist, the whole call fails and nothing in it is saved, not even the observations for entities that do exist.",
+        move add_obs_in,
+    )
+        .with_title("Add Observations")
+        .with_output_schema(move add_obs_out)
+        .with_annotations(move ann_write)
+
+    let del_entities_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"entityNames\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of entity names to delete\"}},\"required\":[\"entityNames\"]}"
+    )?
+    let t_del_entities = mcp.Tool.new(
+        "delete_entities",
+        "Delete whole entities from the knowledge graph, together with every relation that points to or from them and all their observations. Use it only to remove an entity entirely; to remove a link between two entities and keep both, use delete_relations, and to remove facts from an entity, use delete_observations. Cannot be undone.",
+        move del_entities_in,
+    )
+        .with_title("Delete Entities")
+        .with_output_schema(mcp.Schema.parse(DELETE_OUT_SCHEMA)?)
+        .with_annotations(ann_delete.clone())
+
+    let del_obs_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"deletions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"entityName\":{\"type\":\"string\",\"description\":\"The name of the entity containing the observations\"},\"observations\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of observations to delete\"}},\"required\":[\"entityName\",\"observations\"]},\"description\":\"The observations to delete, grouped by entity, each matched by its exact text\"}},\"required\":[\"deletions\"]}"
+    )?
+    let t_del_obs = mcp.Tool.new(
+        "delete_observations",
+        "Delete specific observations from entities in the knowledge graph",
+        move del_obs_in,
+    )
+        .with_title("Delete Observations")
+        .with_output_schema(mcp.Schema.parse(DELETE_OUT_SCHEMA)?)
+        .with_annotations(ann_delete.clone())
+
+    let del_rels_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"relations\":{\"type\":\"array\",\"items\":${RELATION_SCHEMA_FRAG},\"description\":\"An array of relations to delete\"}},\"required\":[\"relations\"]}"
+    )?
+    let t_del_rels = mcp.Tool.new(
+        "delete_relations",
+        "Delete specific relations (from, to, relationType) from the knowledge graph and keep the entities they connect. Each relation must match an existing one exactly on all three fields; if unsure, call open_nodes (or search_nodes) first to read the stored relationType. Use it to remove a link between two entities; to remove an entity itself, use delete_entities. Cannot be undone.",
+        move del_rels_in,
+    )
+        .with_title("Delete Relations")
+        .with_output_schema(mcp.Schema.parse(DELETE_OUT_SCHEMA)?)
+        .with_annotations(move ann_delete)
+
+    let rg_out = read_graph_out_schema()
+    let read_graph_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"entityTypes\":{\"description\":\"Return only entities whose entityType is one of these (exact match), and only the relations that touch one of them. Omit to return every entity.\",\"minItems\":1,\"type\":\"array\",\"items\":{\"type\":\"string\"}},${OBS_LIMIT_PROP}}}"
+    )?
+    let t_read_graph = mcp.Tool.new(
+        "read_graph",
+        "Read the knowledge graph. Without options it returns every entity, observation and relation, so the result grows with the graph. Pass entityTypes to filter by type, or observationLimit: 0 for a cheap overview (counts instead of observations) to follow with open_nodes. Prefer search_nodes to find entities by keyword and open_nodes to read entities whose names you know.",
+        move read_graph_in,
+    )
+        .with_title("Read Graph")
+        .with_output_schema(mcp.Schema.parse(rg_out)?)
+        .with_annotations(ann_read.clone())
+
+    let search_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"query\":{\"type\":\"string\",\"maxLength\":2048,\"description\":\"The search query to match against entity names, types, and observation content\"},\"limit\":{\"description\":\"Return at most this many matching entities (the first matches, in stored order), with the relations that touch them. Omit to return every match.\",\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},${OBS_LIMIT_PROP}},\"required\":[\"query\"]}"
+    )?
+    let t_search = mcp.Tool.new(
+        "search_nodes",
+        "Search the knowledge graph for entities whose name, type or observations contain the query (case-insensitive). Use this when you have a keyword, a topic or part of a name but not the exact entity names. Prefer open_nodes when you already know the exact names, and use read_graph only when you need the whole graph. Returns the matching entities and every relation that touches one of them.",
+        move search_in,
+    )
+        .with_title("Search Nodes")
+        .with_output_schema(mcp.Schema.parse(rg_out)?)
+        .with_annotations(ann_read.clone())
+
+    let open_in = mcp.Schema.parse(
+        "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"An array of entity names to retrieve\"},${OBS_LIMIT_PROP}},\"required\":[\"names\"]}"
+    )?
+    let t_open = mcp.Tool.new(
+        "open_nodes",
+        "Retrieve specific entities by their exact names, with every relation that touches one of them. Use this when you already know the names (from the conversation, or from an earlier search_nodes or read_graph result); it is the cheapest way to read entities you can name. Prefer search_nodes when you only have a keyword or part of a name. Names that do not exist are skipped.",
+        move open_in,
+    )
+        .with_title("Open Nodes")
+        .with_output_schema(mcp.Schema.parse(rg_out)?)
+        .with_annotations(move ann_read)
+
+    let resource = mcp.Resource {
+        uri: RESOURCE_URI.clone(),
+        name: "knowledge-graph",
+        title: .Some("Knowledge Graph"),
+        description: .Some("The full knowledge graph with all entities and relations"),
+        mime_type: .Some("application/json"),
+    }
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: [
+            move t_create_entities,
+            move t_create_relations,
+            move t_add_obs,
+            move t_del_entities,
+            move t_del_obs,
+            move t_del_rels,
+            move t_read_graph,
+            move t_search,
+            move t_open,
+        ],
+        resources: .Static { items: [move resource] },
+    })?
+}
+
+// --- Strict argument decoding (matches Zod validation rules) ---
+
+priv fn decode_arg_object(raw: str) -> std.json.Value fails { BadArgs } {
+    let v = try {
+        std.json.decode<std.json.Value>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail BadArgs { message: "Invalid JSON arguments" },
+    }
+    if !(v is .Object { .. }) {
+        fail BadArgs { message: "Arguments must be a JSON object" }
+    }
+    v
+}
+
+priv fn req_field(obj: std.json.Value, key: str) -> std.json.Value fails { BadArgs } {
+    match obj.get_view(key) {
+        .Some(v) => v.to_owned(),
+        .None => fail BadArgs { message: "Missing required field '${key}'" },
+    }
+}
+
+priv fn req_str(obj: std.json.Value, key: str) -> str fails { BadArgs } {
+    match req_field(obj, key)? {
+        .Str { value } => value,
+        _ => fail BadArgs { message: "Field '${key}' must be a string" },
+    }
+}
+
+priv fn req_str_array(obj: std.json.Value, key: str) -> Vec<str> fails { BadArgs } {
+    match req_field(obj, key)? {
+        .List { items } => {
+            let out: Vec<str> = []
+            let i = 0u64
+            while i < items.len() {
+                match items[i] {
+                    .Str { value } => out.push(value.clone()),
+                    _ => fail BadArgs { message: "Field '${key}[${i}]' must be a string" },
+                }
+                i = i + 1u64
+            }
+            out
+        }
+        _ => fail BadArgs { message: "Field '${key}' must be an array of strings" },
+    }
+}
+
+priv fn parse_json_safe_int(text: str, field: str) -> i64 fails { BadArgs } {
+    // Accept exact integer numbers (reject decimals like 1.5 or scientific notation unless exact integer).
+    let bytes = std.bytes.of_str(text)
+    if bytes.is_empty() {
+        fail BadArgs { message: "Field '${field}' must be an integer" }
+    }
+    let start = if bytes[0u64] == 45u8 { 1u64 } else { 0u64 }
+    if start >= bytes.len() {
+        fail BadArgs { message: "Field '${field}' must be an integer" }
+    }
+    let i = start
+    while i < bytes.len() {
+        if bytes[i] < 48u8 || bytes[i] > 57u8 {
+            fail BadArgs { message: "Field '${field}' must be an integer" }
+        }
+        i = i + 1u64
+    }
+    let val = try {
+        std.num.parse_i64(text)?
+    } catch {
+        std.Malformed { .. } => fail BadArgs { message: "Field '${field}' must be an integer" },
+        std.Overflow { .. } => fail BadArgs { message: "Field '${field}' is out of range" },
+    }
+    if val < -9007199254740991i64 || val > 9007199254740991i64 {
+        fail BadArgs { message: "Field '${field}' must be a safe integer" }
+    }
+    val
+}
+
+priv fn opt_nonneg_int(obj: std.json.Value, key: str, min_val: u64) -> Option<u64> fails { BadArgs } {
+    match obj.get_view(key) {
+        .None => .None,
+        .Some(v) => {
+            match v {
+                .Number { value } => {
+                    let n = parse_json_safe_int(value.text, key)?
+                    if n < min_val.to_i64() {
+                        fail BadArgs { message: "Field '${key}' must be >= ${min_val}" }
+                    }
+                    .Some(n.to_u64())
+                }
+                _ => fail BadArgs { message: "Field '${key}' must be an integer" },
+            }
+        }
+    }
+}
+
+priv fn opt_entity_types(obj: std.json.Value) -> Option<Vec<str>> fails { BadArgs } {
+    match obj.get_view("entityTypes") {
+        .None => .None,
+        .Some(v) => {
+            match v {
+                .List { items } => {
+                    if items.len() < 1u64 {
+                        fail BadArgs { message: "Field 'entityTypes' must contain at least 1 item" }
+                    }
+                    let out: Vec<str> = []
+                    let i = 0u64
+                    while i < items.len() {
+                        match items[i] {
+                            .Str { value } => out.push(value.clone()),
+                            _ => fail BadArgs { message: "Field 'entityTypes[${i}]' must be a string" },
+                        }
+                        i = i + 1u64
+                    }
+                    .Some(move out)
+                }
+                _ => fail BadArgs { message: "Field 'entityTypes' must be an array of strings" },
+            }
+        }
+    }
+}
+
+priv fn decode_entities_arg(obj: std.json.Value) -> Vec<EntityInput> fails { BadArgs } {
+    match req_field(obj, "entities")? {
+        .List { items } => {
+            let out: Vec<EntityInput> = []
+            let i = 0u64
+            while i < items.len() {
+                let item = items[i].clone()
+                if !(item is .Object { .. }) {
+                    fail BadArgs { message: "Field 'entities[${i}]' must be an object" }
+                }
+                let name = req_str(item, "name")?
+                let entity_type = req_str(item, "entityType")?
+                let observations = req_str_array(item, "observations")?
+                out.push(EntityInput {
+                    name: move name,
+                    entity_type: move entity_type,
+                    observations: move observations,
+                })
+                i = i + 1u64
+            }
+            out
+        }
+        _ => fail BadArgs { message: "Field 'entities' must be an array" },
+    }
+}
+
+priv fn decode_relations_arg(obj: std.json.Value) -> Vec<RelationInput> fails { BadArgs } {
+    match req_field(obj, "relations")? {
+        .List { items } => {
+            let out: Vec<RelationInput> = []
+            let i = 0u64
+            while i < items.len() {
+                let item = items[i].clone()
+                if !(item is .Object { .. }) {
+                    fail BadArgs { message: "Field 'relations[${i}]' must be an object" }
+                }
+                let from_s = req_str(item, "from")?
+                let to_s = req_str(item, "to")?
+                let rt_s = req_str(item, "relationType")?
+                out.push(RelationInput {
+                    from: move from_s,
+                    to: move to_s,
+                    relation_type: move rt_s,
+                })
+                i = i + 1u64
+            }
+            out
+        }
+        _ => fail BadArgs { message: "Field 'relations' must be an array" },
+    }
+}
+
+priv fn decode_add_obs_arg(obj: std.json.Value) -> Vec<AddObservationInput> fails { BadArgs } {
+    match req_field(obj, "observations")? {
+        .List { items } => {
+            let out: Vec<AddObservationInput> = []
+            let i = 0u64
+            while i < items.len() {
+                let item = items[i].clone()
+                if !(item is .Object { .. }) {
+                    fail BadArgs { message: "Field 'observations[${i}]' must be an object" }
+                }
+                let entity_name = req_str(item, "entityName")?
+                let contents = req_str_array(item, "contents")?
+                out.push(AddObservationInput {
+                    entity_name: move entity_name,
+                    contents: move contents,
+                })
+                i = i + 1u64
+            }
+            out
+        }
+        _ => fail BadArgs { message: "Field 'observations' must be an array" },
+    }
+}
+
+priv fn decode_del_obs_arg(obj: std.json.Value) -> Vec<DeleteObservationInput> fails { BadArgs } {
+    match req_field(obj, "deletions")? {
+        .List { items } => {
+            let out: Vec<DeleteObservationInput> = []
+            let i = 0u64
+            while i < items.len() {
+                let item = items[i].clone()
+                if !(item is .Object { .. }) {
+                    fail BadArgs { message: "Field 'deletions[${i}]' must be an object" }
+                }
+                let entity_name = req_str(item, "entityName")?
+                let observations = req_str_array(item, "observations")?
+                out.push(DeleteObservationInput {
+                    entity_name: move entity_name,
+                    observations: move observations,
+                })
+                i = i + 1u64
+            }
+            out
+        }
+        _ => fail BadArgs { message: "Field 'deletions' must be an array" },
+    }
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n = 0u64
+    for _ in s.chars() {
+        n = n + 1u64
+    }
+    n
+}
+
+// --- Exact JSON serialization for tool outputs (matching JSON.stringify(x, null, 2)) ---
+
+priv fn encode_entity_input(e: EntityInput) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(e.name))
+    out.push_str(",\"entityType\":")
+    out.push_str(std.json.encode(e.entity_type))
+    out.push_str(",\"observations\":")
+    out.push_str(std.json.encode(e.observations))
+    out.push_byte(125u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+priv fn encode_read_entity(e: ReadEntity) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(e.name))
+    out.push_str(",\"entityType\":")
+    out.push_str(std.json.encode(e.entity_type))
+    out.push_str(",\"observations\":")
+    out.push_str(std.json.encode(e.observations))
+    if e.observation_count is .Some(cnt) {
+        out.push_str(",\"observationCount\":")
+        out.push_u64(cnt)
+    }
+    out.push_byte(125u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+priv fn encode_relation_input(r: RelationInput) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"from\":")
+    out.push_str(std.json.encode(r.from))
+    out.push_str(",\"to\":")
+    out.push_str(std.json.encode(r.to))
+    out.push_str(",\"relationType\":")
+    out.push_str(std.json.encode(r.relation_type))
+    out.push_byte(125u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+priv fn encode_entity_inputs_array(items: [EntityInput]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let i = 0u64
+    while i < items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str(encode_entity_input(items[i]))
+        i = i + 1u64
+    }
+    out.push_byte(93u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+priv fn encode_relation_inputs_array(items: [RelationInput]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let i = 0u64
+    while i < items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str(encode_relation_input(items[i]))
+        i = i + 1u64
+    }
+    out.push_byte(93u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+priv fn encode_add_obs_results_array(items: [AddObservationResult]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    let i = 0u64
+    while i < items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str("{\"entityName\":")
+        out.push_str(std.json.encode(items[i].entity_name))
+        out.push_str(",\"addedObservations\":")
+        out.push_str(std.json.encode(items[i].added_observations))
+        out.push_byte(125u8)
+        i = i + 1u64
+    }
+    out.push_byte(93u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+pub fn encode_read_graph_compact(res: ReadGraphResult) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"entities\":[")
+    let i = 0u64
+    while i < res.entities.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str(encode_read_entity(res.entities[i]))
+        i = i + 1u64
+    }
+    out.push_str("],\"relations\":[")
+    let j = 0u64
+    while j < res.relations.len() {
+        if j > 0u64 { out.push_byte(44u8) }
+        out.push_str(encode_relation_input(res.relations[j]))
+        j = j + 1u64
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{\"entities\":[],\"relations\":[]}" }
+}
+
+pub fn format_pretty_2(compact: str) -> str {
+    try {
+        std.json.format_pretty(compact)?
+    } catch {
+        std.json.Bad { .. } => compact.clone(),
+    }
+}
+
+priv fn make_tool_result(move content: Vec<mcp.Content>, structured_json: str) -> mcp.Tool.Result {
+    try {
+        let obj = mcp.JsonObject.parse(structured_json)?
+        mcp.Tool.Result {
+            content: move content,
+            structured: .Some(move obj),
+            status: .Ok,
+        }
+    } catch {
+        mcp.Error { message, .. } => mcp.Tool.Result.error("Internal JSON error: ${message}"),
+    }
+}
+
+priv fn join_comma_space(items: [str]) -> str {
+    let out = ""
+    let i = 0u64
+    while i < items.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(items[i])
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn skipped_entities_notice(skipped: [str]) -> str {
+    let one = skipped.len() == 1u64
+    let noun = if one { "entity that already exists" } else { "entities that already exist" }
+    let poss = if one { "Its" } else { "Their" }
+    "Skipped ${skipped.len()} ${noun}: ${join_comma_space(skipped)}. ${poss} observations were not added; use add_observations for existing entities."
+}
+
+priv fn skipped_relations_notice(skipped: [RelationInput]) -> str {
+    let one = skipped.len() == 1u64
+    let noun = if one { "relation that already exists" } else { "relations that already exist" }
+    let pron1 = if one { "It is" } else { "They are" }
+    let pron2 = if one { "it" } else { "them" }
+    let listed = ""
+    let i = 0u64
+    while i < skipped.len() {
+        if i > 0u64 { listed.push(", ") }
+        let r = skipped[i]
+        listed.push("${r.from} -[${r.relation_type}]-> ${r.to}")
+        i = i + 1u64
+    }
+    "Skipped ${skipped.len()} ${noun}: ${listed}. ${pron1} already in the graph, so nothing was added for ${pron2}."
+}
+
+pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
+    try {
+        let obj = decode_arg_object(call.arguments_raw)?
+        if call.name == "create_entities" {
+            let entities = decode_entities_arg(obj)?
+            let outcome = op_create_entities(store, entities.view_of())?
+            let arr_json = encode_entity_inputs_array(outcome.created.view_of())
+            let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
+            let structured = if outcome.skipped.len() > 0u64 {
+                content.push(.Text(skipped_entities_notice(outcome.skipped.view_of())))
+                "{\"entities\":${arr_json},\"skipped\":${std.json.encode(outcome.skipped)}}"
+            } else {
+                "{\"entities\":${arr_json}}"
+            }
+            make_tool_result(move content, structured)
+        } else if call.name == "create_relations" {
+            let relations = decode_relations_arg(obj)?
+            let outcome = op_create_relations(store, relations.view_of())?
+            let arr_json = encode_relation_inputs_array(outcome.created.view_of())
+            let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
+            let structured = if outcome.skipped.len() > 0u64 {
+                content.push(.Text(skipped_relations_notice(outcome.skipped.view_of())))
+                let skip_json = encode_relation_inputs_array(outcome.skipped.view_of())
+                "{\"relations\":${arr_json},\"skipped\":${skip_json}}"
+            } else {
+                "{\"relations\":${arr_json}}"
+            }
+            make_tool_result(move content, structured)
+        } else if call.name == "add_observations" {
+            let obs = decode_add_obs_arg(obj)?
+            let res = op_add_observations(store, obs.view_of())?
+            let arr_json = encode_add_obs_results_array(res.view_of())
+            let content: Vec<mcp.Content> = [.Text(format_pretty_2(arr_json))]
+            let structured = "{\"results\":${arr_json}}"
+            make_tool_result(move content, structured)
+        } else if call.name == "delete_entities" {
+            let names = req_str_array(obj, "entityNames")?
+            let outcome = op_delete_entities(store, names.view_of())?
+            let message = if outcome.not_found.len() == 0u64 {
+                "Entities deleted successfully"
+            } else {
+                let total = outcome.deleted.len() + outcome.not_found.len()
+                "Deleted ${outcome.deleted.len()} of ${total} entities. Not found: ${join_comma_space(outcome.not_found.view_of())}"
+            }
+            let structured = "{\"success\":true,\"message\":${std.json.encode(message)}}"
+            let content: Vec<mcp.Content> = [.Text(move message)]
+            make_tool_result(move content, structured)
+        } else if call.name == "delete_observations" {
+            let deletions = decode_del_obs_arg(obj)?
+            let outcome = op_delete_observations(store, deletions.view_of())?
+            let message = if outcome.deleted_count == outcome.requested {
+                "Observations deleted successfully"
+            } else {
+                let base = "Deleted ${outcome.deleted_count} of ${outcome.requested} observations."
+                if outcome.missing_entities.len() > 0u64 {
+                    "${base} Entities not found: ${join_comma_space(outcome.missing_entities.view_of())}"
+                } else {
+                    base
+                }
+            }
+            let structured = "{\"success\":true,\"message\":${std.json.encode(message)}}"
+            let content: Vec<mcp.Content> = [.Text(move message)]
+            make_tool_result(move content, structured)
+        } else if call.name == "delete_relations" {
+            let relations = decode_relations_arg(obj)?
+            let outcome = op_delete_relations(store, relations.view_of())?
+            let message = if outcome.deleted_count == outcome.requested {
+                "Relations deleted successfully"
+            } else {
+                "Deleted ${outcome.deleted_count} of ${outcome.requested} relations. The rest matched nothing."
+            }
+            let structured = "{\"success\":true,\"message\":${std.json.encode(message)}}"
+            let content: Vec<mcp.Content> = [.Text(move message)]
+            make_tool_result(move content, structured)
+        } else if call.name == "read_graph" {
+            let entity_types = opt_entity_types(obj)?
+            let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
+            let res = op_read_graph(store, entity_types, obs_limit)?
+            let compact = encode_read_graph_compact(res)
+            let pretty = format_pretty_2(compact)
+            let content: Vec<mcp.Content> = [.Text(move pretty)]
+            make_tool_result(move content, compact)
+        } else if call.name == "search_nodes" {
+            let query = req_str(obj, "query")?
+            if char_count(query) > SEARCH_QUERY_MAX_LENGTH {
+                fail BadArgs { message: "Field 'query' exceeds maximum length of ${SEARCH_QUERY_MAX_LENGTH}" }
+            }
+            let limit = opt_nonneg_int(obj, "limit", 1u64)?
+            let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
+            let res = op_search_nodes(store, query, limit, obs_limit)?
+            let compact = encode_read_graph_compact(res)
+            let pretty = format_pretty_2(compact)
+            let content: Vec<mcp.Content> = [.Text(move pretty)]
+            make_tool_result(move content, compact)
+        } else if call.name == "open_nodes" {
+            let names = req_str_array(obj, "names")?
+            let obs_limit = opt_nonneg_int(obj, "observationLimit", 0u64)?
+            let res = op_open_nodes(store, names.view_of(), obs_limit)?
+            let compact = encode_read_graph_compact(res)
+            let pretty = format_pretty_2(compact)
+            let content: Vec<mcp.Content> = [.Text(move pretty)]
+            make_tool_result(move content, compact)
+        } else {
+            mcp.Tool.Result.error("Unknown tool: ${call.name}")
+        }
+    } catch {
+        BadArgs { message } => mcp.Tool.Result.error("Invalid arguments: ${message}"),
+        GraphError { message } => mcp.Tool.Result.error(message),
+    }
+}
+
+pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } fails { mcp.Error, mcp.stdio.Error } {
+    let catalog = build_catalog()?
+    let base_cfg = mcp.Session.Config.new("memory-server", "2.2.4")
+    let cfg = mcp.Session.Config { max_message_bytes: 16_777_216u64, ..base_cfg }
+    let session = mcp.Session.new(move cfg, move catalog)?
+    let runner = mcp.stdio.Runner.new()
+    std.sys.Stdio.eprintln("Knowledge Graph MCP Server running on stdio")
+    while runner.next(mut session)? is .Some(event) {
+        match event {
+            .CallTool { call } => {
+                let result = handle_tool_call(store, call)
+                let _ = session.reply_tool(call.id, move result)
+            }
+            .ReadResource { request } => {
+                if request.uri != RESOURCE_URI {
+                    let err = jsonrpc.RpcError {
+                        code: -32002i32,
+                        message: "Resource not found: ${request.uri}",
+                        data: .None,
+                    }
+                    let _ = session.reply_error(request.id, move err)
+                } else {
+                    try {
+                        let res = op_read_graph(store, .None, .None)?
+                        let compact = encode_read_graph_compact(res)
+                        let pretty = format_pretty_2(compact)
+                        let _ = session.reply_resource_contents(request.id, [
+                            mcp.Resource.Contents.Text {
+                                uri: request.uri.clone(),
+                                mime_type: .Some("application/json"),
+                                text: move pretty,
+                            }
+                        ])
+                    } catch {
+                        GraphError { message } => {
+                            let err = jsonrpc.RpcError {
+                                code: -32603i32,
+                                message: move message,
+                                data: .None,
+                            }
+                            let _ = session.reply_error(request.id, move err)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

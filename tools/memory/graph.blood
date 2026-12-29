@@ -1,0 +1,1237 @@
+/// Knowledge graph persistence, preservation of unreadable lines and extra fields,
+/// atomic safe saving, resource limits, and all nine graph operations.
+namespace brisk_memory
+
+pub struct GraphError {
+    message: str,
+}
+
+@derive(Copy)
+pub struct GraphLimits {
+    max_entities: Option<u64> = .None,
+    max_relations: Option<u64> = .None,
+    max_file_bytes: Option<u64> = .None,
+}
+
+pub struct Entity {
+    name: str,
+    entity_type: str,
+    observations: Vec<str>,
+    extras: Vec<(str, std.json.Value)>,
+}
+
+pub struct Relation {
+    from: str,
+    to: str,
+    relation_type: str,
+    extras: Vec<(str, std.json.Value)>,
+}
+
+pub struct Graph {
+    entities: Vec<Entity>,
+    relations: Vec<Relation>,
+}
+
+@derive(Copy)
+pub struct GraphSize {
+    entities: u64,
+    relations: u64,
+    bytes: u64,
+}
+
+pub struct LoadedGraph {
+    graph: Graph,
+    unreadable: Vec<str>,
+    size: GraphSize,
+    existed: bool,
+    mode: Option<u32>,
+}
+
+pub struct EntityInput {
+    name: str,
+    entity_type: str,
+    observations: Vec<str>,
+}
+
+pub struct RelationInput {
+    from: str,
+    to: str,
+    relation_type: str,
+}
+
+pub struct AddObservationInput {
+    entity_name: str,
+    contents: Vec<str>,
+}
+
+pub struct AddObservationResult {
+    entity_name: str,
+    added_observations: Vec<str>,
+}
+
+pub struct DeleteObservationInput {
+    entity_name: str,
+    observations: Vec<str>,
+}
+
+pub struct CreateEntitiesOutcome {
+    created: Vec<EntityInput>,
+    skipped: Vec<str>,
+}
+
+pub struct CreateRelationsOutcome {
+    created: Vec<RelationInput>,
+    skipped: Vec<RelationInput>,
+}
+
+pub struct DeleteEntitiesOutcome {
+    deleted: Vec<str>,
+    not_found: Vec<str>,
+}
+
+pub struct DeleteObservationsOutcome {
+    deleted_count: u64,
+    requested: u64,
+    missing_entities: Vec<str>,
+}
+
+@derive(Copy)
+pub struct DeleteRelationsOutcome {
+    deleted_count: u64,
+    requested: u64,
+}
+
+pub struct ReadEntity {
+    name: str,
+    entity_type: str,
+    observations: Vec<str>,
+    observation_count: Option<u64>,
+}
+
+pub struct ReadGraphResult {
+    entities: Vec<ReadEntity>,
+    relations: Vec<RelationInput>,
+}
+
+pub struct GraphStore {
+    memory_file_path: str,
+    limits: GraphLimits,
+    lock_options: LockOptions,
+}
+
+/// Expand a leading "~" to the user's home directory, matching official expandHome().
+/// Bare "~" and "~/..." expand everywhere; "~\\..." expands on Windows only.
+pub fn expand_home(filepath: str) -> str needs { std.sys.Env } fails { GraphError } {
+    let win = std.os.windows()
+    let should_expand = filepath == "~"
+        || filepath.starts_with("~/")
+        || (win && filepath.starts_with("~\\"))
+    if !should_expand {
+        return filepath.clone()
+    }
+    let home = if win {
+        match std.sys.Env.var("USERPROFILE") {
+            .Some(v) => {
+                if !v.is_empty() {
+                    v
+                } else {
+                    match (std.sys.Env.var("HOMEDRIVE"), std.sys.Env.var("HOMEPATH")) {
+                        (.Some(d), .Some(p)) => "${d}${p}",
+                        _ => std.sys.Env.var("HOME") ?? "",
+                    }
+                }
+            }
+            .None => {
+                match (std.sys.Env.var("HOMEDRIVE"), std.sys.Env.var("HOMEPATH")) {
+                    (.Some(d), .Some(p)) => "${d}${p}",
+                    _ => std.sys.Env.var("HOME") ?? "",
+                }
+            }
+        }
+    } else {
+        std.sys.Env.var("HOME") ?? ""
+    }
+    if home.is_empty() {
+        fail GraphError { message: "Cannot expand '~' in MEMORY_FILE_PATH: home directory environment variable is not set." }
+    }
+    if filepath == "~" {
+        return home
+    }
+    // Strip the leading "~/" or "~\\" and join onto home.
+    let rest_start = 2u64
+    let rest = if rest_start < filepath.len() { filepath[rest_start..filepath.len()].clone() } else { "" }
+    if rest.is_empty() {
+        home
+    } else {
+        std.path.join(home, rest)
+    }
+}
+
+priv fn parse_limit_var(name: str) -> Option<u64> needs { std.sys.Env } fails { GraphError } {
+    let .Some(raw) = std.sys.Env.var(name) else { return .None }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail GraphError { message: "${name} must be a positive whole number, got \"${raw}\". Unset it to leave that limit off." }
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    for b in bytes {
+        if b < 48u8 || b > 57u8 {
+            fail GraphError { message: "${name} must be a positive whole number, got \"${raw}\". Unset it to leave that limit off." }
+        }
+    }
+    let val = try {
+        std.num.parse_u64(trimmed)?
+    } catch {
+        std.Malformed { .. } => fail GraphError { message: "${name} must be a positive whole number, got \"${raw}\". Unset it to leave that limit off." },
+        std.Overflow { .. } => fail GraphError { message: "${name} must be a positive whole number, got \"${raw}\". Unset it to leave that limit off." },
+    }
+    // Number.isSafeInteger upper bound is 9007199254740991 (2^53 - 1).
+    if val < 1u64 || val > 9007199254740991u64 {
+        fail GraphError { message: "${name} must be a positive whole number, got \"${raw}\". Unset it to leave that limit off." }
+    }
+    .Some(val)
+}
+
+pub fn graph_limits_from_env() -> GraphLimits needs { std.sys.Env } fails { GraphError } {
+    GraphLimits {
+        max_entities: parse_limit_var("MEMORY_MAX_ENTITIES")?,
+        max_relations: parse_limit_var("MEMORY_MAX_RELATIONS")?,
+        max_file_bytes: parse_limit_var("MEMORY_MAX_FILE_BYTES")?,
+    }
+}
+
+priv fn parent_directory(filepath: str) -> str {
+    let win = std.os.windows()
+    let len = filepath.len()
+    // Strip trailing separators except when they form the root.
+    let end = len
+    while end > 1u64 {
+        let ch = filepath.byte(end - 1u64)
+        let is_sep = ch == 47u8 || (win && ch == 92u8)
+        if !is_sep {
+            break
+        }
+        if win && end == 3u64 && filepath.byte(1u64) == 58u8 {
+            break
+        }
+        end = end - 1u64
+    }
+    let last_sep: Option<u64> = .None
+    let i = 0u64
+    while i < end {
+        let ch = filepath.byte(i)
+        if ch == 47u8 || (win && ch == 92u8) {
+            last_sep = .Some(i)
+        }
+        i = i + 1u64
+    }
+    match last_sep {
+        .None => ".",
+        .Some(pos) => {
+            if pos == 0u64 {
+                if win && filepath.byte(0u64) == 92u8 { "\\" } else { "/" }
+            } else if win && pos == 2u64 && filepath.byte(1u64) == 58u8 {
+                filepath[0u64..3u64].clone()
+            } else {
+                filepath[0u64..pos].clone()
+            }
+        }
+    }
+}
+
+pub fn require_memory_directory(memory_file_path: str) needs { std.sys.Fs } fails { GraphError } {
+    let dir = parent_directory(memory_file_path)
+    let is_dir = try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))?
+        st.kind is .Dir
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if (kind is .NotFound) || (kind is .NotDir) {
+                false
+            } else {
+                fail GraphError { message: "Could not access directory ${dir}: ${kind.message()}" }
+            }
+        }
+    }
+    if !is_dir {
+        fail GraphError {
+            message: "The directory for the memory file ${memory_file_path} does not exist: ${dir}. The server creates the memory file but not the directories above it. Create that directory, or set MEMORY_FILE_PATH to a file in a directory that exists.",
+        }
+    }
+}
+
+priv fn read_all_bytes_fd(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(65536u64)
+    loop {
+        chunk.clear()
+        let n = std.sys.Fs.read_some(fd, mut chunk)?
+        if n == 0u64 {
+            break
+        }
+        buf.push_bytes(chunk.view_of())
+    }
+    buf
+}
+
+priv fn close_fd_quiet(move fd: std.os.Fd) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn remove_file_quiet(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Split UTF-8 string strictly on LF (0x0A), keeping any trailing CR intact on each slice,
+/// matching JavaScript's `data.split("\n")`.
+priv fn split_lf(data: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = data.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        if data.byte(i) == 10u8 {
+            out.push(data[start..i].clone())
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start <= n {
+        out.push(data[start..n].clone())
+    }
+    out
+}
+
+priv fn dedup_object_entries(keys: [str], values: [std.json.Value]) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    let index_by_key: Map<str, u64> = Map.new()
+    let i = 0u64
+    while i < keys.len() {
+        let k = keys[i]
+        let v = values[i].clone()
+        match index_by_key.lookup(k) {
+            .Some(p) => {
+                try {
+                    let _ = std.Vec.replace(mut out, p, (k.clone(), move v))?
+                } catch {
+                    std.NotFound { .. } => {},
+                }
+            }
+            .None => {
+                let p = out.len()
+                index_by_key.insert(k.clone(), p)
+                out.push((k.clone(), move v))
+            }
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn find_entry(entries: [(str, std.json.Value)], key: str) -> Option<u64> {
+    let i = 0u64
+    while i < entries.len() {
+        if entries[i].0 == key {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn as_str_value(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+priv fn as_str_vec_value(v: std.json.Value) -> Option<Vec<str>> {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            let i = 0u64
+            while i < items.len() {
+                match items[i] {
+                    .Str { value } => out.push(value.clone()),
+                    _ => return .None,
+                }
+                i = i + 1u64
+            }
+            .Some(move out)
+        }
+        _ => .None,
+    }
+}
+
+pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let opened: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Fs.open(memory_file_path, .Read)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotDir {
+                require_memory_directory(memory_file_path)?
+                fail GraphError { message: "Could not open memory file ${memory_file_path}: ${kind.message()}" }
+            }
+            if kind is .NotFound {
+                require_memory_directory(memory_file_path)?
+                Option.None
+            } else {
+                fail GraphError { message: "Could not open memory file ${memory_file_path}: ${kind.message()}" }
+            }
+        }
+    }
+    let fd = match move opened {
+        .Some(f) => f,
+        .None => {
+            return LoadedGraph {
+                graph: Graph { entities: [], relations: [] },
+                unreadable: [],
+                size: GraphSize { entities: 0u64, relations: 0u64, bytes: 0u64 },
+                existed: false,
+                mode: .None,
+            }
+        }
+    }
+    defer close_fd_quiet(move fd)
+
+    let raw = try {
+        read_all_bytes_fd(fd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail GraphError { message: "Could not read memory file ${memory_file_path}: ${kind.message()}" },
+    }
+    let st = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail GraphError { message: "Could not stat memory file ${memory_file_path}: ${kind.message()}" },
+    }
+    let byte_len = raw.len()
+    let data = try {
+        raw.to_str()?
+    } catch {
+        std.Malformed { .. } => {
+            fail GraphError {
+                message: "Refused: memory file ${memory_file_path} contains invalid UTF-8 bytes. Nothing was changed so existing data is not damaged or replaced.",
+            }
+        }
+    }
+
+    let entities: Vec<Entity> = []
+    let relations: Vec<Relation> = []
+    let unreadable: Vec<str> = []
+    let lines = split_lf(data)
+
+    for line in lines {
+        if line.trim().is_empty() {
+            continue
+        }
+        let parsed = try {
+            std.json.decode<std.json.Value>(line)?
+        } catch {
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("Skipping malformed line in memory file")
+                unreadable.push(line.clone())
+                continue
+            }
+        }
+        let entries = match parsed {
+            .Object { keys, values } => dedup_object_entries(keys.view_of(), values.view_of()),
+            _ => {
+                std.sys.Stdio.eprintln("Skipping non-object line in memory file")
+                unreadable.push(line.clone())
+                continue
+            }
+        }
+        let rec_type = match find_entry(entries.view_of(), "type") {
+            .Some(idx) => as_str_value(entries[idx].1) ?? "",
+            .None => "",
+        }
+        if rec_type == "entity" {
+            let name_opt: Option<str> = match find_entry(entries.view_of(), "name") {
+                .Some(idx) => as_str_value(entries[idx].1),
+                .None => Option.None,
+            }
+            let type_opt: Option<str> = match find_entry(entries.view_of(), "entityType") {
+                .Some(idx) => as_str_value(entries[idx].1),
+                .None => Option.None,
+            }
+            let obs_opt: Option<Vec<str>> = match find_entry(entries.view_of(), "observations") {
+                .Some(idx) => as_str_vec_value(entries[idx].1),
+                .None => Option.None,
+            }
+            match (move name_opt, move type_opt, move obs_opt) {
+                (.Some(name), .Some(entity_type), .Some(observations)) => {
+                    let extras: Vec<(str, std.json.Value)> = []
+                    for kv in entries {
+                        if kv.0 != "type" && kv.0 != "name" && kv.0 != "entityType" && kv.0 != "observations" {
+                            extras.push((kv.0.clone(), kv.1.clone()))
+                        }
+                    }
+                    entities.push(Entity {
+                        name: move name,
+                        entity_type: move entity_type,
+                        observations: move observations,
+                        extras: move extras,
+                    })
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("Skipping invalid entity in memory file")
+                    unreadable.push(line.clone())
+                }
+            }
+        } else if rec_type == "relation" {
+            let from_opt: Option<str> = match find_entry(entries.view_of(), "from") {
+                .Some(idx) => as_str_value(entries[idx].1),
+                .None => Option.None,
+            }
+            let to_opt: Option<str> = match find_entry(entries.view_of(), "to") {
+                .Some(idx) => as_str_value(entries[idx].1),
+                .None => Option.None,
+            }
+            let rt_opt: Option<str> = match find_entry(entries.view_of(), "relationType") {
+                .Some(idx) => as_str_value(entries[idx].1),
+                .None => Option.None,
+            }
+            match (move from_opt, move to_opt, move rt_opt) {
+                (.Some(from_s), .Some(to_s), .Some(rt_s)) => {
+                    let extras: Vec<(str, std.json.Value)> = []
+                    for kv in entries {
+                        if kv.0 != "type" && kv.0 != "from" && kv.0 != "to" && kv.0 != "relationType" {
+                            extras.push((kv.0.clone(), kv.1.clone()))
+                        }
+                    }
+                    relations.push(Relation {
+                        from: move from_s,
+                        to: move to_s,
+                        relation_type: move rt_s,
+                        extras: move extras,
+                    })
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("Skipping invalid relation in memory file")
+                    unreadable.push(line.clone())
+                }
+            }
+        } else {
+            unreadable.push(line.clone())
+        }
+    }
+
+    let size = GraphSize {
+        entities: entities.len(),
+        relations: relations.len(),
+        bytes: byte_len,
+    }
+    let file_mode: Option<u32> = if !std.os.windows() && st.mode != 0u16 {
+        .Some((st.mode & 511u16).to_u32())
+    } else {
+        .None
+    }
+    LoadedGraph {
+        graph: Graph { entities: move entities, relations: move relations },
+        unreadable: move unreadable,
+        size: size,
+        existed: true,
+        mode: file_mode,
+    }
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_str(std.json.encode(s))
+}
+
+priv fn push_json_str_vec(mut out: std.bytes.Bytes, items: [str]) {
+    out.push_byte(91u8) // '['
+    let i = 0u64
+    while i < items.len() {
+        if i > 0u64 {
+            out.push_byte(44u8) // ','
+        }
+        push_json_str(mut out, items[i])
+        i = i + 1u64
+    }
+    out.push_byte(93u8) // ']'
+}
+
+priv fn push_extras(mut out: std.bytes.Bytes, extras: [(str, std.json.Value)]) {
+    let i = 0u64
+    while i < extras.len() {
+        out.push_byte(44u8) // ','
+        push_json_str(mut out, extras[i].0)
+        out.push_byte(58u8) // ':'
+        out.push_str(std.json.encode(extras[i].1))
+        i = i + 1u64
+    }
+}
+
+pub fn serialize_graph(graph: Graph, unreadable: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let line_count = 0u64
+    for e in graph.entities {
+        if line_count > 0u64 {
+            out.push_byte(10u8)
+        }
+        out.push_str("{\"type\":\"entity\",\"name\":")
+        push_json_str(mut out, e.name)
+        out.push_str(",\"entityType\":")
+        push_json_str(mut out, e.entity_type)
+        out.push_str(",\"observations\":")
+        push_json_str_vec(mut out, e.observations.view_of())
+        push_extras(mut out, e.extras.view_of())
+        out.push_byte(125u8) // '}'
+        line_count = line_count + 1u64
+    }
+    for r in graph.relations {
+        if line_count > 0u64 {
+            out.push_byte(10u8)
+        }
+        out.push_str("{\"type\":\"relation\",\"from\":")
+        push_json_str(mut out, r.from)
+        out.push_str(",\"to\":")
+        push_json_str(mut out, r.to)
+        out.push_str(",\"relationType\":")
+        push_json_str(mut out, r.relation_type)
+        push_extras(mut out, r.extras.view_of())
+        out.push_byte(125u8) // '}'
+        line_count = line_count + 1u64
+    }
+    for u in unreadable {
+        if line_count > 0u64 {
+            out.push_byte(10u8)
+        }
+        out.push_str(u)
+        line_count = line_count + 1u64
+    }
+    // Always end with '\n', matching official `lines.join("\n") + "\n"`.
+    out.push_byte(10u8)
+    out
+}
+
+priv fn check_one_limit(after: u64, before: u64, limit: Option<u64>, unit: str, env_name: str) fails { GraphError } {
+    if limit is .Some(lim) {
+        if after > lim && after > before {
+            fail GraphError {
+                message: "Refused: this change would bring the knowledge graph to ${after} ${unit}, over the limit of ${lim} set by ${env_name}. Nothing was saved. Delete entities, relations or observations that are no longer needed to make room, or ask the operator to raise ${env_name}.",
+            }
+        }
+    }
+}
+
+priv fn check_limits(limits: GraphLimits, graph: Graph, content_bytes: u64, before: GraphSize) fails { GraphError } {
+    check_one_limit(graph.entities.len(), before.entities, limits.max_entities, "entities", "MEMORY_MAX_ENTITIES")?
+    check_one_limit(graph.relations.len(), before.relations, limits.max_relations, "relations", "MEMORY_MAX_RELATIONS")?
+    check_one_limit(content_bytes, before.bytes, limits.max_file_bytes, "bytes in the memory file", "MEMORY_MAX_FILE_BYTES")?
+}
+
+priv fn ensure_target_writable(memory_file_path: str) needs { std.sys.Fs } fails { GraphError } {
+    try {
+        let fd = std.sys.Fs.open(memory_file_path, .WriteOnly)?
+        close_fd_quiet(move fd)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            // ENOENT means the target disappeared or is a dangling symlink since load;
+            // allow the atomic rename to recreate it, matching official fs.access W_OK.
+            if !(kind is .NotFound) {
+                fail GraphError {
+                    message: "Refused: memory file ${memory_file_path} is not writable (${kind.message()}). Nothing was saved.",
+                }
+            }
+        }
+    }
+}
+
+priv fn save_file_ids_match(a: Option<std.sys.FileId>, b: Option<std.sys.FileId>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+pub fn save_graph(
+    store: GraphStore,
+    graph: Graph,
+    unreadable: [str],
+    before: Option<GraphSize>,
+    existed: bool,
+    loaded_mode: Option<u32>,
+    held: HeldLock,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { GraphError } {
+    let content = serialize_graph(graph, unreadable)
+    if before is .Some(b) {
+        check_limits(store.limits, graph, content.len(), b)?
+    }
+    if existed {
+        ensure_target_writable(store.memory_file_path)?
+    }
+    let suffix = try {
+        random_hex(16u64)?
+    } catch {
+        LockError { message } => fail GraphError { message: message },
+    }
+    let temp_path = "${store.memory_file_path}.${suffix}.tmp"
+    // New files use 0600 (private to the user); existing POSIX files preserve loaded_mode.
+    let create_mode: u32 = match loaded_mode {
+        .Some(m) => m,
+        .None => 384u32, // 0o600
+    }
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp_path), .CreateNew, create_mode)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail GraphError { message: "Could not create temp file ${temp_path}: ${kind.message()}" },
+    }
+    let wrote_ok = try {
+        std.sys.Fs.write_all(fd, content.view_of())?
+        std.sys.Fs.sync(fd, .Ordered)?
+        if !std.os.windows() {
+            if loaded_mode is .Some(m) {
+                std.sys.set_file_mode(fd, m)?
+            }
+        }
+        let written_id = std.sys.Fs.stat_fd(fd)?.file_id()
+        let named_id = std.sys.Fs.stat(temp_path)?.file_id()
+        if !save_file_ids_match(written_id, named_id) {
+            close_fd_quiet(move fd)
+            remove_file_quiet(temp_path)
+            fail GraphError {
+                message: "Refused to save: ${temp_path} was replaced while the graph was being written to it. Nothing was saved.",
+            }
+        }
+        close_fd_quiet(move fd)
+        true
+    } catch {
+        GraphError { message } => fail GraphError { message: message },
+        std.sys.IoError { kind, .. } => {
+            close_fd_quiet(move fd)
+            remove_file_quiet(temp_path)
+            fail GraphError { message: "Could not write temp file ${temp_path}: ${kind.message()}" }
+        }
+    }
+    let _ = wrote_ok
+
+    // Rename temp file over target, retrying briefly on Windows when another process holds the target open.
+    let attempt = 0u64
+    let max_attempts = if std.os.windows() { 30u64 } else { 1u64 }
+    loop {
+        let renamed = try {
+            std.sys.Fs.rename(temp_path, store.memory_file_path)?
+            true
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let err = std.sys.IoError { kind: kind, path: path }
+                if is_replace_busy(err) && attempt + 1u64 < max_attempts {
+                    false
+                } else {
+                    remove_file_quiet(temp_path)
+                    fail GraphError { message: "Could not replace memory file ${store.memory_file_path}: ${err.kind.message()}" }
+                }
+            }
+        }
+        if renamed {
+            return
+        }
+        attempt = attempt + 1u64
+        let _ = refresh_held_lock(held)
+        std.time.sleep(std.time.millis(15i64))
+    }
+}
+
+priv fn acquire_store_lock(store: GraphStore) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    require_memory_directory(store.memory_file_path)?
+    let lock_path = "${store.memory_file_path}.lock"
+    try {
+        acquire_lock(lock_path, store.lock_options)?
+    } catch {
+        LockError { message } => fail GraphError { message: message },
+    }
+}
+
+priv fn relation_key(from: str, to: str, relation_type: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    push_json_str(mut out, from)
+    out.push_byte(44u8)
+    push_json_str(mut out, to)
+    out.push_byte(44u8)
+    push_json_str(mut out, relation_type)
+    out.push_byte(93u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn dedup_strings(items: [str]) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for s in items {
+        if !seen.contains(s) {
+            seen.insert(s.clone())
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+pub fn op_create_entities(store: GraphStore, requested: [EntityInput]) -> CreateEntitiesOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let seen: Set<str> = Set.new()
+    for e in loaded.graph.entities {
+        seen.insert(e.name.clone())
+    }
+    let created: Vec<EntityInput> = []
+    let skipped: Vec<str> = []
+    for req in requested {
+        if seen.contains(req.name) {
+            skipped.push(req.name.clone())
+        } else {
+            seen.insert(req.name.clone())
+            let deduped_obs = dedup_strings(req.observations.view_of())
+            loaded.graph.entities.push(Entity {
+                name: req.name.clone(),
+                entity_type: req.entity_type.clone(),
+                observations: deduped_obs.clone(),
+                extras: [],
+            })
+            created.push(EntityInput {
+                name: req.name.clone(),
+                entity_type: req.entity_type.clone(),
+                observations: move deduped_obs,
+            })
+        }
+    }
+    let before: Option<GraphSize> = if created.len() > 0u64 { .Some(loaded.size) } else { .None }
+    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.existed, loaded.mode, held)?
+    CreateEntitiesOutcome { created: move created, skipped: move skipped }
+}
+
+pub fn op_create_relations(store: GraphStore, requested: [RelationInput]) -> CreateRelationsOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let entity_names: Set<str> = Set.new()
+    for e in loaded.graph.entities {
+        entity_names.insert(e.name.clone())
+    }
+    for r in requested {
+        if !entity_names.contains(r.from) {
+            fail GraphError { message: "Entity with name ${r.from} not found" }
+        }
+        if !entity_names.contains(r.to) {
+            fail GraphError { message: "Entity with name ${r.to} not found" }
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for r in loaded.graph.relations {
+        seen.insert(relation_key(r.from, r.to, r.relation_type))
+    }
+    let created: Vec<RelationInput> = []
+    let skipped: Vec<RelationInput> = []
+    for r in requested {
+        let key = relation_key(r.from, r.to, r.relation_type)
+        if seen.contains(key) {
+            skipped.push(RelationInput {
+                from: r.from.clone(),
+                to: r.to.clone(),
+                relation_type: r.relation_type.clone(),
+            })
+        } else {
+            seen.insert(move key)
+            loaded.graph.relations.push(Relation {
+                from: r.from.clone(),
+                to: r.to.clone(),
+                relation_type: r.relation_type.clone(),
+                extras: [],
+            })
+            created.push(RelationInput {
+                from: r.from.clone(),
+                to: r.to.clone(),
+                relation_type: r.relation_type.clone(),
+            })
+        }
+    }
+    let before: Option<GraphSize> = if created.len() > 0u64 { .Some(loaded.size) } else { .None }
+    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.existed, loaded.mode, held)?
+    CreateRelationsOutcome { created: move created, skipped: move skipped }
+}
+
+priv fn first_entity_index_by_name(entities: [Entity]) -> Map<str, u64> {
+    let by_name: Map<str, u64> = Map.new()
+    let i = 0u64
+    while i < entities.len() {
+        let name = entities[i].name
+        if !by_name.contains(name) {
+            by_name.insert(name.clone(), i)
+        }
+        i = i + 1u64
+    }
+    by_name
+}
+
+pub fn op_add_observations(store: GraphStore, observations: [AddObservationInput]) -> Vec<AddObservationResult> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
+    // Validate every referenced entity before mutating anything.
+    for o in observations {
+        if !by_name.contains(o.entity_name) {
+            fail GraphError { message: "Entity with name ${o.entity_name} not found" }
+        }
+    }
+    let results: Vec<AddObservationResult> = []
+    let added_any = false
+    for o in observations {
+        let .Some(idx) = by_name.lookup(o.entity_name) else {
+            fail GraphError { message: "Entity with name ${o.entity_name} not found" }
+        }
+        let existing_set: Set<str> = Set.new()
+        for existing in loaded.graph.entities[idx].observations {
+            existing_set.insert(existing.clone())
+        }
+        let added_obs: Vec<str> = []
+        for c in o.contents {
+            if !existing_set.contains(c) {
+                existing_set.insert(c.clone())
+                loaded.graph.entities[idx].observations.push(c.clone())
+                added_obs.push(c.clone())
+                added_any = true
+            }
+        }
+        results.push(AddObservationResult {
+            entity_name: o.entity_name.clone(),
+            added_observations: move added_obs,
+        })
+    }
+    let before: Option<GraphSize> = if added_any { .Some(loaded.size) } else { .None }
+    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.existed, loaded.mode, held)?
+    results
+}
+
+pub fn op_delete_entities(store: GraphStore, entity_names: [str]) -> DeleteEntitiesOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let present: Set<str> = Set.new()
+    for e in loaded.graph.entities {
+        present.insert(e.name.clone())
+    }
+    let distinct_names = dedup_strings(entity_names)
+    let to_delete: Set<str> = Set.new()
+    let deleted: Vec<str> = []
+    let not_found: Vec<str> = []
+    for name in distinct_names {
+        to_delete.insert(name.clone())
+        if present.contains(name) {
+            deleted.push(name.clone())
+        } else {
+            not_found.push(name.clone())
+        }
+    }
+    let kept_entities: Vec<Entity> = []
+    for e in move loaded.graph.entities {
+        if !to_delete.contains(e.name) {
+            kept_entities.push(move e)
+        }
+    }
+    let kept_relations: Vec<Relation> = []
+    for r in move loaded.graph.relations {
+        if !to_delete.contains(r.from) && !to_delete.contains(r.to) {
+            kept_relations.push(move r)
+        }
+    }
+    let changed = kept_entities.len() < loaded.size.entities || kept_relations.len() < loaded.size.relations
+    if changed {
+        let next_graph = Graph { entities: move kept_entities, relations: move kept_relations }
+        save_graph(store, next_graph, loaded.unreadable.view_of(), .None, loaded.existed, loaded.mode, held)?
+    }
+    DeleteEntitiesOutcome { deleted: move deleted, not_found: move not_found }
+}
+
+pub fn count_distinct_observations(deletions: [DeleteObservationInput]) -> u64 {
+    let seen: Set<str> = Set.new()
+    for d in deletions {
+        for obs in d.observations {
+            let out = std.bytes.Bytes.new()
+            out.push_byte(91u8)
+            push_json_str(mut out, d.entity_name)
+            out.push_byte(44u8)
+            push_json_str(mut out, obs)
+            out.push_byte(93u8)
+            let key = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+            seen.insert(move key)
+        }
+    }
+    seen.len()
+}
+
+pub fn op_delete_observations(store: GraphStore, deletions: [DeleteObservationInput]) -> DeleteObservationsOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
+    let deleted_count = 0u64
+    let missing_entities: Vec<str> = []
+    for d in deletions {
+        match by_name.lookup(d.entity_name) {
+            .Some(idx) => {
+                let to_del = dedup_strings(d.observations.view_of())
+                let del_set: Set<str> = Set.new()
+                let stored_set: Set<str> = Set.new()
+                for s in loaded.graph.entities[idx].observations {
+                    stored_set.insert(s.clone())
+                }
+                for obs in to_del {
+                    del_set.insert(obs.clone())
+                    if stored_set.contains(obs) {
+                        deleted_count = deleted_count + 1u64
+                    }
+                }
+                let kept: Vec<str> = []
+                for s in loaded.graph.entities[idx].observations {
+                    if !del_set.contains(s) {
+                        kept.push(s.clone())
+                    }
+                }
+                loaded.graph.entities[idx].observations = move kept
+            }
+            .None => {
+                missing_entities.push(d.entity_name.clone())
+            }
+        }
+    }
+    if deleted_count > 0u64 {
+        save_graph(store, loaded.graph, loaded.unreadable.view_of(), .None, loaded.existed, loaded.mode, held)?
+    }
+    let requested = count_distinct_observations(deletions)
+    DeleteObservationsOutcome {
+        deleted_count: deleted_count,
+        requested: requested,
+        missing_entities: move missing_entities,
+    }
+}
+
+pub fn op_delete_relations(store: GraphStore, relations: [RelationInput]) -> DeleteRelationsOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { GraphError } {
+    let held = acquire_store_lock(store)?
+    defer release_held_lock(held)
+
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let stored: Set<str> = Set.new()
+    for r in loaded.graph.relations {
+        stored.insert(relation_key(r.from, r.to, r.relation_type))
+    }
+    let to_delete: Set<str> = Set.new()
+    for r in relations {
+        to_delete.insert(relation_key(r.from, r.to, r.relation_type))
+    }
+    let deleted_count = 0u64
+    for key in to_delete.items_view() {
+        if stored.contains(key) {
+            deleted_count = deleted_count + 1u64
+        }
+    }
+    let requested = to_delete.len()
+    if deleted_count > 0u64 {
+        let kept: Vec<Relation> = []
+        for r in move loaded.graph.relations {
+            if !to_delete.contains(relation_key(r.from, r.to, r.relation_type)) {
+                kept.push(move r)
+            }
+        }
+        let next_graph = Graph { entities: move loaded.graph.entities, relations: move kept }
+        save_graph(store, next_graph, loaded.unreadable.view_of(), .None, loaded.existed, loaded.mode, held)?
+    }
+    DeleteRelationsOutcome { deleted_count: deleted_count, requested: requested }
+}
+
+priv fn build_read_entities(entities: [Entity], observation_limit: Option<u64>) -> Vec<ReadEntity> {
+    let out: Vec<ReadEntity> = []
+    for e in entities {
+        match observation_limit {
+            .None => {
+                out.push(ReadEntity {
+                    name: e.name.clone(),
+                    entity_type: e.entity_type.clone(),
+                    observations: e.observations.clone(),
+                    observation_count: .None,
+                })
+            }
+            .Some(lim) => {
+                let total = e.observations.len()
+                let take = if lim < total { lim } else { total }
+                let sliced: Vec<str> = []
+                let i = 0u64
+                while i < take {
+                    sliced.push(e.observations[i].clone())
+                    i = i + 1u64
+                }
+                out.push(ReadEntity {
+                    name: e.name.clone(),
+                    entity_type: e.entity_type.clone(),
+                    observations: move sliced,
+                    observation_count: .Some(total),
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn relations_touching(relations: [Relation], names: Set<str>) -> Vec<RelationInput> {
+    let out: Vec<RelationInput> = []
+    for r in relations {
+        if names.contains(r.from) || names.contains(r.to) {
+            out.push(RelationInput {
+                from: r.from.clone(),
+                to: r.to.clone(),
+                relation_type: r.relation_type.clone(),
+            })
+        }
+    }
+    out
+}
+
+priv fn all_relations(relations: [Relation]) -> Vec<RelationInput> {
+    let out: Vec<RelationInput> = []
+    for r in relations {
+        out.push(RelationInput {
+            from: r.from.clone(),
+            to: r.to.clone(),
+            relation_type: r.relation_type.clone(),
+        })
+    }
+    out
+}
+
+pub fn op_read_graph(store: GraphStore, entity_types: Option<Vec<str>>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    match entity_types {
+        .None => {
+            ReadGraphResult {
+                entities: build_read_entities(loaded.graph.entities.view_of(), observation_limit),
+                relations: all_relations(loaded.graph.relations.view_of()),
+            }
+        }
+        .Some(types) => {
+            let type_set: Set<str> = Set.new()
+            for t in types {
+                type_set.insert(t.clone())
+            }
+            let kept: Vec<Entity> = []
+            let names: Set<str> = Set.new()
+            for e in move loaded.graph.entities {
+                if type_set.contains(e.entity_type) {
+                    names.insert(e.name.clone())
+                    kept.push(move e)
+                }
+            }
+            ReadGraphResult {
+                entities: build_read_entities(kept.view_of(), observation_limit),
+                relations: relations_touching(loaded.graph.relations.view_of(), names),
+            }
+        }
+    }
+}
+
+priv fn push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Unicode lowercase matching JS String.prototype.toLowerCase() for BMP + supplementary scalars.
+pub fn unicode_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for c in s.chars() {
+        if c == 0x0130u32 {
+            // Latin Capital Letter I With Dot Above -> 'i' + U+0307 (matches JS toLowerCase)
+            out.push_byte(0x69u8)
+            out.push_byte(0xCCu8)
+            out.push_byte(0x87u8)
+        } else {
+            match std.text.Char.check(c) {
+                .Some(ch) => push_utf8_scalar(mut out, std.text.lower_char(ch)),
+                .None => push_utf8_scalar(mut out, c),
+            }
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn op_search_nodes(store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let q = unicode_lower(query)
+    let kept: Vec<Entity> = []
+    let names: Set<str> = Set.new()
+    for e in move loaded.graph.entities {
+        if limit is .Some(lim) {
+            if kept.len() >= lim {
+                break
+            }
+        }
+        let matched = unicode_lower(e.name).contains(q)
+            || unicode_lower(e.entity_type).contains(q)
+        let obs_matched = if matched {
+            true
+        } else {
+            for obs in e.observations {
+                if unicode_lower(obs).contains(q) {
+                    break true
+                }
+            } else {
+                false
+            }
+        }
+        if obs_matched {
+            names.insert(e.name.clone())
+            kept.push(move e)
+        }
+    }
+    ReadGraphResult {
+        entities: build_read_entities(kept.view_of(), observation_limit),
+        relations: relations_touching(loaded.graph.relations.view_of(), names),
+    }
+}
+
+pub fn op_open_nodes(store: GraphStore, names_req: [str], observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs, std.sys.Stdio } fails { GraphError } {
+    let loaded = load_graph_with_unreadable(store.memory_file_path)?
+    let want: Set<str> = Set.new()
+    for n in names_req {
+        want.insert(n.clone())
+    }
+    let kept: Vec<Entity> = []
+    let matched_names: Set<str> = Set.new()
+    for e in move loaded.graph.entities {
+        if want.contains(e.name) {
+            matched_names.insert(e.name.clone())
+            kept.push(move e)
+        }
+    }
+    ReadGraphResult {
+        entities: build_read_entities(kept.view_of(), observation_limit),
+        relations: relations_touching(loaded.graph.relations.view_of(), matched_names),
+    }
+}

@@ -1,4 +1,4 @@
-/// Step 1 standalone CLI harness for proving lock.blood against the official withFileLock.
+/// Entrypoint for brisk-memory: stdio MCP knowledge-graph server (and --lock-test harness).
 namespace brisk_memory
 
 priv fn parse_u64_arg(s: str, fallback: u64) -> u64 {
@@ -28,10 +28,9 @@ priv fn read_counter(path: str) -> u64 needs { std.sys.Fs } {
     }
 }
 
-priv fn run_harness() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
-    let args = std.os.args()
+priv fn run_lock_harness(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
     if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: brisk-memory <hold|increment|refresh> <lock-or-data-path> [args...]")
+        std.sys.Stdio.eprintln("usage: brisk-memory --lock-test <hold|increment|refresh> <path> [args...]")
         return 2u8
     }
     let cmd = args[0u64]
@@ -103,19 +102,69 @@ priv fn run_harness() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.
             }
         }
     } else {
-        std.sys.Stdio.eprintln("unknown command: ${cmd}")
+        std.sys.Stdio.eprintln("unknown lock-test command: ${cmd}")
         2u8
+    }
+}
+
+priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
+    let args = std.os.args()
+    if args.len() > 0u64 && args[0u64] == "--lock-test" {
+        let sub = args.slice(1u64, args.len())
+        return run_lock_harness(sub.view_of())
+    }
+    if args.len() > 0u64 && (args[0u64] == "--version" || args[0u64] == "-V") {
+        write_stdout_line("brisk-memory 0.1.0 (memory-server 2.2.4)")
+        return 0u8
+    }
+
+    let raw_path = match std.sys.Env.var("MEMORY_FILE_PATH") {
+        .Some(v) => v,
+        .None => "",
+    }
+    if raw_path.trim().is_empty() {
+        std.sys.Stdio.eprintln("MEMORY_FILE_PATH is required. Set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
+        return 1u8
+    }
+
+    let store = try {
+        let expanded = expand_home(raw_path)?
+        let limits = graph_limits_from_env()?
+        GraphStore {
+            memory_file_path: move expanded,
+            limits: limits,
+            lock_options: LockOptions {},
+        }
+    } catch {
+        GraphError { message } => {
+            std.sys.Stdio.eprintln("Fatal error starting server: ${message}")
+            return 1u8
+        }
+    }
+
+    try {
+        serve_mcp(store)?
+        0u8
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("MCP error: ${message}")
+            1u8
+        }
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("Transport error: ${message}")
+            1u8
+        }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if std.os.target() is .Windows {
         provide { WinProc } {
-            provide { WinProcLayer } { run_harness() }
+            provide { WinProcLayer } { run_server() }
         }
     } else {
         provide { PosixProc } {
-            provide { PosixProcLayer } { run_harness() }
+            provide { PosixProcLayer } { run_server() }
         }
     }
 }

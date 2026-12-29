@@ -2,6 +2,11 @@ Package {
     name: "brisk_memory"
     version: "0.1.0"
     entry: "brisk_memory.main"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+    ]
     ffi: Ffi {
         symbols: [
             "OpenProcess",

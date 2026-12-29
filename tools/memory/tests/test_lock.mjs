@@ -14,7 +14,7 @@ function argValue(flag) {
   return undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory-lock.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
 assert(fs.existsSync(binPath), `Missing Blood binary: ${binPath}`);
 
@@ -119,7 +119,7 @@ try {
   {
     const sub = fs.mkdtempSync(path.join(tmpDir, "t1-refresh-"));
     const lockPath = path.join(sub, "m.jsonl.lock");
-    const res = await runProc(binPath, ["refresh", lockPath, "150"]);
+    const res = await runProc(binPath, ["--lock-test", "refresh", lockPath, "150"]);
     assert.equal(res.code, 0, `refresh failed: ${res.stderr}`);
     assert(res.stdout.includes("ok=true") && res.stdout.includes("advanced=true"), `refresh did not advance mtime: ${res.stdout}`);
     assertCleanDir(sub);
@@ -133,8 +133,8 @@ try {
     fs.writeFileSync(dataPath, "0\n");
     const t0 = Date.now();
     const results = await Promise.all([
-      runProc(binPath, ["increment", dataPath, "25"]),
-      runProc(binPath, ["increment", dataPath, "25"]),
+      runProc(binPath, ["--lock-test", "increment", dataPath, "25"]),
+      runProc(binPath, ["--lock-test", "increment", dataPath, "25"]),
       runProc(process.execPath, [nodeWorkerScript, officialPath, "increment", dataPath, "25"]),
       runProc(process.execPath, [nodeWorkerScript, officialPath, "increment", dataPath, "25"]),
     ]);
@@ -151,7 +151,7 @@ try {
   {
     const sub = fs.mkdtempSync(path.join(tmpDir, "t3a-live-blood-"));
     const lockPath = path.join(sub, "m.jsonl.lock");
-    const { proc } = await spawnUntilLine(binPath, ["hold", lockPath, "600"], "LOCKED ");
+    const { proc } = await spawnUntilLine(binPath, ["--lock-test", "hold", lockPath, "600"], "LOCKED ");
     const t0 = Date.now();
     let waitedMs = 0;
     await withFileLock(
@@ -177,7 +177,7 @@ try {
       "LOCKED "
     );
     const t0 = Date.now();
-    const res = await runProc(binPath, ["hold", lockPath, "10", "30000", "10000"]);
+    const res = await runProc(binPath, ["--lock-test", "hold", lockPath, "10", "30000", "10000"]);
     const waitedMs = Date.now() - t0;
     await waitClose(proc);
     assert.equal(res.code, 0, `Blood failed waiting for live official lock: ${res.stderr}`);
@@ -190,7 +190,7 @@ try {
   {
     const sub = fs.mkdtempSync(path.join(tmpDir, "t4a-kill-blood-"));
     const lockPath = path.join(sub, "m.jsonl.lock");
-    const { proc, line } = await spawnUntilLine(binPath, ["hold", lockPath, "20000"], "LOCKED ");
+    const { proc, line } = await spawnUntilLine(binPath, ["--lock-test", "hold", lockPath, "20000"], "LOCKED ");
     const lockJson = JSON.parse(fs.readFileSync(lockPath, "utf8"));
     assert.equal(lockJson.pid, proc.pid, `Blood lock PID ${lockJson.pid} != child PID ${proc.pid}`);
     assert.equal(lockJson.hostname, os.hostname(), `Blood lock hostname mismatch`);
@@ -222,7 +222,7 @@ try {
     proc.kill("SIGKILL");
     await waitClose(proc);
     const t0 = Date.now();
-    const res = await runProc(binPath, ["hold", lockPath, "10", "30000", "10000"]);
+    const res = await runProc(binPath, ["--lock-test", "hold", lockPath, "10", "30000", "10000"]);
     const acquiredMs = Date.now() - t0;
     assert.equal(res.code, 0, `Blood failed breaking dead Official lock: ${res.stderr}`);
     assert(acquiredMs < 3000, `Blood took too long to break dead Official lock: ${acquiredMs} ms`);
@@ -238,12 +238,12 @@ try {
       lockPath,
       JSON.stringify({ pid: 99999999, hostname: "remote-host-invalid", token: "00112233445566778899aabbccddeeff" })
     );
-    const freshRes = await runProc(binPath, ["hold", lockPath, "10", "30000", "250"]);
+    const freshRes = await runProc(binPath, ["--lock-test", "hold", lockPath, "10", "30000", "250"]);
     assert.notEqual(freshRes.code, 0, "Blood broke a fresh other-host lock!");
     const past = new Date(Date.now() - 35_000);
     fs.utimesSync(lockPath, past, past);
     const t0 = Date.now();
-    const staleRes = await runProc(binPath, ["hold", lockPath, "10", "30000", "5000"]);
+    const staleRes = await runProc(binPath, ["--lock-test", "hold", lockPath, "10", "30000", "5000"]);
     const ms = Date.now() - t0;
     assert.equal(staleRes.code, 0, `Blood failed breaking 35s-old other-host lock: ${staleRes.stderr}`);
     assert(ms < 3000, `Breaking 35s-old other-host lock took ${ms} ms`);
@@ -263,7 +263,7 @@ try {
     fs.writeFileSync(guardPath, "");
     const past = new Date(Date.now() - 35_000);
     fs.utimesSync(guardPath, past, past);
-    const res = await runProc(binPath, ["hold", lockPath, "10", "30000", "5000"]);
+    const res = await runProc(binPath, ["--lock-test", "hold", lockPath, "10", "30000", "5000"]);
     assert.equal(res.code, 0, `Blood failed clearing crash-left guard: ${res.stderr}`);
     assertCleanDir(sub);
     console.log("PASS 6: Crash-left .break guard cleared and dead lock taken cleanly");

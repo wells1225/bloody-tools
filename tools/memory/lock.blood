@@ -22,6 +22,7 @@ pub struct LockError {
     message: str,
 }
 
+@derive(Copy)
 pub struct LockOptions {
     stale_ms: u64 = 30000u64,
     timeout_ms: u64 = 60000u64,
@@ -43,6 +44,7 @@ priv struct LockPayload {
     token: str,
 }
 
+@derive(Copy)
 priv struct JudgedLock {
     stale: bool,
     file_id: Option<std.sys.FileId>,
@@ -111,8 +113,8 @@ pub fn random_hex(n_bytes: u64) -> str needs { std.sys.Random } fails { LockErro
     for b in raw {
         let hi = (b >> 4u8).to_u64()
         let lo = (b & 15u8).to_u64()
-        out.push_byte(hex.byte(hi))
-        out.push_byte(hex.byte(lo))
+        out.push_byte(hex.byte(hi) & 127u8)
+        out.push_byte(hex.byte(lo) & 127u8)
     }
     out
 }
@@ -315,9 +317,57 @@ pub fn is_guard_held(guard_path: str, stale_ms: u64, my_hostname: str) -> bool n
     true
 }
 
-priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+@derive(std.Json)
+priv struct GuardPayload {
+    pid: u64,
+    hostname: str,
+}
+
+/// Atomically create `target_path` exclusively with `content` already present, using a staged
+/// file + hard link (`link_os`) so a hard kill can never leave a 0-byte `.lock` or `.lock.break`
+/// file at `target_path` (which would otherwise stall recovery for 30 seconds).
+/// Falls back to `OpenHow.ReadWriteCreateNew` + `write_all` only on filesystems without hard links.
+priv fn create_exclusive_with_content(target_path: str, content: str) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, LockError } {
+    let suffix = random_hex(8u64)?
+    let stage = "${target_path}.${suffix}.tmp"
+    let sfd = std.sys.Fs.open(stage, .ReadWriteCreateNew)?
+    let wrote = try {
+        std.sys.Fs.write_all(sfd, std.bytes.of_str(content).view_of())?
+        true
+    } catch {
+        std.sys.IoError { kind, path } => {
+            close_ignore(move sfd)
+            remove_ignore(stage)
+            fail std.sys.IoError { kind: kind, path: path }
+        }
+    }
+    let _ = wrote
+    close_ignore(move sfd)
+    defer remove_ignore(stage)
+
+    let linked: i32 = try {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(stage), std.path.OsPath.from_str(target_path))?
+        1i32 // created
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let err = std.sys.IoError { kind: kind, path: path }
+            if is_lock_busy(err) {
+                0i32 // already exists / busy
+            } else {
+                2i32 // hard links unsupported or other link error -> fallback
+            }
+        }
+    }
+    if linked == 1i32 {
+        return true
+    }
+    if linked == 0i32 {
+        return false
+    }
+
+    // Fallback for filesystems without hard links: O_EXCL create + immediate write.
     let fd_res: Option<std.os.Fd> = try {
-        Option.Some(std.sys.Fs.open(guard_path, .ReadWriteCreateNew)?)
+        Option.Some(std.sys.Fs.open(target_path, .ReadWriteCreateNew)?)
     } catch {
         std.sys.IoError { kind, path } => {
             let err = std.sys.IoError { kind: kind, path: path }
@@ -329,13 +379,39 @@ priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str) -> bool
     }
     match move fd_res {
         .Some(fd) => {
+            let ok = try {
+                std.sys.Fs.write_all(fd, std.bytes.of_str(content).view_of())?
+                true
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    close_ignore(move fd)
+                    remove_ignore(target_path)
+                    fail std.sys.IoError { kind: kind, path: path }
+                }
+            }
             close_ignore(move fd)
-            true
+            ok
         }
-        .None => {
-            let _ = is_guard_held(guard_path, stale_ms, my_hostname)?
-            false
-        }
+        .None => false,
+    }
+}
+
+priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+    let payload = std.json.encode(GuardPayload {
+        pid: current_pid(),
+        hostname: my_hostname.clone(),
+    })
+    let taken = try {
+        create_exclusive_with_content(guard_path, payload)?
+    } catch {
+        LockError { .. } => false,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path },
+    }
+    if taken {
+        true
+    } else {
+        let _ = is_guard_held(guard_path, stale_ms, my_hostname)?
+        false
     }
 }
 
@@ -509,41 +585,20 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
     let deadline_ns = std.time.wall_ns() + (opts.timeout_ms.to_i64() * 1000000i64)
 
     loop {
-        let opened: Option<std.os.Fd> = try {
-            Option.Some(std.sys.Fs.open(lock_path, .ReadWriteCreateNew)?)
+        let created = try {
+            create_exclusive_with_content(lock_path, token)?
         } catch {
-            std.sys.IoError { kind, path } => {
-                let err = std.sys.IoError { kind: kind, path: path }
-                if !is_lock_busy(err) {
-                    fail LockError { message: "Could not create lock ${lock_path}: ${err.kind.message()}" }
-                }
-                Option.None
+            LockError { message } => fail LockError { message: message },
+            std.sys.IoError { kind, .. } => {
+                fail LockError { message: "Could not create lock ${lock_path}: ${kind.message()}" }
             }
         }
-        if move opened is .Some(fd) {
-            let written = false
+        if created {
             let confirmed = try {
-                let write_ok = try {
-                    std.sys.Fs.write_all(fd, std.bytes.of_str(token).view_of())?
-                    true
-                } catch {
-                    std.sys.IoError { kind, path } => {
-                        close_ignore(move fd)
-                        remove_ignore(lock_path)
-                        fail LockError { message: "Could not write lock ${lock_path}: ${kind.message()}" }
-                    }
-                }
-                written = write_ok
-                close_ignore(move fd)
                 confirm_lock(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)?
             } catch {
-                LockError { message } => fail LockError { message: message },
                 std.sys.IoError { kind, .. } => {
-                    if written {
-                        release_lock_inner(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)
-                    } else {
-                        remove_ignore(lock_path)
-                    }
+                    release_lock_inner(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)
                     fail LockError { message: "Could not confirm lock ${lock_path}: ${kind.message()}" }
                 }
             }
