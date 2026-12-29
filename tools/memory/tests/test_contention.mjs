@@ -75,17 +75,23 @@ function startServer(label, cmd, args, filePath) {
     call: (name, argumentsObj) => ask("tools/call", { name, arguments: argumentsObj }),
     async close() {
       p.stdin.end();
-      await new Promise((r) => {
+      const res = await new Promise((resolve, reject) => {
+        if (p.exitCode !== null || p.signalCode !== null) {
+          resolve({ code: p.exitCode, signal: p.signalCode });
+          return;
+        }
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 3000);
+          reject(new Error(`${label} hung on close() after stdin EOF. stderr=${stderr}`));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(res.signal, null, `${label} exited with signal ${res.signal} on close(). stderr=${stderr}`);
+      assert.equal(res.code, 0, `${label} exited with code ${res.code} on close(). stderr=${stderr}`);
     },
     getStderr: () => stderr,
   };

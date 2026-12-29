@@ -69,17 +69,23 @@ function startServer(kind, cmd, args, filePath) {
     call: (name, argumentsObj) => ask("tools/call", { name, arguments: argumentsObj }),
     async close() {
       p.stdin.end();
-      await new Promise((r) => {
+      const res = await new Promise((resolve, reject) => {
+        if (p.exitCode !== null || p.signalCode !== null) {
+          resolve({ code: p.exitCode, signal: p.signalCode });
+          return;
+        }
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 2000);
+          reject(new Error(`${kind} hung on close() after stdin EOF. stderr=${stderr}`));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(res.signal, null, `${kind} exited with signal ${res.signal} on close(). stderr=${stderr}`);
+      assert.equal(res.code, 0, `${kind} exited with code ${res.code} on close(). stderr=${stderr}`);
     },
   };
 }
@@ -447,17 +453,19 @@ try {
       assert.equal(res.result?.isError ?? false, false, `${label}: save failed with closed stderr: ${JSON.stringify(res)}`);
 
       p.stdin.end();
-      await new Promise((r) => {
+      const closeRes = await new Promise((resolve, reject) => {
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 3000);
+          reject(new Error(`${label}: server hung after stdin EOF with closed stderr`));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(closeRes.signal, null, `${label}: unexpected signal ${closeRes.signal}`);
+      assert.equal(closeRes.code, 0, `${label}: expected exit 0, got ${closeRes.code}`);
 
       const saved = fs.readFileSync(f, "utf8");
       assert(saved.includes(`"name":"Saved_${label}"`), `${label}: saved entity missing`);
@@ -536,17 +544,19 @@ try {
       assert.equal(res.result?.isError ?? false, false, `unread-err-5000 save failed: ${JSON.stringify(res)}`);
 
       p.stdin.end();
-      await new Promise((r) => {
+      const closeRes = await new Promise((resolve, reject) => {
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 3000);
+          reject(new Error("unread-err-5000: server hung after stdin EOF"));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(closeRes.signal, null, `unread-err-5000: unexpected signal ${closeRes.signal}`);
+      assert.equal(closeRes.code, 0, `unread-err-5000: expected exit 0, got ${closeRes.code}`);
 
       const saved = fs.readFileSync(f, "utf8");
       assert(saved.includes('"name":"After5000Broken"'), "Entity missing after 5,000-broken-lines save");
@@ -612,17 +622,19 @@ try {
       assert.equal(w.result?.isError ?? false, false, `unread-err-many final save failed: ${JSON.stringify(w)}`);
 
       p.stdin.end();
-      await new Promise((r) => {
+      const closeRes = await new Promise((resolve, reject) => {
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 3000);
+          reject(new Error("unread-err-many: server hung after stdin EOF"));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(closeRes.signal, null, `unread-err-many: unexpected signal ${closeRes.signal}`);
+      assert.equal(closeRes.code, 0, `unread-err-many: expected exit 0, got ${closeRes.code}`);
 
       const saved = fs.readFileSync(f, "utf8");
       assert(saved.includes('"name":"After1000Reads"'), "Entity missing after 1,000 unread-stderr reads + save");
@@ -753,7 +765,23 @@ try {
         .filter((n) => n.startsWith("m.jsonl") && n !== "m.jsonl");
       assert.deepEqual(leftovers, [], `Leftover lock/break/stale/tmp files with full stderr: ${leftovers.join(", ")}`);
 
-      console.log("PASS 9: Full unread stderr (dead lock + broken line) replied, saved note, and left 0 lock/tmp files (POSIX mkfifo + SIGTERM check not checked on this system)");
+      // End stdin and verify clean exit 0 without killing the server.
+      p.stdin.end();
+      const exitRes = await new Promise((resolve, reject) => {
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          reject(new Error("full-unread-err: server hung after stdin EOF on full stderr pipe"));
+        }, 5000);
+        t.unref();
+        p.once("close", (code, signal) => {
+          clearTimeout(t);
+          resolve({ code, signal });
+        });
+      });
+      assert.equal(exitRes.signal, null, `full-unread-err: unexpected signal ${exitRes.signal}`);
+      assert.equal(exitRes.code, 0, `full-unread-err: expected exit 0, got ${exitRes.code}`);
+
+      console.log("PASS 9: Full unread stderr (dead lock + broken line) replied, saved note, exited 0, and left 0 lock/tmp files (POSIX mkfifo + SIGTERM check not checked on this system)");
       passed++;
     } finally {
       for (const pf of [srvPidFile, fillerPidFile]) {

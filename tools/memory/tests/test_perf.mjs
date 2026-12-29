@@ -1,7 +1,7 @@
 // Test 5: Private memory (waiting and after 5,000 calls), startup time, and latency per call
 // on an empty file and on a synthetic 5 MB file, comparing brisk-memory vs official (plain node & npx).
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +16,15 @@ function argValue(flag) {
 const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
 assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
-const npxCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js");
+const nodeBinDir = path.dirname(process.execPath);
+const npxCandidates = [
+  path.join(nodeBinDir, "node_modules", "npm", "bin", "npx-cli.js"),
+  path.resolve(nodeBinDir, "..", "lib", "node_modules", "npm", "bin", "npx-cli.js"),
+];
+const npxCli = npxCandidates.find((p) => fs.existsSync(p)) ?? null;
+if (!npxCli) {
+  console.log(`SKIP npx benchmark: npx-cli.js not found next to ${process.execPath} (checked ${npxCandidates.join(", ")})`);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const med = (arr) => {
@@ -79,12 +87,23 @@ function startServer(cmd, args, filePath) {
     },
     async close() {
       p.stdin.end();
-      await sleep(300);
-      if (p.exitCode === null) {
-        try {
-          execFileSync("taskkill", ["/T", "/F", "/PID", String(p.pid)], { stdio: "ignore", windowsHide: true });
-        } catch {}
-      }
+      const res = await new Promise((resolve, reject) => {
+        if (p.exitCode !== null || p.signalCode !== null) {
+          resolve({ code: p.exitCode, signal: p.signalCode });
+          return;
+        }
+        const t = setTimeout(() => {
+          p.kill("SIGKILL");
+          reject(new Error(`Server (${cmd}) hung on close() after stdin EOF`));
+        }, 5000);
+        t.unref();
+        p.once("close", (code, signal) => {
+          clearTimeout(t);
+          resolve({ code, signal });
+        });
+      });
+      assert.equal(res.signal, null, `Server (${cmd}) exited with signal ${res.signal} on close()`);
+      assert.equal(res.code, 0, `Server (${cmd}) exited with code ${res.code} on close()`);
     },
   };
 }
@@ -92,18 +111,22 @@ function startServer(cmd, args, filePath) {
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-perf-"));
 
 try {
-  // 1. Start time (median of 3) & idle private memory (waiting 10s) for blood, official-node, official-npx
+  // 1. Start time (median of 3) & idle private memory (waiting 10s) for blood, official-node, and optional official-npx
   const specs = {
     blood: [binPath, []],
     node: [process.execPath, [officialPath]],
-    npx: [process.execPath, [npxCli, "-y", "@modelcontextprotocol/server-memory@2.2.4"]],
   };
+  const idleKinds = ["blood", "node"];
+  if (npxCli) {
+    specs.npx = [process.execPath, [npxCli, "-y", "@modelcontextprotocol/server-memory@2.2.4"]];
+    idleKinds.push("npx");
+  }
 
   const readyMs = { blood: [], node: [], npx: [] };
   const idleProcs = [];
   try {
     for (let r = 0; r < 3; r++) {
-      for (const k of ["blood", "node", "npx"]) {
+      for (const k of idleKinds) {
         const f = path.join(tmpDir, `idle-${k}-${r}.jsonl`);
         const s = startServer(specs[k][0], specs[k][1], f);
         readyMs[k].push(await s.ready());
@@ -228,7 +251,7 @@ try {
     }
 
     console.log("=== STARTUP & MEMORY (private MiB, whole tree minus conhost, creation-time checked) ===");
-    for (const k of ["blood", "node", "npx"]) {
+    for (const k of idleKinds) {
       const afterStr = after5kMiB[k]
         ? `${after5kMiB[k].mem.toFixed(2)} MiB (5000 calls in ${(after5kMiB[k].ms / 1000).toFixed(2)}s; procs=[${after5kMiB[k].procs}])`
         : "n/a";

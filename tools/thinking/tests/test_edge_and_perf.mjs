@@ -102,18 +102,23 @@ function startClient(cmd, args, env = {}, pauseStderr = false) {
     },
     async close() {
       p.stdin.end();
-      await new Promise((r) => {
-        if (p.exitCode !== null || p.signalCode !== null) return r();
+      const res = await new Promise((resolve, reject) => {
+        if (p.exitCode !== null || p.signalCode !== null) {
+          resolve({ code: p.exitCode, signal: p.signalCode });
+          return;
+        }
         const t = setTimeout(() => {
           p.kill("SIGKILL");
-          r();
-        }, 2000);
+          reject(new Error(`Client (${cmd}) hung on close() after stdin EOF`));
+        }, 5000);
         t.unref();
-        p.once("close", () => {
+        p.once("close", (code, signal) => {
           clearTimeout(t);
-          r();
+          resolve({ code, signal });
         });
       });
+      assert.equal(res.signal, null, `Client (${cmd}) exited with signal ${res.signal} on close()`);
+      assert.equal(res.code, 0, `Client (${cmd}) exited with code ${res.code} on close()`);
     },
   };
 }
