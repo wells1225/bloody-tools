@@ -52,6 +52,11 @@ pub struct LoadedGraph {
     mode: Option<u32>,
 }
 
+pub struct ReadOnlyGraph {
+    entities: Vec<EntityInput>,
+    relations: Vec<RelationInput>,
+}
+
 pub struct EntityInput {
     name: str,
     entity_type: str,
@@ -267,17 +272,15 @@ pub fn require_memory_directory(memory_file_path: str) needs { std.sys.Fs } fail
 }
 
 priv fn read_all_bytes_fd_sized(fd: std.os.Fd, hint: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
-    let cap = if hint > 0u64 { hint } else { 4096u64 }
+    // Leave 64 KiB of headroom past the stat size so the final EOF `read_some` does not trigger
+    // a 2x capacity reallocation of the entire file buffer.
+    let cap = if hint > 0u64 { hint + 65536u64 } else { 4096u64 }
     let buf = std.bytes.Bytes.with_capacity(cap)
-    let chunk_cap = if hint > 0u64 && hint < 65536u64 { hint + 64u64 } else { 65536u64 }
-    let chunk = std.bytes.Bytes.with_capacity(chunk_cap)
     loop {
-        chunk.clear()
-        let n = std.sys.Fs.read_some(fd, mut chunk)?
+        let n = std.sys.Fs.read_some(fd, mut buf)?
         if n == 0u64 {
             break
         }
-        buf.push_bytes(chunk.view_of())
     }
     buf
 }
@@ -304,28 +307,8 @@ priv fn copy_slice_to_vec(s: [u8]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Split raw file bytes strictly on LF (0x0A) before UTF-8 validation, so an invalid UTF-8 byte
-/// on one line affects only that line and never blocks the rest of the file.
-priv fn split_lf_bytes(raw: [u8]) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    let n = raw.len()
-    let start = 0u64
-    let i = 0u64
-    while i < n {
-        if raw[i] == 10u8 {
-            out.push(copy_slice_to_vec(raw[start..i]))
-            start = i + 1u64
-        }
-        i = i + 1u64
-    }
-    if start < n {
-        out.push(copy_slice_to_vec(raw[start..n]))
-    }
-    out
-}
-
-/// Strip one trailing CR (0x0D) from a valid entity/relation raw line so CRLF files normalize to
-/// LF on save while keeping every other byte (including \ud83d escapes) untouched.
+/// Strip one trailing CR (0x0D) from a valid entity/relation raw line slice so CRLF files
+/// normalize to LF on save while keeping every other byte (including \ud83d escapes) untouched.
 priv fn trim_trailing_cr(line: [u8]) -> Vec<u8> {
     let n = line.len()
     if n > 0u64 && line[n - 1u64] == 13u8 {
@@ -624,88 +607,93 @@ priv fn extract_raw_extras(bytes: [u8], skip1: str, skip2: str, skip3: str, skip
     out
 }
 
-priv fn dedup_object_entries(keys: [str], values: [std.json.Value]) -> Vec<(str, std.json.Value)> {
-    let out: Vec<(str, std.json.Value)> = []
-    let n = keys.len()
-    if n <= 8u64 {
-        // Fast path for ordinary 4-field entity/relation objects: avoids allocating a Map per line.
-        let i = 0u64
-        while i < n {
-            let k = keys[i]
-            let v = values[i].clone()
-            let found: Option<u64> = .None
-            let j = 0u64
-            while j < out.len() {
-                if out[j].0 == k {
-                    found = .Some(j)
-                    break
-                }
-                j = j + 1u64
-            }
-            match found {
-                .Some(p) => {
-                    try {
-                        let _ = std.Vec.replace(mut out, p, (k.clone(), move v))?
-                    } catch {
-                        std.NotFound { .. } => {},
-                    }
-                }
-                .None => out.push((k.clone(), move v)),
-            }
-            i = i + 1u64
-        }
-        return out
-    }
-    let index_by_key: Map<str, u64> = Map.new()
-    let i = 0u64
-    while i < n {
-        let k = keys[i]
-        let v = values[i].clone()
-        match index_by_key.lookup(k) {
-            .Some(p) => {
-                try {
-                    let _ = std.Vec.replace(mut out, p, (k.clone(), move v))?
-                } catch {
-                    std.NotFound { .. } => {},
-                }
-            }
-            .None => {
-                let p = out.len()
-                index_by_key.insert(k.clone(), p)
-                out.push((k.clone(), move v))
-            }
-        }
-        i = i + 1u64
-    }
-    out
-}
-
-priv fn find_entry(entries: [(str, std.json.Value)], key: str) -> Option<u64> {
-    let i = 0u64
-    while i < entries.len() {
-        if entries[i].0 == key {
+/// Return the index of the LAST occurrence of `key` in `keys` (matching JSON duplicate-key
+/// last-wins semantics without cloning any values or allocating a dedup table).
+priv fn find_last_key(keys: [str], key: str) -> Option<u64> {
+    let i = keys.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if keys[i] == key {
             return .Some(i)
         }
-        i = i + 1u64
     }
     .None
 }
 
-priv fn as_str_value(v: std.json.Value) -> Option<str> {
-    match v {
-        .Str { value } => .Some(value.clone()),
+priv fn has_extra_key(keys: [str], k1: str, k2: str, k3: str, k4: str) -> bool {
+    let i = 0u64
+    while i < keys.len() {
+        let k = keys[i]
+        if k != k1 && k != k2 && k != k3 && k != k4 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn is_blank_utf8_slice(line_slice: [u8]) -> bool {
+    let n = line_slice.len()
+    let i = 0u64
+    while i < n {
+        let b = line_slice[i]
+        if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 {
+            i = i + 1u64
+            continue
+        }
+        if b < 128u8 {
+            return false
+        }
+        // Non-ASCII byte (e.g. BOM or Unicode whitespace): check with str.trim().
+        let s = try {
+            std.text.from_utf8_slice(line_slice)?
+        } catch {
+            std.Malformed { .. } => return false,
+        }
+        return s.trim().is_empty()
+    }
+    true
+}
+
+priv fn decode_json_line_slice(line_slice: [u8]) -> std.json.Value fails { std.json.Bad } {
+    // Match JSON.parse: do NOT strip a leading UTF-8 BOM (BOM-prefixed lines are unreadable).
+    std.json.decode_bytes<std.json.Value>(line_slice)?
+}
+
+priv fn take_buf_value(mut values: buf<std.json.Value>, idx: u64) -> Option<std.json.Value> {
+    if idx >= std.buf.len(values) {
+        return .None
+    }
+    std.buf.push(mut values, std.json.Value.Null)
+    let last = std.buf.len(values) - 1u64
+    std.buf.swap(mut values, idx, last)
+    .Some(std.buf.pop(mut values))
+}
+
+priv fn take_str_value(mut values: buf<std.json.Value>, idx: u64) -> Option<str> {
+    let v = match take_buf_value(mut values, idx) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    match move v {
+        .Str { value } => .Some(move value),
         _ => .None,
     }
 }
 
-priv fn as_str_vec_value(v: std.json.Value) -> Option<Vec<str>> {
-    match v {
+priv fn take_str_vec_value(mut values: buf<std.json.Value>, idx: u64) -> Option<Vec<str>> {
+    let v = match take_buf_value(mut values, idx) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    match move v {
         .List { items } => {
-            let out: Vec<str> = []
+            let n = std.buf.len(items)
+            let out: Vec<str> = Vec.with_capacity(n)
             let i = 0u64
-            while i < items.len() {
-                match items[i] {
-                    .Str { value } => out.push(value.clone()),
+            while i < n {
+                match take_buf_value(mut items, i) {
+                    .Some(.Str { value }) => out.push(move value),
                     _ => return .None,
                 }
                 i = i + 1u64
@@ -724,6 +712,143 @@ priv fn emit_load_warning(msg: str, mut budget: WarnBudget) {
     )
 }
 
+/// Load the graph strictly for read-only tools (`read_graph`, `search_nodes`, `open_nodes`).
+/// Returns `ReadOnlyGraph`, which has no `raw_line`, `extras_raw`, or `unreadable` buffers
+/// and cannot be passed to `save_graph`. Walks the file buffer as slices with zero upfront
+/// line copying.
+priv fn load_graph_for_read(memory_file_path: str, mut warns: WarnBudget) -> ReadOnlyGraph needs { std.sys.Fs } fails { GraphError } {
+    let opened: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Fs.open(memory_file_path, .Read)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotDir {
+                require_memory_directory(memory_file_path)?
+                fail GraphError { message: "Could not open memory file ${memory_file_path}: ${kind.message()}" }
+            }
+            if kind is .NotFound {
+                require_memory_directory(memory_file_path)?
+                Option.None
+            } else {
+                fail GraphError { message: "Could not open memory file ${memory_file_path}: ${kind.message()}" }
+            }
+        }
+    }
+    let fd = match move opened {
+        .Some(f) => f,
+        .None => return ReadOnlyGraph { entities: [], relations: [] },
+    }
+    defer close_fd_quiet(move fd)
+
+    let st = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail GraphError { message: "Could not stat memory file ${memory_file_path}: ${kind.message()}" },
+    }
+    let raw = try {
+        read_all_bytes_fd_sized(fd, st.len)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail GraphError { message: "Could not read memory file ${memory_file_path}: ${kind.message()}" },
+    }
+
+    let entities: Vec<EntityInput> = []
+    let relations: Vec<RelationInput> = []
+    let raw_view = raw.view_of()
+    let total_len = raw_view.len()
+    let pos = 0u64
+
+    while pos < total_len {
+        let nl = std.bytes.find_byte(raw_view, pos, total_len, 10u8)
+        let line_slice = raw_view[pos..nl]
+        pos = if nl < total_len { nl + 1u64 } else { total_len }
+
+        let utf8_ok = try {
+            std.bytes.validate_utf8(line_slice)?
+            true
+        } catch {
+            std.Malformed { .. } => false,
+        }
+        if !utf8_ok {
+            emit_load_warning("Skipping non-UTF-8 line in memory file", mut warns)
+            continue
+        }
+        if is_blank_utf8_slice(line_slice) {
+            continue
+        }
+        let parsed = try {
+            decode_json_line_slice(line_slice)?
+        } catch {
+            std.json.Bad { .. } => {
+                emit_load_warning("Skipping malformed line in memory file", mut warns)
+                continue
+            }
+        }
+        let (keys, values) = match move parsed {
+            .Object { keys, values } => (move keys, move values),
+            _ => {
+                emit_load_warning("Skipping non-object line in memory file", mut warns)
+                continue
+            }
+        }
+        let keys_v = keys.view_of()
+        let rec_type = match find_last_key(keys_v, "type") {
+            .Some(idx) => take_str_value(mut values, idx) ?? "",
+            .None => "",
+        }
+        if rec_type == "entity" {
+            let name_opt: Option<str> = match find_last_key(keys_v, "name") {
+                .Some(idx) => take_str_value(mut values, idx),
+                .None => Option.None,
+            }
+            let type_opt: Option<str> = match find_last_key(keys_v, "entityType") {
+                .Some(idx) => take_str_value(mut values, idx),
+                .None => Option.None,
+            }
+            let obs_opt: Option<Vec<str>> = match find_last_key(keys_v, "observations") {
+                .Some(idx) => take_str_vec_value(mut values, idx),
+                .None => Option.None,
+            }
+            match (move name_opt, move type_opt, move obs_opt) {
+                (.Some(name), .Some(entity_type), .Some(observations)) => {
+                    entities.push(EntityInput {
+                        name: move name,
+                        entity_type: move entity_type,
+                        observations: move observations,
+                    })
+                }
+                _ => emit_load_warning("Skipping invalid entity in memory file", mut warns),
+            }
+        } else if rec_type == "relation" {
+            let from_opt: Option<str> = match find_last_key(keys_v, "from") {
+                .Some(idx) => take_str_value(mut values, idx),
+                .None => Option.None,
+            }
+            let to_opt: Option<str> = match find_last_key(keys_v, "to") {
+                .Some(idx) => take_str_value(mut values, idx),
+                .None => Option.None,
+            }
+            let rt_opt: Option<str> = match find_last_key(keys_v, "relationType") {
+                .Some(idx) => take_str_value(mut values, idx),
+                .None => Option.None,
+            }
+            match (move from_opt, move to_opt, move rt_opt) {
+                (.Some(from_s), .Some(to_s), .Some(rt_s)) => {
+                    relations.push(RelationInput {
+                        from: move from_s,
+                        to: move to_s,
+                        relation_type: move rt_s,
+                    })
+                }
+                _ => emit_load_warning("Skipping invalid relation in memory file", mut warns),
+            }
+        }
+    }
+
+    ReadOnlyGraph { entities: move entities, relations: move relations }
+}
+
+/// Load the full graph for mutating/saving operations, preserving exact raw line bytes,
+/// extra fields, and unreadable lines. Walks the file buffer as slices and copies a line
+/// only once when it must be kept (`raw_line` or `unreadable`).
 pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) -> LoadedGraph needs { std.sys.Fs } fails { GraphError } {
     let opened: Option<std.os.Fd> = try {
         Option.Some(std.sys.Fs.open(memory_file_path, .Read)?)
@@ -770,59 +895,68 @@ pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) 
     let entities: Vec<Entity> = []
     let relations: Vec<Relation> = []
     let unreadable: Vec<Vec<u8>> = []
-    let raw_lines = split_lf_bytes(raw.view_of())
+    let raw_view = raw.view_of()
+    let total_len = raw_view.len()
+    let pos = 0u64
 
-    for line_bytes in move raw_lines {
-        let line = try {
-            std.text.from_utf8_slice(line_bytes.view_of())?
+    while pos < total_len {
+        let nl = std.bytes.find_byte(raw_view, pos, total_len, 10u8)
+        let line_slice = raw_view[pos..nl]
+        pos = if nl < total_len { nl + 1u64 } else { total_len }
+
+        let utf8_ok = try {
+            std.bytes.validate_utf8(line_slice)?
+            true
         } catch {
-            std.Malformed { .. } => {
-                emit_load_warning("Skipping non-UTF-8 line in memory file", mut warns)
-                unreadable.push(move line_bytes)
-                continue
-            }
+            std.Malformed { .. } => false,
         }
-        if line.trim().is_empty() {
+        if !utf8_ok {
+            emit_load_warning("Skipping non-UTF-8 line in memory file", mut warns)
+            unreadable.push(copy_slice_to_vec(line_slice))
+            continue
+        }
+        if is_blank_utf8_slice(line_slice) {
             continue
         }
         let parsed = try {
-            std.json.decode<std.json.Value>(line)?
+            decode_json_line_slice(line_slice)?
         } catch {
             std.json.Bad { .. } => {
                 emit_load_warning("Skipping malformed line in memory file", mut warns)
-                unreadable.push(move line_bytes)
+                unreadable.push(copy_slice_to_vec(line_slice))
                 continue
             }
         }
-        let entries = match parsed {
-            .Object { keys, values } => dedup_object_entries(keys.view_of(), values.view_of()),
+        let (keys, values) = match move parsed {
+            .Object { keys, values } => (move keys, move values),
             _ => {
                 emit_load_warning("Skipping non-object line in memory file", mut warns)
-                unreadable.push(move line_bytes)
+                unreadable.push(copy_slice_to_vec(line_slice))
                 continue
             }
         }
-        let rec_type = match find_entry(entries.view_of(), "type") {
-            .Some(idx) => as_str_value(entries[idx].1) ?? "",
+        let keys_v = keys.view_of()
+        let rec_type = match find_last_key(keys_v, "type") {
+            .Some(idx) => take_str_value(mut values, idx) ?? "",
             .None => "",
         }
         if rec_type == "entity" {
-            let name_opt: Option<str> = match find_entry(entries.view_of(), "name") {
-                .Some(idx) => as_str_value(entries[idx].1),
+            let name_opt: Option<str> = match find_last_key(keys_v, "name") {
+                .Some(idx) => take_str_value(mut values, idx),
                 .None => Option.None,
             }
-            let type_opt: Option<str> = match find_entry(entries.view_of(), "entityType") {
-                .Some(idx) => as_str_value(entries[idx].1),
+            let type_opt: Option<str> = match find_last_key(keys_v, "entityType") {
+                .Some(idx) => take_str_value(mut values, idx),
                 .None => Option.None,
             }
-            let obs_opt: Option<Vec<str>> = match find_entry(entries.view_of(), "observations") {
-                .Some(idx) => as_str_vec_value(entries[idx].1),
+            let obs_opt: Option<Vec<str>> = match find_last_key(keys_v, "observations") {
+                .Some(idx) => take_str_vec_value(mut values, idx),
                 .None => Option.None,
             }
             match (move name_opt, move type_opt, move obs_opt) {
                 (.Some(name), .Some(entity_type), .Some(observations)) => {
-                    let clean_raw = trim_trailing_cr(line_bytes.view_of())
-                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if entries.len() > 4u64 {
+                    let clean_raw = trim_trailing_cr(line_slice)
+                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if has_extra_key(keys_v, "type", "name", "entityType", "observations") {
                         extract_raw_extras(clean_raw.view_of(), "type", "name", "entityType", "observations")
                     } else {
                         []
@@ -838,26 +972,26 @@ pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) 
                 }
                 _ => {
                     emit_load_warning("Skipping invalid entity in memory file", mut warns)
-                    unreadable.push(move line_bytes)
+                    unreadable.push(copy_slice_to_vec(line_slice))
                 }
             }
         } else if rec_type == "relation" {
-            let from_opt: Option<str> = match find_entry(entries.view_of(), "from") {
-                .Some(idx) => as_str_value(entries[idx].1),
+            let from_opt: Option<str> = match find_last_key(keys_v, "from") {
+                .Some(idx) => take_str_value(mut values, idx),
                 .None => Option.None,
             }
-            let to_opt: Option<str> = match find_entry(entries.view_of(), "to") {
-                .Some(idx) => as_str_value(entries[idx].1),
+            let to_opt: Option<str> = match find_last_key(keys_v, "to") {
+                .Some(idx) => take_str_value(mut values, idx),
                 .None => Option.None,
             }
-            let rt_opt: Option<str> = match find_entry(entries.view_of(), "relationType") {
-                .Some(idx) => as_str_value(entries[idx].1),
+            let rt_opt: Option<str> = match find_last_key(keys_v, "relationType") {
+                .Some(idx) => take_str_value(mut values, idx),
                 .None => Option.None,
             }
             match (move from_opt, move to_opt, move rt_opt) {
                 (.Some(from_s), .Some(to_s), .Some(rt_s)) => {
-                    let clean_raw = trim_trailing_cr(line_bytes.view_of())
-                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if entries.len() > 4u64 {
+                    let clean_raw = trim_trailing_cr(line_slice)
+                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if has_extra_key(keys_v, "type", "from", "to", "relationType") {
                         extract_raw_extras(clean_raw.view_of(), "type", "from", "to", "relationType")
                     } else {
                         []
@@ -873,11 +1007,11 @@ pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) 
                 }
                 _ => {
                     emit_load_warning("Skipping invalid relation in memory file", mut warns)
-                    unreadable.push(move line_bytes)
+                    unreadable.push(copy_slice_to_vec(line_slice))
                 }
             }
         } else {
-            unreadable.push(move line_bytes)
+            unreadable.push(copy_slice_to_vec(line_slice))
         }
     }
 
@@ -1432,15 +1566,15 @@ pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], st
     DeleteRelationsOutcome { deleted_count: deleted_count, requested: requested }
 }
 
-priv fn build_read_entities(entities: [Entity], observation_limit: Option<u64>) -> Vec<ReadEntity> {
+priv fn build_read_entities(move entities: Vec<EntityInput>, observation_limit: Option<u64>) -> Vec<ReadEntity> {
     let out: Vec<ReadEntity> = []
-    for e in entities {
+    for e in move entities {
         match observation_limit {
             .None => {
                 out.push(ReadEntity {
-                    name: e.name.clone(),
-                    entity_type: e.entity_type.clone(),
-                    observations: e.observations.clone(),
+                    name: move e.name,
+                    entity_type: move e.entity_type,
+                    observations: move e.observations,
                     observation_count: .None,
                 })
             }
@@ -1454,8 +1588,8 @@ priv fn build_read_entities(entities: [Entity], observation_limit: Option<u64>) 
                     i = i + 1u64
                 }
                 out.push(ReadEntity {
-                    name: e.name.clone(),
-                    entity_type: e.entity_type.clone(),
+                    name: move e.name,
+                    entity_type: move e.entity_type,
                     observations: move sliced,
                     observation_count: .Some(total),
                 })
@@ -1465,39 +1599,23 @@ priv fn build_read_entities(entities: [Entity], observation_limit: Option<u64>) 
     out
 }
 
-priv fn relations_touching(relations: [Relation], names: Set<str>) -> Vec<RelationInput> {
+priv fn relations_touching(move relations: Vec<RelationInput>, names: Set<str>) -> Vec<RelationInput> {
     let out: Vec<RelationInput> = []
-    for r in relations {
+    for r in move relations {
         if names.contains(r.from) || names.contains(r.to) {
-            out.push(RelationInput {
-                from: r.from.clone(),
-                to: r.to.clone(),
-                relation_type: r.relation_type.clone(),
-            })
+            out.push(move r)
         }
     }
     out
 }
 
-priv fn all_relations(relations: [Relation]) -> Vec<RelationInput> {
-    let out: Vec<RelationInput> = []
-    for r in relations {
-        out.push(RelationInput {
-            from: r.from.clone(),
-            to: r.to.clone(),
-            relation_type: r.relation_type.clone(),
-        })
-    }
-    out
-}
-
 pub fn op_read_graph(mut store: GraphStore, entity_types: Option<Vec<str>>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
     match entity_types {
         .None => {
             ReadGraphResult {
-                entities: build_read_entities(loaded.graph.entities.view_of(), observation_limit),
-                relations: all_relations(loaded.graph.relations.view_of()),
+                entities: build_read_entities(move loaded.entities, observation_limit),
+                relations: move loaded.relations,
             }
         }
         .Some(types) => {
@@ -1505,17 +1623,17 @@ pub fn op_read_graph(mut store: GraphStore, entity_types: Option<Vec<str>>, obse
             for t in types {
                 type_set.insert(t.clone())
             }
-            let kept: Vec<Entity> = []
+            let kept: Vec<EntityInput> = []
             let names: Set<str> = Set.new()
-            for e in move loaded.graph.entities {
+            for e in move loaded.entities {
                 if type_set.contains(e.entity_type) {
                     names.insert(e.name.clone())
                     kept.push(move e)
                 }
             }
             ReadGraphResult {
-                entities: build_read_entities(kept.view_of(), observation_limit),
-                relations: relations_touching(loaded.graph.relations.view_of(), names),
+                entities: build_read_entities(move kept, observation_limit),
+                relations: relations_touching(move loaded.relations, names),
             }
         }
     }
@@ -1570,11 +1688,11 @@ pub fn unicode_lower(s: str) -> str {
 }
 
 pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
     let q = unicode_lower(query)
-    let kept: Vec<Entity> = []
+    let kept: Vec<EntityInput> = []
     let names: Set<str> = Set.new()
-    for e in move loaded.graph.entities {
+    for e in move loaded.entities {
         if limit is .Some(lim) {
             if kept.len() >= lim {
                 break
@@ -1599,27 +1717,27 @@ pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, ob
         }
     }
     ReadGraphResult {
-        entities: build_read_entities(kept.view_of(), observation_limit),
-        relations: relations_touching(loaded.graph.relations.view_of(), names),
+        entities: build_read_entities(move kept, observation_limit),
+        relations: relations_touching(move loaded.relations, names),
     }
 }
 
 pub fn op_open_nodes(mut store: GraphStore, names_req: [str], observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
     let want: Set<str> = Set.new()
     for n in names_req {
         want.insert(n.clone())
     }
-    let kept: Vec<Entity> = []
+    let kept: Vec<EntityInput> = []
     let matched_names: Set<str> = Set.new()
-    for e in move loaded.graph.entities {
+    for e in move loaded.entities {
         if want.contains(e.name) {
             matched_names.insert(e.name.clone())
             kept.push(move e)
         }
     }
     ReadGraphResult {
-        entities: build_read_entities(kept.view_of(), observation_limit),
-        relations: relations_touching(loaded.graph.relations.view_of(), matched_names),
+        entities: build_read_entities(move kept, observation_limit),
+        relations: relations_touching(move loaded.relations, matched_names),
     }
 }
