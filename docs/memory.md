@@ -16,14 +16,26 @@ Resource:
 
 - `memory://knowledge-graph` (`resources/list` and `resources/read`, returning the full graph as formatted JSON).
 
+## Command line, environment, and build
+
+Command line:
+
+- `brisk-memory --file PATH`: path to the JSONL graph file. Wins over `MEMORY_FILE_PATH` when both are set, using the same `~` expansion, missing-folder check, and error rules.
+- `brisk-memory --version` (`-V`): prints version and official compatibility info.
+- Unknown options, missing values, and repeated options exit non-zero with a single usage line on stderr.
+
 Environment variables:
 
-- `MEMORY_FILE_PATH` (required): path to the JSONL graph file. Supports leading `~` (`~` and `~/...` on all platforms; `~\...` on Windows). Parent directory must already exist; missing directories fail with an error naming the folder and are never created.
+- `MEMORY_FILE_PATH` (required unless `--file PATH` is passed): path to the JSONL graph file. Supports leading `~` (`~` and `~/...` on all platforms; `~\...` on Windows). Parent directory must already exist; missing directories fail with an error naming the folder and are never created.
 - `MEMORY_MAX_ENTITIES`, `MEMORY_MAX_RELATIONS`, `MEMORY_MAX_FILE_BYTES` (optional): positive whole numbers (`1` to `9007199254740991`). Invalid values stop startup.
+
+Build requirement:
+
+- Set `BLOOD_CPU=generic` for shipped builds (for example, `BLOOD_CPU=generic BLOOD_JOBS=2 blood build -o target/brisk-memory.exe`). Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 
 ## Data safety, symlinks, and file locking
 
-- **Untouched records and unreadable lines preserved verbatim:** The file is split on byte `0x0A` before UTF-8 validation. Any line containing invalid UTF-8 bytes, malformed JSON, non-object JSON, unknown record types, invalid entity/relation shapes, or JSON nested deeper than `128` containers is kept verbatim as raw bytes and written back unchanged on every save while all other records remain readable and editable. Untouched valid entity and relation lines are also written back from their original bytes unchanged (preserving escapes such as lone UTF-16 surrogates `\ud83d` and exact numeric formatting). When an entity is edited in place (`add_observations` or `delete_observations`), its extra fields are written back from their original raw JSON slices unchanged.
+- **Untouched records and unreadable lines preserved verbatim:** The file is split on byte `0x0A` before UTF-8 validation. Any line containing invalid UTF-8 bytes, malformed JSON, non-object JSON, unknown record types, invalid entity/relation shapes, or JSON nested deeper than `128` containers is kept verbatim as raw bytes and written back unchanged on every save while all other records remain readable and editable. Untouched valid entity and relation lines are also written back from their original bytes unchanged (preserving escapes such as lone UTF-16 surrogates `\ud83d` and exact numeric formatting). When an entity is edited in place (`add_observations` or `delete_observations`), its extra fields keep both their raw key bytes and raw value slices verbatim (including distinct keys containing unpaired UTF-16 surrogates such as `"\ud83d"` and `"\ud83e"`).
 - **Safe atomic saving:** Writes go to an exclusive sibling temp file (`<file>.<32hex>.tmp`), flush with `SyncMode.Ordered`, verify temp file identity (`FileId`) before closing, and atomically rename over the target (retrying briefly on Windows when another process holds the target open). In a Windows stress test with 2 busy readers continuously calling `read_graph` on a 1,500-entity file while a writer runs 200 sequential saves, `brisk-memory` failed `0/200` writes with either Blood or official readers.
 - **Orphaned temp files after a hard kill:** If a process is hard-killed mid-save before the rename finishes, a `*.tmp` file can remain next to the memory file; it is safe to delete manually once no writer holds the lock.
 - **Permissions and read-only files:** Read-only targets are refused before replacement so they remain read-only and unchanged. On Linux and macOS, existing files retain their permission bits (`mode & 0o777`).
@@ -33,8 +45,8 @@ Environment variables:
 ## Differences from `@modelcontextprotocol/server-memory` 2.2.4
 
 1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-memory", "version": "0.1.0" }`, stderr logs `brisk-memory 0.1.0 running on stdio`, and `--version` prints `brisk-memory 0.1.0 (compatible with @modelcontextprotocol/server-memory 2.2.4)`.
-2. **`MEMORY_FILE_PATH` is required and legacy `memory.json` migration is omitted:** Starting without `MEMORY_FILE_PATH` exits nonzero with an explanatory stderr message instead of falling back to a package-directory `memory.jsonl` or migrating `memory.json`.
-3. **Relative `MEMORY_FILE_PATH` resolution:** A relative `MEMORY_FILE_PATH` resolves from the current working directory. The official server resolves it from its own package directory.
+2. **Explicit file path required and legacy `memory.json` migration is omitted:** Starting without `--file PATH` or `MEMORY_FILE_PATH` exits nonzero with an explanatory stderr message instead of falling back to a package-directory `memory.jsonl` or migrating `memory.json`.
+3. **Relative path resolution:** A relative path (via `--file PATH` or `MEMORY_FILE_PATH`) resolves from the current working directory. The official server resolves `MEMORY_FILE_PATH` from its own package directory.
 4. **Stdio transport only:** `--transport streamable-http` is not included.
 5. **No resource subscriptions:** `resources/list` and `resources/read` work for `memory://knowledge-graph`, while `resources/subscribe`, `resources/unsubscribe`, and `notifications/resources/updated` are omitted (Blood `mcp` 0.0.23 has no per-resource update notification API).
 6. **Supported MCP protocol versions:** Blood `mcp` 0.0.23 negotiates `2025-06-18`, `2025-11-25`, and `2026-07-28` (Brisk uses `2025-11-25`). Older protocol versions answered by the official server (`2024-11-05`, `2025-03-26`) are not supported.
@@ -64,13 +76,13 @@ Latency per call (median / p95):
 | Empty file: `read_graph` | 0.10 / 0.24 ms | 0.42 / 0.65 ms |
 | Empty file: `search_nodes` | 0.12 / 0.21 ms | 0.44 / 0.58 ms |
 | Empty file: `open_nodes` | 0.15 / 0.21 ms | 0.43 / 0.67 ms |
-| Small file: `create_entities` (300 saves) | 6.31 / 8.21 ms | 4.21 / 4.70 ms |
+| Small file: `create_entities` (300 saves, 4 alternating rounds from the same folder) | about 7 ms (up to 10 ms seen) | about 4 ms |
 | 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 33.11 / 47.75 ms | 39.78 / 58.24 ms |
 | 5.00 MiB file: `search_nodes(limit=10)` | 12.56 / 14.17 ms | 21.79 / 31.03 ms |
 | 5.00 MiB file: `open_nodes(1)` | 12.22 / 14.76 ms | 15.08 / 18.26 ms |
 | 5.00 MiB file: `add_observations` (lock + save) | 27.88 / 44.54 ms | 30.68 / 38.80 ms |
 
-Small-file saves take ~1.5–2.1 ms longer than the official server because `brisk-memory` flushes the temporary file to disk (`SyncMode.Ordered`) before renaming (the official server skips flushing and can lose the file in a power cut) and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
+Small-file saves take about 7 ms (up to 10 ms seen when run from a temporary folder) against about 4 ms for the official server, measured across four alternating rounds of 300 saves from the same folder, because `brisk-memory` flushes the temporary file to disk (`SyncMode.Ordered`) before renaming (the official server skips flushing and can lose the file in a power cut) and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
 
 ## Notices
 

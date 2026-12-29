@@ -879,7 +879,7 @@ priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails {
     for msg in move items {
         let frame = msg.bytes
         frame.push_byte(10u8)
-        std.sys.Stdio.write_out(frame.view_of())?
+        std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
     }
 }
 

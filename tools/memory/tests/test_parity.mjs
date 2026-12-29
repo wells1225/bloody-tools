@@ -175,7 +175,95 @@ try {
       p.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
       p.on("close", (code) => resolve({ code, stderr }));
     });
-    record("startup: missing MEMORY_FILE_PATH refused", noEnv.code !== 0 && noEnv.stderr.includes("MEMORY_FILE_PATH"), `code=${noEnv.code} stderr=${noEnv.stderr}`);
+    record(
+      "startup: missing --file and MEMORY_FILE_PATH refused",
+      noEnv.code !== 0 && noEnv.stderr.includes("--file") && noEnv.stderr.includes("MEMORY_FILE_PATH"),
+      `code=${noEnv.code} stderr=${noEnv.stderr}`
+    );
+
+    // CLI option validation: unknown option, missing value, repeated option
+    const badCliCases = [
+      ["unknown flag", ["--bogus"]],
+      ["positional arg", ["extra.jsonl"]],
+      ["missing --file value", ["--file"]],
+      ["empty --file value", ["--file", "   "]],
+      ["--file followed by --version", ["--file", "--version"]],
+      ["repeated --file", ["--file", path.join(tmpDir, "a.jsonl"), "--file", path.join(tmpDir, "b.jsonl")]],
+      ["repeated --version", ["--version", "--version"]],
+      ["repeated -V/--version", ["-V", "--version"]],
+      ["--file with --version", ["--file", path.join(tmpDir, "a.jsonl"), "--version"]],
+    ];
+    for (const [label, cliArgs] of badCliCases) {
+      const res = await new Promise((resolve) => {
+        const p = spawn(binPath, cliArgs, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        let stderr = "";
+        p.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+        p.on("close", (code) => resolve({ code, stderr: stderr.trim() }));
+      });
+      const lines = res.stderr.split(/\r?\n/).filter(Boolean);
+      record(
+        `startup CLI rejected: ${label}`,
+        res.code !== 0 && lines.length === 1 && res.stderr.includes("Usage:"),
+        `code=${res.code} stderr=${JSON.stringify(res.stderr)}`
+      );
+    }
+
+    // --file PATH works without MEMORY_FILE_PATH and overrides MEMORY_FILE_PATH when both are set
+    {
+      const cliWinFile = path.join(tmpDir, "cli-wins.jsonl");
+      const envLoserFile = path.join(tmpDir, "env-loser.jsonl");
+      const cliOnlyFile = path.join(tmpDir, "cli-only.jsonl");
+      const envNoPath = { ...process.env };
+      delete envNoPath.MEMORY_FILE_PATH;
+
+      const sCliOnly = startServer("blood-cli-only", binPath, ["--file", cliOnlyFile], envNoPath);
+      await sCliOnly.init();
+      const rOnly = await sCliOnly.call("create_entities", { entities: [{ name: "CliOnly", entityType: "t", observations: ["a"] }] });
+      await sCliOnly.close();
+      record(
+        "cli --file works without MEMORY_FILE_PATH",
+        !rOnly.result?.isError && fs.existsSync(cliOnlyFile) && fs.readFileSync(cliOnlyFile, "utf8").includes('"CliOnly"'),
+        JSON.stringify(rOnly)
+      );
+
+      const sCliWins = startServer("blood-cli-wins", binPath, ["--file", cliWinFile], { MEMORY_FILE_PATH: envLoserFile });
+      await sCliWins.init();
+      const rWin = await sCliWins.call("create_entities", { entities: [{ name: "CliWins", entityType: "t", observations: ["b"] }] });
+      await sCliWins.close();
+      record(
+        "cli --file overrides MEMORY_FILE_PATH",
+        !rWin.result?.isError && fs.existsSync(cliWinFile) && !fs.existsSync(envLoserFile),
+        `winExists=${fs.existsSync(cliWinFile)} loserExists=${fs.existsSync(envLoserFile)}`
+      );
+
+      // --file missing directory fails and does not create folder
+      const cliMissing = path.join(tmpDir, "no-such-cli-dir", "mem.jsonl");
+      const sCliMiss = startServer("blood-cli-miss", binPath, ["--file", cliMissing], envNoPath);
+      await sCliMiss.init();
+      const rMiss = await sCliMiss.call("read_graph", {});
+      await sCliMiss.close();
+      record(
+        "cli --file missing directory refused without creating folder",
+        rMiss.result?.isError === true && !fs.existsSync(path.dirname(cliMissing)),
+        JSON.stringify(rMiss)
+      );
+
+      // --file ~/... expands home directory
+      const cliFakeHome = fs.mkdtempSync(path.join(tmpDir, "cli-home-"));
+      const sCliTilde = startServer("blood-cli-tilde", binPath, ["--file", "~/cli-tilde.jsonl"], {
+        ...envNoPath,
+        USERPROFILE: cliFakeHome,
+        HOME: cliFakeHome,
+      });
+      await sCliTilde.init();
+      const rTilde = await sCliTilde.call("create_entities", { entities: [{ name: "CliHome", entityType: "t", observations: [] }] });
+      await sCliTilde.close();
+      record(
+        "cli --file expands ~",
+        !rTilde.result?.isError && fs.existsSync(path.join(cliFakeHome, "cli-tilde.jsonl")),
+        JSON.stringify(rTilde)
+      );
+    }
 
     for (const badVal of ["", "0", "-5", "abc", "1.5"]) {
       const rOff = await new Promise((resolve) => {

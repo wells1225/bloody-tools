@@ -18,7 +18,7 @@ pub struct Entity {
     name: str,
     entity_type: str,
     observations: Vec<str>,
-    extras_raw: Vec<(str, Vec<u8>)>,
+    extras_raw: Vec<(Vec<u8>, Vec<u8>)>,
     raw_line: Option<Vec<u8>>,
     dirty: bool,
 }
@@ -27,7 +27,7 @@ pub struct Relation {
     from: str,
     to: str,
     relation_type: str,
-    extras_raw: Vec<(str, Vec<u8>)>,
+    extras_raw: Vec<(Vec<u8>, Vec<u8>)>,
     raw_line: Option<Vec<u8>>,
     dirty: bool,
 }
@@ -159,7 +159,7 @@ pub fn expand_home(filepath: str) -> str needs { std.sys.Env } fails { GraphErro
         std.sys.Env.var("HOME") ?? ""
     }
     if home.is_empty() {
-        fail GraphError { message: "Cannot expand '~' in MEMORY_FILE_PATH: home directory environment variable is not set." }
+        fail GraphError { message: "Cannot expand '~' in memory file path: home directory environment variable is not set." }
     }
     if filepath == "~" {
         return home
@@ -416,10 +416,152 @@ priv fn skip_json_value(bytes: [u8], mut at: u64) -> bool {
     at > start
 }
 
-/// Extract top-level `(key, raw_value_bytes)` pairs from a valid JSON object line, deduplicating
-/// repeated keys (last wins, preserving first-seen key order) and skipping the 4 modeled keys.
-priv fn extract_raw_extras(bytes: [u8], skip1: str, skip2: str, skip3: str, skip4: str) -> Vec<(str, Vec<u8>)> {
-    let out: Vec<(str, Vec<u8>)> = []
+priv fn hex_nibble(b: u8) -> Option<u16> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u16())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u16())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u16())
+    } else {
+        .None
+    }
+}
+
+priv fn upper_hex_byte(nibble: u16) -> u8 {
+    if nibble < 10u16 { (48u16 + nibble).to_u8() } else { (55u16 + nibble).to_u8() }
+}
+
+/// Decode a valid quoted JSON string token into an injective canonical UTF-8 comparison key that
+/// preserves exact UTF-16 code unit identity, including distinct lone surrogates (`\ud83d` vs `\ud83e`).
+/// Literal backslashes are escaped as `\\` and unpaired surrogates as `\uXXXX` (uppercase hex).
+priv fn decode_json_key_canonical(raw_quoted: [u8]) -> Option<str> {
+    let n = raw_quoted.len()
+    if n < 2u64 || raw_quoted[0u64] != 34u8 || raw_quoted[n - 1u64] != 34u8 {
+        return .None
+    }
+    let units: Vec<u16> = []
+    let end = n - 1u64
+    let i = 1u64
+    while i < end {
+        let b = raw_quoted[i]
+        if b == 92u8 {
+            if i + 1u64 >= end {
+                return .None
+            }
+            let esc = raw_quoted[i + 1u64]
+            if esc == 34u8 {
+                units.push(34u16)
+                i = i + 2u64
+            } else if esc == 92u8 {
+                units.push(92u16)
+                i = i + 2u64
+            } else if esc == 47u8 {
+                units.push(47u16)
+                i = i + 2u64
+            } else if esc == 98u8 {
+                units.push(8u16)
+                i = i + 2u64
+            } else if esc == 102u8 {
+                units.push(12u16)
+                i = i + 2u64
+            } else if esc == 110u8 {
+                units.push(10u16)
+                i = i + 2u64
+            } else if esc == 114u8 {
+                units.push(13u16)
+                i = i + 2u64
+            } else if esc == 116u8 {
+                units.push(9u16)
+                i = i + 2u64
+            } else if esc == 117u8 {
+                if i + 6u64 > end {
+                    return .None
+                }
+                let .Some(h0) = hex_nibble(raw_quoted[i + 2u64]) else { return .None }
+                let .Some(h1) = hex_nibble(raw_quoted[i + 3u64]) else { return .None }
+                let .Some(h2) = hex_nibble(raw_quoted[i + 4u64]) else { return .None }
+                let .Some(h3) = hex_nibble(raw_quoted[i + 5u64]) else { return .None }
+                let cu = (h0 << 12u16) | (h1 << 8u16) | (h2 << 4u16) | h3
+                units.push(cu)
+                i = i + 6u64
+            } else {
+                return .None
+            }
+        } else if b < 128u8 {
+            units.push(b.to_u16())
+            i = i + 1u64
+        } else {
+            let run_start = i
+            while i < end && raw_quoted[i] >= 128u8 {
+                i = i + 1u64
+            }
+            let run_str = try {
+                std.text.from_utf8_slice(raw_quoted[run_start..i])?
+            } catch {
+                std.Malformed { .. } => return .None,
+            }
+            for cp in run_str.chars() {
+                if cp <= 0xFFFFu32 {
+                    units.push(cp.to_u16())
+                } else {
+                    let sub = cp - 0x10000u32
+                    units.push((0xD800u32 + (sub >> 10u32)).to_u16())
+                    units.push((0xDC00u32 + (sub & 0x3FFu32)).to_u16())
+                }
+            }
+        }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(units.len() * 2u64)
+    let j = 0u64
+    let ulen = units.len()
+    while j < ulen {
+        let u = units[j]
+        if u == 92u16 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+            j = j + 1u64
+        } else if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            if j + 1u64 < ulen && units[j + 1u64] >= 0xDC00u16 && units[j + 1u64] <= 0xDFFFu16 {
+                let hi = (u - 0xD800u16).to_u32()
+                let lo = (units[j + 1u64] - 0xDC00u16).to_u32()
+                push_utf8_scalar(mut out, 0x10000u32 + ((hi << 10u32) | lo))
+                j = j + 2u64
+            } else {
+                out.push_byte(92u8)
+                out.push_byte(117u8)
+                out.push_byte(upper_hex_byte((u >> 12u16) & 15u16))
+                out.push_byte(upper_hex_byte((u >> 8u16) & 15u16))
+                out.push_byte(upper_hex_byte((u >> 4u16) & 15u16))
+                out.push_byte(upper_hex_byte(u & 15u16))
+                j = j + 1u64
+            }
+        } else if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            out.push_byte(92u8)
+            out.push_byte(117u8)
+            out.push_byte(upper_hex_byte((u >> 12u16) & 15u16))
+            out.push_byte(upper_hex_byte((u >> 8u16) & 15u16))
+            out.push_byte(upper_hex_byte((u >> 4u16) & 15u16))
+            out.push_byte(upper_hex_byte(u & 15u16))
+            j = j + 1u64
+        } else {
+            push_utf8_scalar(mut out, u.to_u32())
+            j = j + 1u64
+        }
+    }
+    try {
+        .Some(out.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Extract top-level `(raw_quoted_key_bytes, raw_value_bytes)` pairs from a valid JSON object line,
+/// deduplicating repeated keys by exact UTF-16 key identity (last wins, preserving first-seen key
+/// order) and skipping the 4 modeled keys.
+priv fn extract_raw_extras(bytes: [u8], skip1: str, skip2: str, skip3: str, skip4: str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let out: Vec<(Vec<u8>, Vec<u8>)> = []
     let idx_by_key: Map<str, u64> = Map.new()
     let n = bytes.len()
     let at = 0u64
@@ -438,12 +580,8 @@ priv fn extract_raw_extras(bytes: [u8], skip1: str, skip2: str, skip3: str, skip
             break
         }
         let k_end = at
-        let key_str = try {
-            let k_txt = std.text.from_utf8_slice(bytes[k_start..k_end])?
-            std.json.decode<str>(k_txt)?
-        } catch {
-            std.Malformed { .. } => break,
-            std.json.Bad { .. } => break,
+        let .Some(key_canon) = decode_json_key_canonical(bytes[k_start..k_end]) else {
+            break
         }
         skip_json_ws(bytes, mut at)
         if at >= n || bytes[at] != 58u8 {
@@ -456,20 +594,21 @@ priv fn extract_raw_extras(bytes: [u8], skip1: str, skip2: str, skip3: str, skip
             break
         }
         let v_end = at
-        if key_str != skip1 && key_str != skip2 && key_str != skip3 && key_str != skip4 {
+        if key_canon != skip1 && key_canon != skip2 && key_canon != skip3 && key_canon != skip4 {
+            let raw_key = copy_slice_to_vec(bytes[k_start..k_end])
             let raw_val = copy_slice_to_vec(bytes[v_start..v_end])
-            match idx_by_key.lookup(key_str) {
+            match idx_by_key.lookup(key_canon) {
                 .Some(p) => {
                     try {
-                        let _ = std.Vec.replace(mut out, p, (key_str.clone(), move raw_val))?
+                        let _ = std.Vec.replace(mut out, p, (move raw_key, move raw_val))?
                     } catch {
                         std.NotFound { .. } => {},
                     }
                 }
                 .None => {
                     let p = out.len()
-                    idx_by_key.insert(key_str.clone(), p)
-                    out.push((key_str.clone(), move raw_val))
+                    idx_by_key.insert(move key_canon, p)
+                    out.push((move raw_key, move raw_val))
                 }
             }
         }
@@ -673,7 +812,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             match (move name_opt, move type_opt, move obs_opt) {
                 (.Some(name), .Some(entity_type), .Some(observations)) => {
                     let clean_raw = trim_trailing_cr(line_bytes.view_of())
-                    let extras_raw: Vec<(str, Vec<u8>)> = if entries.len() > 4u64 {
+                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if entries.len() > 4u64 {
                         extract_raw_extras(clean_raw.view_of(), "type", "name", "entityType", "observations")
                     } else {
                         []
@@ -708,7 +847,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str) -> LoadedGraph needs { 
             match (move from_opt, move to_opt, move rt_opt) {
                 (.Some(from_s), .Some(to_s), .Some(rt_s)) => {
                     let clean_raw = trim_trailing_cr(line_bytes.view_of())
-                    let extras_raw: Vec<(str, Vec<u8>)> = if entries.len() > 4u64 {
+                    let extras_raw: Vec<(Vec<u8>, Vec<u8>)> = if entries.len() > 4u64 {
                         extract_raw_extras(clean_raw.view_of(), "type", "from", "to", "relationType")
                     } else {
                         []
@@ -768,11 +907,11 @@ priv fn push_json_str_vec(mut out: std.bytes.Bytes, items: [str]) {
     out.push_byte(93u8) // ']'
 }
 
-priv fn push_extras_raw(mut out: std.bytes.Bytes, extras: [(str, Vec<u8>)]) {
+priv fn push_extras_raw(mut out: std.bytes.Bytes, extras: [(Vec<u8>, Vec<u8>)]) {
     let i = 0u64
     while i < extras.len() {
         out.push_byte(44u8) // ','
-        push_json_str(mut out, extras[i].0)
+        out.push_bytes(extras[i].0.view_of())
         out.push_byte(58u8) // ':'
         out.push_bytes(extras[i].1.view_of())
         i = i + 1u64

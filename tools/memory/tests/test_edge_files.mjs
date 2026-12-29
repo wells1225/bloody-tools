@@ -1,10 +1,11 @@
 // Edge-case file preservation tests:
 // 1. Kitchen-sink valid UTF-8 file (BOM, CRLF, no final newline, broken/unknown/invalid lines, extra fields, duplicate names)
 // 2. Single invalid UTF-8 line preserved verbatim as raw bytes while valid notes remain readable & editable
-// 3. Untouched records with lone surrogate escapes (\ud83d / \udc00) and extra-field lone surrogates preserved verbatim
+// 3. Untouched records with lone surrogate escapes (\ud83d / \udc00) and extra-field lone surrogates (values & keys) preserved verbatim
 // 4. Extra field nested > 128 levels preserved verbatim as unreadable line without blocking valid notes
 // 5. Read-only file refusal & attribute preservation
 // 6. Symlink behavior matching official 2.2.4
+// 7. Closed client stdout while replies are pending: file stays whole, no lock/tmp left, server exits cleanly on its own
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -167,21 +168,29 @@ try {
     console.log("PASS 2: Single invalid UTF-8 line kept verbatim as raw bytes while valid notes remain readable & editable");
   }
 
-  // 3. Lone surrogate escapes in untouched records & extra fields must survive untouched on disk
+  // 3. Lone surrogate escapes in untouched records, extra-field values, and extra-field keys (oddKey / twoOddKeys)
   {
     const fSur = path.join(tmpDir, "lone-surrogate.jsonl");
     const lineObs = '{"type":"entity","name":"SurObs","entityType":"t","observations":["x\\ud83dy"]}';
     const lineName = '{"type":"entity","name":"A\\udc00","entityType":"t","observations":["x"]}';
     const lineExtra = '{"type":"entity","name":"SurExtra","entityType":"t","observations":["x"],"note":"\\ud83d"}';
-    fs.writeFileSync(fSur, [lineObs, lineName, lineExtra].join("\n") + "\n", "utf8");
+    const lineOddKey = '{"type":"entity","name":"OddKey","entityType":"t","observations":["o"],"\\ud83d":1,"after":{"keep":[1,2]}}';
+    const lineTwoOddKeys = '{"type":"entity","name":"TwoOddKeys","entityType":"t","observations":["o"],"\\ud83d":1,"\\ud83e":2}';
+    fs.writeFileSync(fSur, [lineObs, lineName, lineExtra, lineOddKey, lineTwoOddKeys].join("\n") + "\n", "utf8");
 
     const bld = startServer("blood", binPath, [], fSur);
     await bld.init();
     // Touch an unrelated entity
     const w1 = await bld.call("create_entities", { entities: [{ name: "Unrelated", entityType: "t", observations: ["hi"] }] });
     assert.equal(w1.result?.isError ?? false, false);
-    // Edit SurExtra's observations -> its extra field "note":"\ud83d" must still survive verbatim!
-    const w2 = await bld.call("add_observations", { observations: [{ entityName: "SurExtra", contents: ["more"] }] });
+    // Edit SurExtra, OddKey, and TwoOddKeys -> extra-field values AND lone-surrogate keys must survive verbatim!
+    const w2 = await bld.call("add_observations", {
+      observations: [
+        { entityName: "SurExtra", contents: ["more"] },
+        { entityName: "OddKey", contents: ["new"] },
+        { entityName: "TwoOddKeys", contents: ["new"] },
+      ],
+    });
     assert.equal(w2.result?.isError ?? false, false);
     await bld.close();
 
@@ -190,10 +199,18 @@ try {
     assert(saved.includes(lineName), `Untouched loneSurrogateName line changed: ${saved.join("\n")}`);
     assert(
       saved.includes('{"type":"entity","name":"SurExtra","entityType":"t","observations":["x","more"],"note":"\\ud83d"}'),
-      `Extra field lone surrogate changed: ${saved.join("\n")}`
+      `Extra field lone surrogate value changed: ${saved.join("\n")}`
+    );
+    assert(
+      saved.includes('{"type":"entity","name":"OddKey","entityType":"t","observations":["o","new"],"\\ud83d":1,"after":{"keep":[1,2]}}'),
+      `oddKey extra field changed: ${saved.join("\n")}`
+    );
+    assert(
+      saved.includes('{"type":"entity","name":"TwoOddKeys","entityType":"t","observations":["o","new"],"\\ud83d":1,"\\ud83e":2}'),
+      `twoOddKeys extra fields changed or collapsed: ${saved.join("\n")}`
     );
     passed++;
-    console.log("PASS 3: Lone surrogate escapes preserved verbatim in untouched lines and in extra fields of edited entities");
+    console.log("PASS 3: Lone surrogate escapes preserved verbatim in untouched lines and in extra-field values & keys (oddKey, twoOddKeys)");
   }
 
   // 4. Deeply nested extra field (> 128 levels) preserved verbatim as unreadable while valid notes work
@@ -278,6 +295,92 @@ try {
       passed++;
       console.log(`PASS 6: Symlink read & save matched official (post-save isSymbolicLink=${fs.lstatSync(linkBld).isSymbolicLink()})`);
     }
+  }
+
+  // 7. Closed client stdout while replies are pending: file stays whole, no lock/tmp left, server exits cleanly by itself
+  {
+    const pipeDir = fs.mkdtempSync(path.join(tmpDir, "closed-out-"));
+    const fPipe = path.join(pipeDir, "mem.jsonl");
+    const seedLines = Array.from({ length: 160 }, (_, i) =>
+      JSON.stringify({ type: "entity", name: `Seed${i}`, entityType: "T", observations: ["x".repeat(400)] })
+    );
+    fs.writeFileSync(fPipe, seedLines.join("\n") + "\n", "utf8");
+
+    const p = spawn(binPath, ["--file", fPipe], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let initBuf = "";
+    let stderr = "";
+    p.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    p.stdin.on("error", () => {});
+
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`closed-out init timeout. stderr=${stderr}`)), 10_000);
+      t.unref();
+      const onData = (chunk) => {
+        initBuf += chunk;
+        if (initBuf.includes("\n")) {
+          clearTimeout(t);
+          p.stdout.off("data", onData);
+          resolve();
+        }
+      };
+      p.stdout.setEncoding("utf8").on("data", onData);
+      p.stdin.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "closed-out", version: "1" } },
+        }) + "\n"
+      );
+    });
+    p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+    // Queue a save + several large read_graph replies (~100 KiB each), keep stdin open, and close stdout immediately.
+    const batch = [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "create_entities", arguments: { entities: [{ name: "BeforePipeClose", entityType: "T", observations: ["whole"] }] } },
+      }),
+      ...Array.from({ length: 8 }, (_, k) =>
+        JSON.stringify({ jsonrpc: "2.0", id: 10 + k, method: "tools/call", params: { name: "read_graph", arguments: {} } })
+      ),
+    ].join("\n") + "\n";
+
+    const exitResult = new Promise((resolve) => {
+      const t = setTimeout(() => {
+        p.kill("SIGKILL");
+        resolve({ timedOut: true, code: null, signal: "SIGKILL" });
+      }, 8_000);
+      t.unref();
+      p.once("close", (code, signal) => {
+        clearTimeout(t);
+        resolve({ timedOut: false, code, signal });
+      });
+    });
+
+    p.stdin.write(batch);
+    p.stdout.destroy();
+
+    const exited = await exitResult;
+    p.stdin.destroy();
+    assert.equal(exited.timedOut, false, `Server hung instead of exiting on closed stdout. stderr=${stderr}`);
+    assert.equal(exited.signal, null, `Server terminated by signal ${exited.signal}`);
+    assert.equal(exited.code, 0, `Expected clean exit 0 on closed stdout, got code=${exited.code} stderr=${stderr}`);
+
+    const savedLines = fs.readFileSync(fPipe, "utf8").split("\n").filter(Boolean);
+    assert.equal(savedLines.length, 161, `Expected 161 whole lines after save, got ${savedLines.length}`);
+    const parsedNames = savedLines.map((l) => JSON.parse(l).name);
+    assert(parsedNames.includes("BeforePipeClose"), "Saved entity missing after closed-stdout exit");
+
+    const leftovers = fs.readdirSync(pipeDir).filter((n) => n !== "mem.jsonl");
+    assert.deepEqual(leftovers, [], `Leftover lock/temp files after closed stdout: ${leftovers.join(", ")}`);
+    passed++;
+    console.log("PASS 7: Closed client stdout exited cleanly (code=0), kept file whole (161/161 lines), and left 0 lock/tmp files");
   }
 
   console.log(`EDGE FILE TESTS PASSED (${passed} passed)`);

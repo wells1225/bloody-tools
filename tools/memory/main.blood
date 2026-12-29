@@ -1,9 +1,56 @@
 /// Entrypoint for brisk-memory: stdio MCP knowledge-graph server.
 namespace brisk_memory
 
+priv const USAGE: str = "Usage: brisk-memory [--file PATH] [--version]"
+
+priv enum CliAction {
+    Version,
+    Run { cli_file: Option<str> },
+    Error { message: str },
+}
+
+priv fn parse_cli_args(args: [str]) -> CliAction {
+    let show_version = false
+    let cli_file: Option<str> = .None
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--version" || arg == "-V" {
+            if show_version {
+                return .Error { message: "Repeated option '${arg}'. ${USAGE}" }
+            }
+            show_version = true
+            i = i + 1u64
+        } else if arg == "--file" {
+            if cli_file is .Some(_) {
+                return .Error { message: "Repeated option '--file'. ${USAGE}" }
+            }
+            if i + 1u64 >= args.len() {
+                return .Error { message: "Option '--file' requires a path. ${USAGE}" }
+            }
+            let val = args[i + 1u64]
+            if val.trim().is_empty() || val == "--file" || val == "--version" || val == "-V" {
+                return .Error { message: "Option '--file' requires a path. ${USAGE}" }
+            }
+            cli_file = .Some(val.clone())
+            i = i + 2u64
+        } else {
+            return .Error { message: "Unknown option '${arg}'. ${USAGE}" }
+        }
+    }
+    if show_version {
+        if cli_file is .Some(_) {
+            return .Error { message: "'--version' cannot be combined with '--file'. ${USAGE}" }
+        }
+        return .Version
+    }
+    .Run { cli_file: move cli_file }
+}
+
 priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
     try {
-        std.sys.Stdio.write_out("${s}\n")?
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
     } catch {
         std.sys.IoError { .. } => {},
     }
@@ -11,17 +58,27 @@ priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
 
 priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
     let args = std.os.args()
-    if args.len() > 0u64 && (args[0u64] == "--version" || args[0u64] == "-V") {
-        write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-memory ${COMPAT_OFFICIAL_VERSION})")
-        return 0u8
+    let cli_file = match parse_cli_args(args.view_of()) {
+        .Version => {
+            write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-memory ${COMPAT_OFFICIAL_VERSION})")
+            return 0u8
+        }
+        .Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1u8
+        }
+        .Run { cli_file } => cli_file,
     }
 
-    let raw_path = match std.sys.Env.var("MEMORY_FILE_PATH") {
-        .Some(v) => v,
-        .None => "",
+    let raw_path = match move cli_file {
+        .Some(p) => p,
+        .None => match std.sys.Env.var("MEMORY_FILE_PATH") {
+            .Some(v) => v,
+            .None => "",
+        },
     }
     if raw_path.trim().is_empty() {
-        std.sys.Stdio.eprintln("MEMORY_FILE_PATH is required. Set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
+        std.sys.Stdio.eprintln("A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).")
         return 1u8
     }
 
