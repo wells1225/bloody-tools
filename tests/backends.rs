@@ -2,171 +2,20 @@
 mod blood;
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/peer.rs"]
+mod fixture;
 #[path = "support/gateway.rs"]
 mod gateway;
 mod support;
+#[cfg(windows)]
+use fixture::hidden_console_with;
+use fixture::{event, peer};
 use serde_json::{Value, json};
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use support::{Fixture, bin};
-
-#[cfg(windows)]
-fn hidden_console_with(pid: u32) -> bool {
-    use windows_sys::Win32::{
-        System::Console::{GetConsoleProcessList, GetConsoleWindow},
-        UI::WindowsAndMessaging::IsWindowVisible,
-    };
-    let mut ids = [0; 8];
-    unsafe {
-        let count = GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) as usize;
-        let window = GetConsoleWindow();
-        count <= ids.len()
-            && ids[..count].contains(&pid)
-            && (window.is_null() || IsWindowVisible(window) == 0)
-    }
-}
-
-fn event(s: &str) {
-    writeln!(
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("events")
-            .unwrap(),
-        "{s}"
-    )
-    .unwrap();
-}
-
-fn peer() {
-    event("start");
-    let mode = fs::read_to_string("mode").unwrap_or_default();
-    #[cfg(windows)]
-    if let Some(pid) = mode.strip_prefix("share:") {
-        assert!(hidden_console_with(pid.parse().unwrap()));
-        event("shared");
-    }
-    let repo = if std::env::args().nth(1).as_deref() == Some("mcp") {
-        let args = std::env::args().skip(2).collect::<Vec<_>>();
-        assert_eq!(args.len(), 2);
-        assert_eq!(args[0], "--repo");
-        Some(args[1].clone())
-    } else {
-        None
-    };
-    for input in io::stdin().lock().lines() {
-        let message: Value = serde_json::from_str(&input.unwrap()).unwrap();
-        let id = &message["id"];
-        let result = match message["method"].as_str().unwrap() {
-            "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},
-                "serverInfo":{"name":if repo.is_some(){"repo-warden"}else if mode=="wrong"{"different"}else{"test-peer"},"version":"1.2"}}),
-            "notifications/initialized" => continue,
-            "tools/list" if mode == "heavy-pages" || mode == "large-pages" => {
-                let page = message["params"]["cursor"]
-                    .as_str()
-                    .unwrap_or("1")
-                    .parse::<usize>()
-                    .unwrap();
-                event(&format!("page {page}"));
-                let mut schema = json!({"type":"object"});
-                if mode == "heavy-pages" {
-                    schema["examples"] = Value::Array(vec![json!({"n":1}); 4000]);
-                } else {
-                    schema["description"] = "x".repeat(280_000).into();
-                }
-                let name = ["echo", "deny", "hang"][page - 1];
-                let mut reply = json!({"tools":[{"name":name,"inputSchema":schema}]});
-                if page < 3 {
-                    reply["nextCursor"] = (page + 1).to_string().into();
-                }
-                reply
-            }
-            "tools/list" if message["params"].get("cursor").is_none() => json!({"tools":[
-                {"name":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},
-                    "description":if mode=="changed"{"A new contract"}else{"Echo the input"}},
-                {"name":"unlisted","inputSchema":{"type":"object"}}],"nextCursor":"2"}),
-            "tools/list" => {
-                assert_eq!(message["params"]["cursor"], "2");
-                json!({"tools":[{"name":"deny","inputSchema":{"type":"object"}},
-                    {"name":"hang","inputSchema":{"type":"object"}}]})
-            }
-            "tools/call" => {
-                let name = message["params"]["name"].as_str().unwrap();
-                event(name);
-                match mode.as_str() {
-                    "heavy-reply" => {
-                        println!(
-                            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[],"structuredContent":{{"items":[{}0]}}}}}}"#,
-                            r#"{"n":1},"#.repeat(12_000)
-                        );
-                        continue;
-                    }
-                    "oversize" => {
-                        println!("{}", "x".repeat(1024 * 1024 + 10));
-                        continue;
-                    }
-                    "exit" => return,
-                    "changed-after" => {
-                        println!(
-                            "{}",
-                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
-                        );
-                        continue;
-                    }
-                    "wrong-id" => {
-                        println!("{}", json!({"jsonrpc":"2.0","id":222,"result":{}}));
-                        continue;
-                    }
-                    _ => {}
-                }
-                if name == "hang" {
-                    let mut cmd = Command::new(std::env::current_exe().unwrap());
-                    cmd.arg("--helper")
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null());
-                    #[cfg(windows)]
-                    {
-                        let pid = std::process::id();
-                        if !hidden_console_with(pid) {
-                            event("no hidden console to inherit");
-                            return;
-                        }
-                        cmd.arg(pid.to_string());
-                    }
-                    let mut helper = cmd.spawn().unwrap();
-                    let _ = helper.wait();
-                }
-                let value = if name == "deny" {
-                    "approval required"
-                } else {
-                    message["params"]["arguments"]["text"]
-                        .as_str()
-                        .unwrap_or("ok")
-                };
-                json!({"content":[{"type":"text","text":value}],"isError":name=="deny",
-                    "structuredContent":{"pid":std::process::id(),"repo":repo,
-                    "nodeCache":std::env::var("NODE_COMPILE_CACHE").ok(),
-                    "privateInherited":std::env::var_os("BRISK_PRIVATE_MARKER_TEST").is_some()}})
-            }
-            _ => panic!("Unexpected message"),
-        };
-        println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
-    }
-    if mode == "slow-exit" {
-        event("closing");
-        std::thread::sleep(Duration::from_secs(8));
-    }
-    if mode == "flush-cache"
-        && let Some(path) = std::env::var_os("NODE_COMPILE_CACHE")
-    {
-        std::thread::sleep(Duration::from_millis(300));
-        fs::write(std::path::Path::new(&path).join("marker"), "complete").unwrap();
-    }
-    event("stop");
-}
 
 fn trace(f: &Fixture) -> String {
     fs::read_to_string(f.0.path().join("events")).unwrap_or_default()
