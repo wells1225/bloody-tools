@@ -24,20 +24,20 @@ brisk-thinking --version
 
 Environment variables:
 
-- `MAX_THOUGHT_HISTORY` (optional): positive whole number (`1` to `9007199254740991`, default `1000`). Invalid values print one warning to stderr and fall back to `1000`.
+- `MAX_THOUGHT_HISTORY` (optional): positive whole number (`1` to `9007199254740991`, default `1000`). Invalid values fall back to `1000` and write one warning to stderr after the first reply has been flushed.
 - `DISABLE_THOUGHT_LOGGING` (optional): accepted and ignored (thought boxes are never written to stderr).
 
-Build shipped binaries with `BLOOD_CPU=generic` and `--release` (from `tools/thinking/`):
+Build shipped binaries with `BLOOD_CPU=generic` and `--release` (from `tools/`):
 
 ```sh
-BLOOD_CPU=generic BLOOD_JOBS=2 blood build --release -o ../../target/brisk-thinking.exe
+BLOOD_CPU=generic BLOOD_JOBS=2 blood build brisk_thinking.main --release -o ../target/brisk-thinking.exe
 ```
 
 Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 
 ## Differences from `@modelcontextprotocol/server-sequential-thinking` 2.2.2
 
-1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-thinking", "version": "0.1.0" }`, stderr logs `brisk-thinking 0.1.0 running on stdio`, and `--version` prints `brisk-thinking 0.1.0 (compatible with @modelcontextprotocol/server-sequential-thinking 2.2.2)`.
+1. **Server identity and quiet start:** `initialize` reports `serverInfo` `{ "name": "brisk-thinking", "version": "0.1.0" }`, and `--version` prints `brisk-thinking 0.1.0 (compatible with @modelcontextprotocol/server-sequential-thinking 2.2.2)`. Nothing is written to stderr on a healthy piped start (`brisk-thinking 0.1.0 running on stdio` is printed only when stderr is a terminal); startup warnings such as an invalid `MAX_THOUGHT_HISTORY` are written after the first reply has been flushed.
 2. **No thought-box logging to stderr:** Thought boxes are never drawn or logged to stderr, preventing private thought text from entering log files and preventing an unread stderr pipe from stalling the server. `DISABLE_THOUGHT_LOGGING` is accepted with no effect.
 3. **Stdio transport only:** `--transport stdio` (or `--transport=stdio`) is accepted; `--transport streamable-http` exits non-zero with an explanatory line on stderr. Unknown command-line flags are also refused with a short usage line and non-zero exit (the official server ignores unrelated flags).
 4. **No signal handler:** Because nothing is saved to disk, default OS signal handling stops the process immediately.
@@ -46,20 +46,31 @@ Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 7. **Unpaired UTF-16 surrogate escapes:** Unpaired `\uD800`..`\uDFFF` escapes in inbound JSON strings (such as a `branchId`) are replaced with `U+FFFD` (`\ufffd`) so the request receives a normal id-matched reply instead of an id-less parse error.
 8. **Lenient number forms omitted:** Single-element arrays such as `[3]` or `["3"]` (which JavaScript coerces via `Number([3]) === 3`) and sub-precision decimal strings that round to an integer in IEEE 754 `f64` (such as `"1.0000000000000000000001"` or `"0.99999999999999999999"`) are refused instead of coerced.
 9. **Validation error wording:** Bad calls return `isError: true` and leave history and branches unchanged, though the error text differs from Zod's messages.
-10. **Closed stdout exit code:** At normal end of input both servers exit `0`. When stdout is closed while replies are written, `brisk-thinking` exits cleanly with `0` on Windows, Linux, and macOS (including the macOS closed-socket `EINVAL` case from `F_SETNOSIGPIPE`), whereas the official Node server exits `1`.
+10. **Closed stdout exit code:** At normal end of input both servers exit `0`. When stdout fails on a write (any error other than `WouldBlock`), `brisk-thinking` exits quietly with `0`, whereas the official Node server exits `1`.
 
 ## Measured performance (Windows x64)
 
-Measured with `tools/thinking/tests/test_edge_and_perf.mjs`, alternating between `brisk-thinking` (generic `--release`, `678,400` bytes) and `@modelcontextprotocol/server-sequential-thinking` 2.2.2 started with plain `node` (`DISABLE_THOUGHT_LOGGING=true`). Memory is private memory of the process tree excluding `conhost.exe`; the memory saving comes from removing Node.js.
+Measured with `tools/thinking/tests/test_edge_and_perf.mjs`, alternating between `brisk-thinking.exe` (generic `--release`, `683,008` bytes) and `@modelcontextprotocol/server-sequential-thinking` 2.2.2 started with plain `node` (`DISABLE_THOUGHT_LOGGING=true`). Memory is private memory of the process tree excluding `conhost.exe` (with parent/child creation-time checking); the memory saving comes from removing Node.js.
 
 | Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
 | --- | ---: | ---: |
-| Ready (median of 3) | 13.3 ms | 179.8 ms |
-| Idle memory (10 s) | 2.14 MiB | 31.77 MiB |
-| 5,000 calls (total) | 0.15 s | 0.58 s |
-| Per-call latency (median / p95) | 0.025 / 0.062 ms | 0.087 / 0.225 ms |
-| Private memory after 5,000 calls | 2.18 MiB | 116.90 MiB |
-| After 1,500 thoughts x 100 KB (150 MB text) | 2.33 MiB | — |
+| Ready (median of 3) | 13.2 ms | 146.0 ms |
+| Idle memory (10 s) | 2.15 MiB | 31.74 MiB |
+| 5,000 calls (total) | 0.15 s | 0.50 s |
+| Per-call latency (median / p95) | 0.025 / 0.065 ms | 0.074 / 0.195 ms |
+| Private memory after 5,000 calls | 2.18 MiB | 117.21 MiB |
+| After 1,500 thoughts x 100 KB (150 MB text) | 2.34 MiB | — |
+
+## Measured performance (Linux x86-64 and macOS Apple silicon)
+
+Measured at commit `9bd4e7b`. Linux numbers are from Ubuntu 26.04.1 (Node 26.9.0, private memory); macOS numbers are from macOS 27.2.1 on Apple M4 Pro (Node 26.9.0, resident memory).
+
+| Metric | Linux (Ubuntu 26.04.1): ours / official | macOS 27.2.1 (Apple M4 Pro): ours / official |
+| --- | ---: | ---: |
+| Ready | 2.1 / 131.2 ms | 3.2 / 92.3 ms |
+| Idle memory | 0.72 / 34.21 MiB | 2.30 / 85.17 MiB |
+| After 5,000 calls | 0.76 / 100.64 MiB | 2.53 / 156.22 MiB |
+| Per-call latency | 0.034 / 0.089 ms | 0.017 / 0.035 ms |
 
 ## Credit and notices
 
