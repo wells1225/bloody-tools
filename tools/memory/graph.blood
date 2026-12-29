@@ -1659,9 +1659,9 @@ pub fn unicode_lower(s: str) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
 }
 
-/// Match one field against an already-lowered query (`q_bytes`, `q_is_ascii`), reusing the
-/// single caller-owned `scratch` buffer and linear-time `std.bytes.find` for both ASCII and
-/// non-ASCII fields (zero allocations per field and no quadratic backtracking on repeats).
+/// Match one field against an already-lowered query (`q_bytes`, `q_is_ascii`), using one
+/// reused `scratch` buffer and `std.bytes.find` for both ASCII and non-ASCII fields
+/// without allocating per field.
 priv fn field_matches_lower_query(field: str, q_bytes: [u8], q_is_ascii: bool, mut scratch: std.bytes.Bytes) -> bool {
     let q_len = q_bytes.len()
     if q_len == 0u64 {

@@ -88,47 +88,47 @@ Latency per call on Windows x64 (median / p95):
 | 5.00 MiB file: `open_nodes(1)` | 5.49 / 6.51 ms | 12.75 / 15.07 ms |
 | 5.00 MiB file: `add_observations` (lock + save) | 18.85 / 25.55 ms | 26.98 / 35.82 ms |
 
-On the 5.00 MiB file, reading lines as slices without keeping save-only copies on read-only tools also lowered single-call peak private memory (`PeakPagefileUsage`) on Windows from `21.94` to `15.94 MiB` (`read_graph`), `19.53` to `16.09 MiB` (`search_nodes`), `19.50` to `15.92 MiB` (`open_nodes`), and `24.02` to `23.07 MiB` (`add_observations`). `search_nodes` lowers each field into one reused buffer and runs the same linear-time substring search for both ASCII and non-ASCII text.
+On the 5.00 MiB file, reading lines as slices without keeping save-only copies on read-only tools also lowered single-call peak private memory (`PeakPagefileUsage`) on Windows from `21.94` to `15.94 MiB` (`read_graph`), `19.53` to `16.09 MiB` (`search_nodes`), `19.50` to `15.92 MiB` (`open_nodes`), and `24.02` to `23.07 MiB` (`add_observations`). `search_nodes` uses one reused buffer and `std.bytes.find` for both ASCII and non-ASCII text. Two made-up patterns stay slower than the official server: "b first" (1,000 `b` + `a` searched in a long run of `b`) takes `21.3` vs `11.1 ms` on Linux and `4.2` vs `3.4 ms` on macOS, and "ab repeated" (500 `ab` + `aa`) takes `24.7` vs `18.8 ms` on Linux and `6.4` vs `4.7 ms` on macOS.
 
-Small-file saves take longer on Windows (`6.00` vs `3.69 ms`) and macOS (`1.32` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the target file so a power cut cannot leave an empty notes file (the official server skips flushing), and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
+Small-file saves take longer on Windows (`6.00` vs `3.69 ms`) and macOS (`1.34` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the target file so a power cut cannot leave an empty notes file (the official server skips flushing), and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
 
 ## Measured performance (Linux x86-64)
 
-Measured on Ubuntu x86-64 with Node 26.9.0 at commit `3b7e22b` (**private memory**). `read_graph` on the 5 MB file is equal to the official server on Linux (`52.22` vs `51.06 ms`), not faster. Full-scan search after the search change (`9feffd8`) is not measured yet on Linux.
+Measured with `tools/memory/tests/test_perf.mjs` on Ubuntu x86-64 with Node 26.9.0 at commit `311af1a` (program from `9feffd8`, **private memory**). `read_graph` on the 5 MB file is equal to the official server (`51.85` vs `51.69 ms`), not faster. The official full search took `18.5 ms` in an earlier run on the same machine, so the lead there is small. The files were in a folder held in RAM, so save times leave out real disk time.
 
 | Metric | `brisk-memory` | Official 2.2.4 (plain `node`) |
 | --- | ---: | ---: |
-| Ready | 2.4 ms | 135.1 ms |
-| Idle memory (private) | 0.15 MiB | 34.27 MiB |
-| After 5,000 calls (private) | 0.16 MiB | 79.22 MiB |
-| With 5 MB file loaded (private) | 1.94 MiB | 283.41 MiB |
-| Small save | 0.34 ms | 0.93 ms |
-| 5 MB file: `read_graph` | 52.22 ms | 51.06 ms |
-| 5 MB file: `search(lim=10, early)` | 16.43 ms | 21.53 ms |
-| 5 MB file: `search(full, 1 hit end)` | not measured yet | not measured yet |
-| 5 MB file: `search(full, no hit)` | not measured yet | not measured yet |
-| 5 MB file: `open_nodes` | 15.01 ms | 16.55 ms |
-| 5 MB file: `add_observations` | 30.43 ms | 32.71 ms |
+| Ready | 2.4 ms | 134.0 ms |
+| Idle memory (private) | 0.16 MiB | 34.64 MiB |
+| After 5,000 calls (private) | 0.17 MiB | 76.56 MiB |
+| With 5 MB file loaded (private, from `3b7e22b`) | 1.94 MiB | 283.41 MiB |
+| Small save | 0.33 ms | 0.97 ms |
+| 5 MB file: `read_graph` | 51.85 ms | 51.69 ms |
+| 5 MB file: `search(lim=10, early)` | 15.50 ms | 18.15 ms |
+| 5 MB file: `search(full, 1 hit end)` | 19.36 ms | 23.19 ms |
+| 5 MB file: `search(full, no hit)` | 18.18 ms | 22.15 ms |
+| 5 MB file: `open_nodes` | 14.67 ms | 16.60 ms |
+| 5 MB file: `add_observations` | 29.27 ms | 32.85 ms |
 
 ## Measured performance (macOS arm64)
 
-Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3b7e22b` (**resident memory**, not directly comparable to the private-memory tables above). The macOS binary requires macOS 15. Full-scan search after the search change (`9feffd8`) is not measured yet on macOS.
+Measured with `tools/memory/tests/test_perf.mjs` on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `311af1a` (program from `9feffd8`, **resident memory**, not directly comparable to the private-memory tables above). The macOS binary requires macOS 15.
 
 | Metric | `brisk-memory` | Official 2.2.4 (plain `node`) | Official 2.2.4 (`npx`) |
 | --- | ---: | ---: | ---: |
-| Ready | 2.4 ms | 69.0 ms | 401.4 ms |
-| Idle memory (resident) | 2.86 MiB | 87.11 MiB | 250.08 MiB |
-| After 5,000 calls (resident) | 3.02 MiB | 125.73 MiB | — |
-| With 5 MB file loaded (resident) | 31.08 MiB | 324.09 MiB | — |
-| Small save | 1.32 ms | 0.69 ms | — |
-| 5 MB file: `read_graph` | 16.31 ms | 19.04 ms | — |
-| 5 MB file: `search(lim=10, early)` | 3.85 ms | 10.79 ms | — |
-| 5 MB file: `search(full, 1 hit end)` | not measured yet | not measured yet | — |
-| 5 MB file: `search(full, no hit)` | not measured yet | not measured yet | — |
-| 5 MB file: `open_nodes` | 3.36 ms | 7.56 ms | — |
-| 5 MB file: `add_observations` | 7.29 ms | 12.32 ms | — |
+| Ready | 2.3 ms | 68.8 ms | 469.8 ms |
+| Idle memory (resident) | 2.92 MiB | 86.61 MiB | 249.83 MiB |
+| After 5,000 calls (resident) | 3.06 MiB | 131.91 MiB | — |
+| With 5 MB file loaded (resident, from `3b7e22b`) | 31.08 MiB | 324.09 MiB | — |
+| Small save | 1.34 ms | 0.69 ms | — |
+| 5 MB file: `read_graph` | 16.66 ms | 18.51 ms | — |
+| 5 MB file: `search(lim=10, early)` | 3.36 ms | 8.54 ms | — |
+| 5 MB file: `search(full, 1 hit end)` | 5.61 ms | 10.62 ms | — |
+| 5 MB file: `search(full, no hit)` | 5.44 ms | 8.90 ms | — |
+| 5 MB file: `open_nodes` | 3.30 ms | 7.55 ms | — |
+| 5 MB file: `add_observations` | 7.20 ms | 13.54 ms | — |
 
-Small saves take a little longer on macOS (`1.32` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the file so a power cut cannot leave an empty notes file, while the official server does not flush.
+Small saves take a little longer on macOS (`1.34` vs `0.69 ms`) because `brisk-memory` flushes each save to disk (`Fs.sync(fd, .Ordered)`, `F_BARRIERFSYNC` on macOS) before replacing the file so a power cut cannot leave an empty notes file, while the official server does not flush.
 
 ## Notices
 
