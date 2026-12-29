@@ -1,0 +1,122 @@
+/// Cross-platform table tests for POSIX local-timezone selection (no root or symlinks required).
+/// Derived directly from tzlocal/unix.py + tzlocal/utils.py (matching review-tests/zonepick.py),
+/// with the two intentional differences: unknown names are ignored and a nameless copied
+/// /etc/localtime falls back to UTC.
+namespace brisk_time
+
+priv fn opt_link(name: Option<str>) -> Option<str> {
+    match name {
+        .Some(z) => .Some("/usr/share/zoneinfo/${z}"),
+        .None => .None,
+    }
+}
+
+test "choose_posix_local_timezone matches tzlocal zonepick table" {
+    // 1. Stale /etc/timezone disagrees with /etc/localtime -> /etc/localtime wins
+    assert choose_posix_local_timezone(.None, .None, .Some("Europe/London\n"), opt_link(.Some("America/Denver")), .None) == "America/Denver"
+    // 2. Same zone in both -> that zone
+    assert choose_posix_local_timezone(.None, .None, .Some("America/Denver\n"), opt_link(.Some("America/Denver")), .None) == "America/Denver"
+    // 3. Alias in /etc/timezone, canonical in /etc/localtime (same embedded zone data) -> file name wins
+    assert choose_posix_local_timezone(.None, .None, .Some("US/Pacific\n"), opt_link(.Some("America/Los_Angeles")), .None) == "US/Pacific"
+    // 4. Canonical in /etc/timezone, alias in /etc/localtime (same embedded zone data) -> file name wins
+    assert choose_posix_local_timezone(.None, .None, .Some("America/Los_Angeles\n"), opt_link(.Some("US/Pacific")), .None) == "America/Los_Angeles"
+    // 5. Only /etc/timezone
+    assert choose_posix_local_timezone(.None, .None, .Some("Asia/Tokyo\n"), .None, .None) == "Asia/Tokyo"
+    // 6. Only /etc/localtime
+    assert choose_posix_local_timezone(.None, .None, .None, opt_link(.Some("Asia/Tokyo")), .None) == "Asia/Tokyo"
+    // 7. Neither -> UTC
+    assert choose_posix_local_timezone(.None, .None, .None, .None, .None) == "UTC"
+    // 8. Empty /etc/timezone file -> /etc/localtime
+    assert choose_posix_local_timezone(.None, .None, .Some("\n"), opt_link(.Some("Asia/Tokyo")), .None) == "Asia/Tokyo"
+    // 9. Comment line before zone
+    assert choose_posix_local_timezone(.None, .None, .Some("# set by installer\nAsia/Tokyo\n"), .None, .None) == "Asia/Tokyo"
+    // 10. Two lines in /etc/timezone -> last line wins
+    assert choose_posix_local_timezone(.None, .None, .Some("Europe/London\nAsia/Tokyo\n"), .None, .None) == "Asia/Tokyo"
+    // 11. Trailing inline comment after space
+    assert choose_posix_local_timezone(.None, .None, .Some("Asia/Tokyo # home\n"), .None, .None) == "Asia/Tokyo"
+    // 12. Unknown name in /etc/timezone with valid /etc/localtime -> /etc/localtime wins
+    assert choose_posix_local_timezone(.None, .None, .Some("Nope/Zone\n"), opt_link(.Some("Asia/Tokyo")), .None) == "Asia/Tokyo"
+    // 13. Unknown name only -> ignored, falls back to UTC (intentional difference from tzlocal)
+    assert choose_posix_local_timezone(.None, .None, .Some("Nope/Zone\n"), .None, .None) == "UTC"
+    // 14. Space in name ("America/New York" cuts at space -> "America/New" unknown) -> UTC
+    assert choose_posix_local_timezone(.None, .None, .Some("America/New York\n"), .None, .None) == "UTC"
+    // 15. CRLF line ending in /etc/timezone
+    assert choose_posix_local_timezone(.None, .None, .Some("Asia/Tokyo\r\n"), .None, .None) == "Asia/Tokyo"
+}
+
+test "choose_posix_local_timezone resolved path, TZ paths, and copied localtime" {
+    // Fully resolved path wins over plain link target (Linux and macOS)
+    assert choose_posix_local_timezone(
+        .None,
+        .None,
+        .None,
+        .Some("/usr/share/zoneinfo/America/Los_Angeles"),
+        .Some("../usr/share/zoneinfo/US/Pacific"),
+    ) == "America/Los_Angeles"
+
+    // Plain link target used as fallback when resolved path has no zone name
+    assert choose_posix_local_timezone(
+        .None,
+        .None,
+        .None,
+        .Some("/etc/localtime"),
+        .Some("../usr/share/zoneinfo/Europe/Berlin"),
+    ) == "Europe/Berlin"
+
+    // Copied /etc/localtime with no zone name -> UTC (intentional difference from tzlocal)
+    assert choose_posix_local_timezone(
+        .None,
+        .None,
+        .None,
+        .Some("/etc/localtime"),
+        .None,
+    ) == "UTC"
+
+    // macOS /var/db/timezone/zoneinfo/... path
+    assert choose_posix_local_timezone(
+        .None,
+        .None,
+        .None,
+        .Some("/var/db/timezone/zoneinfo/America/Argentina/Buenos_Aires"),
+        .None,
+    ) == "America/Argentina/Buenos_Aires"
+
+    // TZ direct name, leading ':', and EST5EDT
+    assert choose_posix_local_timezone(.Some("Asia/Tokyo"), .None, .Some("UTC\n"), opt_link(.Some("UTC")), .None) == "Asia/Tokyo"
+    assert choose_posix_local_timezone(.Some(":Europe/Paris"), .None, .Some("UTC\n"), opt_link(.Some("UTC")), .None) == "Europe/Paris"
+    assert choose_posix_local_timezone(.Some("EST5EDT"), .None, .Some("UTC\n"), opt_link(.Some("UTC")), .None) == "EST5EDT"
+
+    // TZ absolute path (existing -> resolved path used), with and without leading ':'
+    assert choose_posix_local_timezone(
+        .Some("/usr/share/zoneinfo/Asia/Tokyo"),
+        .Some("/usr/share/zoneinfo/Asia/Tokyo"),
+        .Some("UTC\n"),
+        opt_link(.Some("UTC")),
+        .None,
+    ) == "Asia/Tokyo"
+    assert choose_posix_local_timezone(
+        .Some(":/usr/share/zoneinfo/Asia/Tokyo"),
+        .Some("/usr/share/zoneinfo/Asia/Tokyo"),
+        .Some("UTC\n"),
+        opt_link(.Some("UTC")),
+        .None,
+    ) == "Asia/Tokyo"
+
+    // TZ absolute path pointing to nonexistent file (tz_env_resolved is None) -> ignored
+    assert choose_posix_local_timezone(
+        .Some("/usr/share/zoneinfo/Asia/Tokyo"),
+        .None,
+        .Some("America/Denver\n"),
+        opt_link(.Some("America/Denver")),
+        .None,
+    ) == "America/Denver"
+
+    // Unknown TZ name -> ignored, falls back to localtime
+    assert choose_posix_local_timezone(
+        .Some("Nope/Zone"),
+        .None,
+        .None,
+        opt_link(.Some("Europe/London")),
+        .None,
+    ) == "Europe/London"
+}

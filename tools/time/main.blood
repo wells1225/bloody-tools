@@ -254,7 +254,6 @@ priv fn parse_strict_nonneg_int(b: [u8], mut at: u64, field_name: str) -> Strict
     if at >= b.len() {
         fail BadArgs { message: "${field_name}: Input should be a valid integer" }
     }
-    let start = at
     let neg = false
     if b[at] == 45u8 {
         neg = true
@@ -288,7 +287,6 @@ priv fn parse_strict_nonneg_int(b: [u8], mut at: u64, field_name: str) -> Strict
     if neg && nonzero {
         fail BadArgs { message: "${field_name}: Input should be greater than or equal to 0" }
     }
-    let _ = start
     StrictUInt { value: val, overflowed: overflowed }
 }
 

@@ -955,6 +955,13 @@ pub fn run_convert_time(
     date_opt: Option<str>,
     now_utc_sec: i64,
 ) -> str fails { ToolFail } {
+    // Match official server.py check order: require(source), require(target), then zone lookups.
+    if source_tz.len() == 0u64 {
+        fail ToolFail { message: "Missing required argument: source_timezone" }
+    }
+    if target_tz.len() == 0u64 {
+        fail ToolFail { message: "Missing required argument: target_timezone" }
+    }
     let src_id = lookup_required_tz("source_timezone", source_tz)?
     let tgt_id = lookup_required_tz("target_timezone", target_tz)?
     let pt = parse_time_str(time_str)?

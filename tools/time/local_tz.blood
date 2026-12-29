@@ -1,6 +1,8 @@
 /// Best-effort local IANA timezone detection when --local-timezone is omitted.
-/// Order: TZ env var -> Windows GetDynamicTimeZoneInformation + win_tz ->
-/// Linux /etc/timezone then /etc/localtime symlink -> macOS /etc/localtime symlink -> UTC.
+/// Order: TZ env var (name or existing absolute path on POSIX) ->
+/// Windows GetDynamicTimeZoneInformation + win_tz ->
+/// Linux /etc/timezone reconciled with /etc/localtime (resolved path first, link second) ->
+/// macOS /etc/localtime (resolved path first, link second) -> UTC.
 /// Never fails startup due to a host setting.
 namespace brisk_time
 
@@ -21,7 +23,6 @@ priv fn decode_utf16le_z(buf: [u8], byte_offset: u64, max_u16: u64) -> str {
         if cu == 0u16 {
             break
         }
-        // Windows TimeZoneKeyName / StandardName keys in CLDR win_tz are ASCII (or BMP).
         if cu < 0x80u16 {
             out.push_byte(cu.to_u8())
         } else if cu < 0x800u16 {
@@ -65,110 +66,175 @@ priv fn detect_windows_tz() -> Option<str> needs { WinTz } {
     .None
 }
 
-priv fn extract_after_marker(path: str, marker: str) -> Option<str> {
-    let pb: [u8] = path
-    let mb: [u8] = marker
-    if mb.len() == 0u64 || pb.len() <= mb.len() {
-        return .None
-    }
-    let last_pos: Option<u64> = .None
+/// Extract the longest known IANA zone name suffix after any '/' in `path`
+/// (matching tzlocal unix.py and utils.py).
+pub fn extract_zone_from_path(path: str) -> Option<str> {
+    let b: [u8] = path
     let i = 0u64
-    while i + mb.len() <= pb.len() {
-        let matched = true
-        let j = 0u64
-        while j < mb.len() {
-            if pb[i + j] != mb[j] {
-                matched = false
-                break
+    while i < b.len() {
+        if b[i] == 47u8 && i + 1u64 < b.len() {
+            let cand = path[i + 1u64..b.len()]
+            if find_zone_id(cand) is .Some(_) {
+                return .Some(cand.clone())
             }
-            j = j + 1u64
-        }
-        if matched {
-            last_pos = .Some(i + mb.len())
         }
         i = i + 1u64
     }
-    let .Some(start) = last_pos else { return .None }
-    if start >= pb.len() {
+    .None
+}
+
+priv fn is_etc_tz_trim_byte(c: u8) -> bool {
+    c == 47u8 || c == 32u8 || c == 9u8 || c == 13u8 || c == 10u8
+}
+
+/// Parse `/etc/timezone` text as tzlocal does: strip leading/trailing "/ \t\r\n",
+/// for each line cut at the first space, then at '#', skip empty lines, last line wins.
+/// Unknown IANA names are ignored (returning None).
+pub fn parse_etc_timezone_text(raw: str) -> Option<str> {
+    let b: [u8] = raw
+    let start = 0u64
+    let end = b.len()
+    while start < end && is_etc_tz_trim_byte(b[start]) {
+        start = start + 1u64
+    }
+    while end > start && is_etc_tz_trim_byte(b[end - 1u64]) {
+        end = end - 1u64
+    }
+    if start >= end {
         return .None
     }
-    .Some(path[start..path.len()].clone())
+
+    let last_valid: Option<str> = .None
+    let pos = start
+    while pos < end {
+        let line_start = pos
+        while pos < end && b[pos] != 10u8 {
+            pos = pos + 1u64
+        }
+        let line_end = pos
+        if pos < end && b[pos] == 10u8 {
+            pos = pos + 1u64
+        }
+        if line_end > line_start && b[line_end - 1u64] == 13u8 {
+            line_end = line_end - 1u64
+        }
+        // Cut at first space (' ').
+        let cut = line_start
+        while cut < line_end && b[cut] != 32u8 {
+            cut = cut + 1u64
+        }
+        // Cut at first '#'.
+        let cut2 = line_start
+        while cut2 < cut && b[cut2] != 35u8 {
+            cut2 = cut2 + 1u64
+        }
+        if cut2 > line_start {
+            last_valid = .Some(raw[line_start..cut2].clone())
+        }
+    }
+
+    let .Some(name) = move last_valid else {
+        return .None
+    }
+    if find_zone_id(name) is .Some(_) {
+        .Some(move name)
+    } else {
+        .None
+    }
 }
 
-priv fn match_zoneinfo_path(target: str) -> Option<str> {
-    let cand_opt: Option<str> = match extract_after_marker(target, "zoneinfo/") {
-        .Some(c) => .Some(move c),
-        .None => extract_after_marker(target, "zoneinfo.default/"),
+priv fn strip_leading_colon(s: str) -> str {
+    if s.starts_with(":") {
+        s[1u64..s.len()].clone()
+    } else {
+        s.clone()
     }
-    let .Some(cand) = move cand_opt else { return .None }
-    if find_zone_id(cand) is .Some(_) {
-        return .Some(move cand)
-    }
-    if cand.starts_with("posix/") {
-        let sub = cand[6u64..cand.len()]
-        if find_zone_id(sub) is .Some(_) {
-            return .Some(sub.clone())
-        }
-    }
-    if cand.starts_with("right/") {
-        let sub = cand[6u64..cand.len()]
-        if find_zone_id(sub) is .Some(_) {
-            return .Some(sub.clone())
-        }
-    }
-    .None
 }
 
-priv fn detect_localtime_link() -> Option<str> needs { std.sys.Fs } {
-    try {
-        let link = std.sys.Fs.read_link("/etc/localtime")?
-        if match_zoneinfo_path(link) is .Some(z) {
-            return .Some(move z)
-        }
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-    try {
-        let resolved = std.sys.Fs.resolve("/etc/localtime")?
-        if match_zoneinfo_path(resolved) is .Some(z) {
-            return .Some(move z)
-        }
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-    .None
-}
-
-priv fn detect_linux_tz() -> Option<str> needs { std.sys.Fs } {
-    try {
-        let raw = std.sys.Fs.read_text("/etc/timezone")?
-        let trimmed = raw.trim()
-        if trimmed.len() > 0u64 && (find_zone_id(trimmed) is .Some(_)) {
-            return .Some(trimmed.clone())
-        }
-    } catch {
-        std.sys.IoError { .. } => {},
-        std.Malformed { .. } => {},
-    }
-    detect_localtime_link()
-}
-
-priv fn detect_tz_env() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var("TZ") is .Some(tz_raw) {
-        if tz_raw.starts_with(":") {
-            let sub = tz_raw[1u64..tz_raw.len()]
-            if sub.len() > 0u64 && (find_zone_id(sub) is .Some(_)) {
-                return .Some(sub.clone())
+/// Pure POSIX local-timezone decision function (testable on every OS with no root or symlinks).
+///
+/// Priority:
+/// 1. `tz_env`: exact known IANA name (with optional leading ':'), or an existing absolute path
+///    whose resolved path (`tz_env_resolved`) contains a known IANA zone suffix.
+/// 2. Reconcile `/etc/timezone` (`etc_timezone_text`) with `/etc/localtime` (`localtime_resolved`
+///    checked first, then `localtime_link`):
+///    - If both name a known zone and map to the same embedded zone data, keep `/etc/timezone`'s name.
+///    - If both name a known zone and differ, `/etc/timezone` is stale: use `/etc/localtime`.
+///    - If only one names a known zone, use that one.
+/// 3. Otherwise `"UTC"`.
+pub fn choose_posix_local_timezone(
+    tz_env: Option<str>,
+    tz_env_resolved: Option<str>,
+    etc_timezone_text: Option<str>,
+    localtime_resolved: Option<str>,
+    localtime_link: Option<str>,
+) -> str {
+    if tz_env is .Some(raw_tz) {
+        let trimmed = strip_leading_colon(raw_tz)
+        if trimmed.len() > 0u64 {
+            if find_zone_id(trimmed) is .Some(_) {
+                return move trimmed
             }
-        } else if tz_raw.len() > 0u64 && (find_zone_id(tz_raw) is .Some(_)) {
-            return .Some(tz_raw.clone())
+            if trimmed.starts_with("/") {
+                if tz_env_resolved is .Some(rp) {
+                    if extract_zone_from_path(rp) is .Some(z) {
+                        return move z
+                    }
+                }
+            }
+        }
+    }
+
+    let file_tz: Option<str> = match etc_timezone_text {
+        .Some(txt) => parse_etc_timezone_text(txt),
+        .None => .None,
+    }
+
+    let link_tz: Option<str> = match localtime_resolved {
+        .Some(rp) => match extract_zone_from_path(rp) {
+            .Some(z) => .Some(move z),
+            .None => match localtime_link {
+                .Some(lk) => extract_zone_from_path(lk),
+                .None => .None,
+            },
+        },
+        .None => match localtime_link {
+            .Some(lk) => extract_zone_from_path(lk),
+            .None => .None,
+        },
+    }
+
+    match (move file_tz, move link_tz) {
+        (.Some(f_name), .Some(l_name)) => {
+            match (find_zone_id(f_name), find_zone_id(l_name)) {
+                (.Some(f_id), .Some(l_id)) => {
+                    if f_id == l_id {
+                        move f_name
+                    } else {
+                        move l_name
+                    }
+                }
+                _ => move l_name,
+            }
+        }
+        (.Some(f_name), .None) => move f_name,
+        (.None, .Some(l_name)) => move l_name,
+        (.None, .None) => "UTC",
+    }
+}
+
+priv fn detect_tz_env_name_only() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("TZ") is .Some(tz_raw) {
+        let stripped = strip_leading_colon(tz_raw)
+        if stripped.len() > 0u64 && (find_zone_id(stripped) is .Some(_)) {
+            return .Some(move stripped)
         }
     }
     .None
 }
 
 pub fn detect_local_timezone_windows() -> str needs { std.sys.Env, WinTz } {
-    if detect_tz_env() is .Some(iana) {
+    if detect_tz_env_name_only() is .Some(iana) {
         return move iana
     }
     if detect_windows_tz() is .Some(iana) {
@@ -178,17 +244,59 @@ pub fn detect_local_timezone_windows() -> str needs { std.sys.Env, WinTz } {
 }
 
 pub fn detect_local_timezone_posix() -> str needs { std.sys.Env, std.sys.Fs } {
-    if detect_tz_env() is .Some(iana) {
-        return move iana
-    }
-    if std.os.target() is .Linux {
-        if detect_linux_tz() is .Some(iana) {
-            return move iana
+    let tz_env = std.sys.Env.var("TZ")
+    let tz_env_resolved: Option<str> = match tz_env {
+        .Some(raw) => {
+            let p = strip_leading_colon(raw)
+            if p.starts_with("/") {
+                let exists = try {
+                    std.sys.Fs.exists(p)?
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if exists {
+                    try {
+                        Option.Some(std.sys.Fs.resolve(p)?)
+                    } catch {
+                        std.sys.IoError { .. } => Option.Some(move p),
+                    }
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
         }
-    } else if std.os.target() is .MacOs {
-        if detect_localtime_link() is .Some(iana) {
-            return move iana
-        }
+        .None => .None,
     }
-    "UTC"
+
+    let etc_text: Option<str> = if std.os.target() is .Linux {
+        try {
+            Option.Some(std.sys.Fs.read_text("/etc/timezone")?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+            std.Malformed { .. } => Option.None,
+        }
+    } else {
+        .None
+    }
+
+    let lt_resolved: Option<str> = try {
+        Option.Some(std.sys.Fs.resolve("/etc/localtime")?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    let lt_link: Option<str> = try {
+        Option.Some(std.sys.Fs.read_link("/etc/localtime")?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+
+    choose_posix_local_timezone(
+        tz_env,
+        tz_env_resolved,
+        etc_text,
+        lt_resolved,
+        lt_link,
+    )
 }
