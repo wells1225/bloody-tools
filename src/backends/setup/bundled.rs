@@ -431,10 +431,23 @@ pub(super) fn plan_memory_notes(
                 all.sort();
                 if !all.is_empty() {
                     let dest = client_path(&default_path).display();
-                    notices.push(format!(
-                        "Found existing Memory notes in npm cache ({}). Brisk will use {dest}. To keep the old notes, copy that file to {dest} before you save anything.",
-                        all.join(", "),
-                    ));
+                    let msg = if fs::symlink_metadata(&default_path).is_ok() {
+                        format!(
+                            "Found older Memory notes in npm cache ({}). Brisk will keep using your existing notes in {dest}.",
+                            all.join(", "),
+                        )
+                    } else if found.jsonl.len() == 1 && found.json.is_empty() {
+                        format!(
+                            "Found existing Memory notes in npm cache ({}). Brisk will use {dest}. To keep the old notes, copy that file to {dest} before you save anything.",
+                            all.join(", "),
+                        )
+                    } else {
+                        format!(
+                            "Found existing Memory notes in npm cache ({}). Brisk will use {dest}.",
+                            all.join(", "),
+                        )
+                    };
+                    notices.push(msg);
                 }
             }
             Err(_) if skipped_official_memory => {

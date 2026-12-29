@@ -1924,8 +1924,15 @@ fn bundled_memory_notes_and_rollback() {
         "rollback must never remove pre-existing notes"
     );
 
-    // Case 10 (Finding #15): Official Memory entry is skipped (disabled in Codex, or npx without node.exe),
-    // so included Memory row appears -> picking it STILL scans npm cache and reports existing notes path!
+    // Case 10 (Findings #15 & B2): Official Memory entry is skipped (disabled in Codex, or npx
+    // without node.exe), so included Memory row appears -> picking it STILL scans npm cache:
+    // - When default notes file already exists (with newer/different content), NEVER suggest copying over it.
+    // - When default notes file is missing and one memory.jsonl exists, give copy advice.
+    // - When default notes file is missing and multiple/legacy files exist, omit "copy that file".
+    let newer_notes = format!(
+        "{sample_note}{{\"type\":\"entity\",\"name\":\"Newer\",\"entityType\":\"note\",\"observations\":[\"kept\"]}}\n"
+    );
+    fs::write(bs.default_memory_path(), &newer_notes).unwrap();
     fs::write(&j1, sample_note).unwrap();
     fs::remove_file(bs.path("claude/.claude.json")).unwrap();
     fs::write(
@@ -1941,13 +1948,20 @@ fn bundled_memory_notes_and_rollback() {
     let skipped_disabled_notices = skipped_disabled["notices"].to_string();
     assert!(
         skipped_disabled_notices.contains("hash1")
-            && skipped_disabled_notices.contains("To keep the old notes, copy that file")
+            && skipped_disabled_notices.contains("keep using your existing notes")
+            && !skipped_disabled_notices.contains("copy that file")
             && !skipped_disabled_notices.contains("MEMORY_FILE_PATH"),
-        "unexpected cached notes notice when official Memory is disabled: {skipped_disabled}"
+        "unexpected cached notes notice when default file already exists: {skipped_disabled}"
+    );
+    assert_eq!(
+        fs::read_to_string(bs.default_memory_path()).unwrap(),
+        newer_notes,
+        "existing default notes must stay unchanged"
     );
     fs::remove_file(bs.path("codex/config.toml")).unwrap();
 
-    // Missing runtime (npx without node.exe on Windows / no npx on PATH)
+    // Missing runtime (npx without node.exe on Windows / no npx on PATH) with NO default file yet
+    fs::remove_file(bs.default_memory_path()).unwrap();
     let empty_bin = bs.path("empty_bin");
     fs::create_dir_all(&empty_bin).unwrap();
     fs::write(
@@ -1972,6 +1986,20 @@ fn bundled_memory_notes_and_rollback() {
             && skipped_missing_notices.contains("To keep the old notes, copy that file")
             && !skipped_missing_notices.contains("MEMORY_FILE_PATH"),
         "unexpected cached notes notice when official Memory runtime is missing: {skipped_missing}"
+    );
+
+    // With legacy memory.json also present and no default file, omit ambiguous "copy that file"
+    fs::write(&legacy, "{}").unwrap();
+    let skipped_multi = bs.setup_json(
+        &["--inspect", "memory"],
+        &[("PATH", empty_bin.to_str().unwrap())],
+    );
+    let skipped_multi_notices = skipped_multi["notices"].to_string();
+    assert!(
+        skipped_multi_notices.contains("memory.json")
+            && skipped_multi_notices.contains("memory.jsonl")
+            && !skipped_multi_notices.contains("copy that file"),
+        "should not say 'copy that file' for multiple/legacy files: {skipped_multi}"
     );
 }
 
