@@ -500,9 +500,10 @@ def test_tracked_git_directories(box: Box) -> None:
         # Git takes this from the top of the drive. The same folders inside make it look harmless.
         rooted = bare.as_posix()[2:]
         track("rooted", {"commondir": f"{rooted}\n", f".{rooted}/objects/k": "", f".{rooted}/refs/k": ""})
+        track("gitdir rooted", {"commondir": ".\n", "gitdir": f"{(other / '.git').as_posix()[2:]}\n"})
         track("network", {"commondir": "//127.0.0.1/none/r.git\n"})
-        names += ["rooted", "network"]
-        leaks += ["rooted"]
+        names += ["rooted", "gitdir rooted", "network"]
+        leaks += ["rooted", "gitdir rooted"]
     box.git(source, "add", "-A")
     box.git(source, "commit", "-qm", "folders laid out as git directories")
     box.git(box.td, "clone", "-q", str(source), "victim")
