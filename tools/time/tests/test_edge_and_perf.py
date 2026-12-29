@@ -19,8 +19,6 @@ Performance & private memory benchmark (alternating turns vs venv Python directl
 
 from __future__ import annotations
 
-import ctypes
-import ctypes.wintypes as wt
 import json
 import os
 import pathlib
@@ -33,6 +31,8 @@ import time
 os.environ["PYTHONTZPATH"] = ""
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "tools" / "mcp-stdio" / "tests"))
+from mem_helper import format_counted_procs, measure_process_tree
 BRISK_TIME_BIN = pathlib.Path(
     os.environ.get(
         "BRISK_TIME_BIN",
@@ -60,92 +60,9 @@ INIT_NOTIF = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"
 LIST_LINE = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, separators=(",", ":")) + "\n"
 
 
-# --- Whole-process-tree private memory (Windows Win32 API, excluding conhost.exe) ---
-
-def tree_private_bytes_windows(root_pid: int) -> int:
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wt.DWORD),
-            ("cntUsage", wt.DWORD),
-            ("th32ProcessID", wt.DWORD),
-            ("th32DefaultHeapID", ctypes.c_size_t),
-            ("th32ModuleID", wt.DWORD),
-            ("cntThreads", wt.DWORD),
-            ("th32ParentProcessID", wt.DWORD),
-            ("pcPriClassBase", wt.LONG),
-            ("dwFlags", wt.DWORD),
-            ("szExeFile", wt.WCHAR * 260),
-        ]
-
-    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
-        _fields_ = [
-            ("cb", wt.DWORD),
-            ("PageFaultCount", wt.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-            ("PrivateUsage", ctypes.c_size_t),
-        ]
-
-    k32 = ctypes.windll.kernel32
-    psapi = ctypes.windll.psapi
-    snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
-    if snap == wt.HANDLE(-1).value:
-        raise OSError("CreateToolhelp32Snapshot failed")
-    children: dict[int, list[int]] = {}
-    names: dict[int, str] = {}
-    try:
-        pe = PROCESSENTRY32W()
-        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-        ok = k32.Process32FirstW(snap, ctypes.byref(pe))
-        while ok:
-            children.setdefault(pe.th32ParentProcessID, []).append(pe.th32ProcessID)
-            names[pe.th32ProcessID] = pe.szExeFile.lower()
-            ok = k32.Process32NextW(snap, ctypes.byref(pe))
-    finally:
-        k32.CloseHandle(snap)
-
-    pids: set[int] = set()
-    stack = [root_pid]
-    while stack:
-        p = stack.pop()
-        if p in pids:
-            continue
-        pids.add(p)
-        for ch in children.get(p, []):
-            if names.get(ch, "") != "conhost.exe":
-                stack.append(ch)
-
-    total = 0
-    for pid in pids:
-        h = k32.OpenProcess(0x0400 | 0x0010, False, pid)
-        if not h:
-            continue
-        try:
-            pmc = PROCESS_MEMORY_COUNTERS_EX()
-            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
-            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                total += int(pmc.PrivateUsage)
-        finally:
-            k32.CloseHandle(h)
-    return total
-
-
-def tree_private_bytes(root_pid: int) -> int:
-    if os.name == "nt":
-        return tree_private_bytes_windows(root_pid)
-    # Linux fallback via /proc/<pid>/smaps_rollup
-    with open(f"/proc/{root_pid}/smaps_rollup", "r", encoding="utf-8") as f:
-        priv = 0
-        for line in f:
-            if line.startswith(("Private_Clean:", "Private_Dirty:")):
-                priv += int(line.split()[1]) * 1024
-        return priv
+def tree_private_mib(root_pid: int) -> tuple[float, str]:
+    mib, procs = measure_process_tree(root_pid)
+    return mib, format_counted_procs(procs)
 
 
 def run_edge_tests() -> None:
@@ -263,8 +180,10 @@ def run_edge_tests() -> None:
     assert rc == 0, f"Expected exit 0 on closed stdout, got {rc} stderr={err_data!r}"
     assert err_data == b"", f"Expected silent exit on closed stdout, got {err_data!r}"
     print(
-        "  [PASS] 3. Closed stdout exits cleanly with 0 (note: POSIX socket ECONNRESET / macOS ENOTCONN "
-        "and F_SETNOSIGPIPE EINVAL are also handled by the same non-WouldBlock rule, verified on Linux/Mac)"
+        "  [PASS] 3. Closed stdout exits cleanly with 0 (POSIX socket ECONNRESET / macOS ENOTCONN "
+        "and F_SETNOSIGPIPE EINVAL: not checked on this system)"
+        if os.name == "nt"
+        else "  [PASS] 3. Closed stdout exits cleanly with 0"
     )
 
     # 4. Over-10-MiB message (-32600) + 5. Broken JSON (-32700) + 7. Lone surrogate + continues
@@ -358,7 +277,7 @@ def run_edge_tests() -> None:
         assert invalid_tz_fallback == "America/Denver", f"Expected fallback America/Denver, got {invalid_tz_fallback!r}"
         print(
             "  [PASS] 8. Local zone detection: default=America/Denver, TZ=Asia/Tokyo, TZ=:Europe/London, "
-            "invalid TZ -> America/Denver (Linux /etc/timezone+/etc/localtime and macOS /etc/localtime verified on those OSes)"
+            "invalid TZ -> America/Denver (Linux /etc/timezone+/etc/localtime and macOS /etc/localtime: not checked on this system)"
         )
     else:
         default_tz = get_detected_local_tz({"TZ": None})
@@ -381,7 +300,7 @@ def measure_ready_ms(cmd: list[str]) -> float:
     return elapsed_ms
 
 
-def measure_idle_mib(cmd: list[str], seconds: float = 10.0) -> float:
+def measure_idle_mib(cmd: list[str], seconds: float = 10.0) -> tuple[float, str]:
     env = os.environ.copy()
     env["PYTHONTZPATH"] = ""
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -391,13 +310,13 @@ def measure_idle_mib(cmd: list[str], seconds: float = 10.0) -> float:
     _ = p.stdout.readline()
     _ = p.stdout.readline()
     time.sleep(seconds)
-    mib = tree_private_bytes(p.pid) / (1024.0 * 1024.0)
+    mib, procs = tree_private_mib(p.pid)
     p.stdin.close()
     p.wait(timeout=10)
-    return mib
+    return mib, procs
 
 
-def measure_5000_calls(cmd: list[str]) -> tuple[float, float, float, float]:
+def measure_5000_calls(cmd: list[str]) -> tuple[float, float, float, float, str]:
     env = os.environ.copy()
     env["PYTHONTZPATH"] = ""
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -448,14 +367,14 @@ def measure_5000_calls(cmd: list[str]) -> tuple[float, float, float, float]:
         lat_ms.append((time.perf_counter() - t0) * 1000.0)
         assert line and b'"result"' in line
     total_s = time.perf_counter() - t_total0
-    mib = tree_private_bytes(p.pid) / (1024.0 * 1024.0)
+    mib, procs = tree_private_mib(p.pid)
     p.stdin.close()
     p.wait(timeout=10)
 
     lat_ms.sort()
     med = lat_ms[len(lat_ms) // 2]
     p95 = lat_ms[int(len(lat_ms) * 0.95)]
-    return total_s, med, p95, mib
+    return total_s, med, p95, mib, procs
 
 
 def run_perf_bench() -> None:
@@ -471,19 +390,19 @@ def run_perf_bench() -> None:
         ready_off.append(measure_ready_ms(cmd_off))
 
     # Alternating 10 s idle private memory
-    idle_ours = measure_idle_mib(cmd_ours, 10.0)
-    idle_off = measure_idle_mib(cmd_off, 10.0)
+    idle_ours, idle_ours_procs = measure_idle_mib(cmd_ours, 10.0)
+    idle_off, idle_off_procs = measure_idle_mib(cmd_off, 10.0)
 
     # Alternating 5,000 sequential calls
-    tot_ours, med_ours, p95_ours, mem_ours = measure_5000_calls(cmd_ours)
-    tot_off, med_off, p95_off, mem_off = measure_5000_calls(cmd_off)
+    tot_ours, med_ours, p95_ours, mem_ours, mem_ours_procs = measure_5000_calls(cmd_ours)
+    tot_off, med_off, p95_off, mem_off, mem_off_procs = measure_5000_calls(cmd_off)
 
     print(
         f"PERF SUMMARY: "
         f"ready(med3) ours={statistics.median(ready_ours):.1f}ms official={statistics.median(ready_off):.1f}ms | "
-        f"idle10s ours={idle_ours:.2f}MiB official={idle_off:.2f}MiB | "
-        f"5000calls ours={tot_ours:.2f}s (med={med_ours:.3f}ms p95={p95_ours:.3f}ms mem={mem_ours:.2f}MiB) "
-        f"official={tot_off:.2f}s (med={med_off:.3f}ms p95={p95_off:.3f}ms mem={mem_off:.2f}MiB)"
+        f"idle10s ours={idle_ours:.2f}MiB [{idle_ours_procs}] official={idle_off:.2f}MiB [{idle_off_procs}] | "
+        f"5000calls ours={tot_ours:.2f}s (med={med_ours:.3f}ms p95={p95_ours:.3f}ms mem={mem_ours:.2f}MiB [{mem_ours_procs}]) "
+        f"official={tot_off:.2f}s (med={med_off:.3f}ms p95={p95_off:.3f}ms mem={mem_off:.2f}MiB [{mem_off_procs}])"
     )
 
 

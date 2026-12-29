@@ -9,7 +9,7 @@
 // 8. Closed stderr during saves (broken line + dead lock) and unread stderr pipe with 5,000 broken lines
 // 9. Already-full unread stderr pipe with dead lock + unreadable line: reply arrives, note saved, 0 lock/tmp leftovers, SIGTERM exits 143 on POSIX
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -631,14 +631,16 @@ try {
     }
 
     passed++;
-    const sigNote = process.platform === "win32" ? " (POSIX SIGPIPE path only exercised on Linux/macOS)" : "";
+    const sigNote = process.platform === "win32" ? " (POSIX SIGPIPE path not checked on this system)" : "";
     console.log(`PASS 8: Closed stderr (broken line + dead lock) and unread stderr (5,000 broken lines + 1,000 reads) saved cleanly with 0 leftovers${sigNote}`);
   }
 
   // 9. Already-full unread stderr pipe + dead-PID lock + unreadable line:
   //    no warning is written while any lock or SAVING state is held, so reply arrives, note saves,
   //    0 lock/break/stale/tmp files remain, and on Linux/macOS one SIGTERM ends it in < 2s (exit 143).
-  {
+  //    On Linux/macOS, uses mkfifo (reader O_NONBLOCK never reading, writer O_NONBLOCK filled to EAGAIN
+  //    down to single bytes, then reopened O_WRONLY blocking and passed directly as stderr: no dd, no Node reader).
+  if (process.platform === "win32") {
     const dir = fs.mkdtempSync(path.join(tmpDir, "full-unread-err-"));
     const mem = path.join(dir, "m.jsonl");
     const trigger = path.join(dir, "fill.now");
@@ -658,19 +660,10 @@ try {
       const iv = setInterval(() => {
         if (fs.existsSync(trigger)) {
           clearInterval(iv);
-          if (process.platform === "win32") {
-            filler = spawn(process.execPath, ["-e", "process.stderr.write(Buffer.alloc(512 * 1024, 65))"], {
-              stdio: ["ignore", "ignore", "inherit"],
-              windowsHide: true,
-            });
-          } else {
-            // Use a blocking POSIX program so the shared stderr pipe stays blocking on Linux and
-            // macOS (a Node child accessing process.stderr switches the inherited fd to O_NONBLOCK).
-            const ddBin = fs.existsSync("/bin/dd") ? "/bin/dd" : "dd";
-            filler = spawn(ddBin, ["if=/dev/zero", "bs=65536", "count=64"], {
-              stdio: ["ignore", 2, "ignore"],
-            });
-          }
+          filler = spawn(process.execPath, ["-e", "process.stderr.write(Buffer.alloc(512 * 1024, 65))"], {
+            stdio: ["ignore", "ignore", "inherit"],
+            windowsHide: true,
+          });
           fs.writeFileSync(fillerPidFile, String(filler.pid));
           setTimeout(() => fs.writeFileSync(filled, "ok"), 150);
         }
@@ -688,7 +681,7 @@ try {
       ["-e", wrapperCode, binPath, mem, trigger, filled, srvPidFile, fillerPidFile, srvExitFile],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
     );
-    p.stderr.pause(); // Never read stderr so the pipe stays 100% full.
+    p.stderr.pause();
     let buf = "";
     const waiters = new Map();
     p.stdout.setEncoding("utf8").on("data", (d) => {
@@ -731,20 +724,17 @@ try {
       });
       p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 
-      // Pack the shared stderr pipe completely full.
       fs.writeFileSync(trigger, "go", "utf8");
       while (!fs.existsSync(filled)) {
         await new Promise((r) => setTimeout(r, 15));
       }
 
-      // Plant a dead-PID lock alongside the unreadable line already in m.jsonl.
       fs.writeFileSync(
         `${mem}.lock`,
         JSON.stringify({ pid: 99999999, hostname: os.hostname(), token: "deadbeef0123456789abcdef01234567" }),
         "utf8"
       );
 
-      // Reply must arrive and note must save even though stderr is 100% full and unread.
       const res = await ask(
         2,
         "tools/call",
@@ -763,31 +753,7 @@ try {
         .filter((n) => n.startsWith("m.jsonl") && n !== "m.jsonl");
       assert.deepEqual(leftovers, [], `Leftover lock/break/stale/tmp files with full stderr: ${leftovers.join(", ")}`);
 
-      if (process.platform === "win32") {
-        console.log("PASS 9: Full unread stderr (dead lock + broken line) replied, saved note, and left 0 lock/tmp files (POSIX SIGTERM check skipped on Windows)");
-      } else {
-        const srvPid = Number(fs.readFileSync(srvPidFile, "utf8").trim());
-        const exited = new Promise((resolve) => {
-          const t = setTimeout(() => resolve({ timedOut: true }), 2000);
-          t.unref();
-          p.once("close", () => {
-            clearTimeout(t);
-            resolve({ timedOut: false });
-          });
-        });
-        const t0 = Date.now();
-        process.kill(srvPid, "SIGTERM");
-        const ex = await exited;
-        const stopMs = Date.now() - t0;
-        assert.equal(ex.timedOut, false, "Server did not exit within 2s after SIGTERM while blocked on full stderr");
-        const srvExit = JSON.parse(fs.readFileSync(srvExitFile, "utf8"));
-        assert.equal(srvExit.code, 143, `Expected exit 143 on SIGTERM with full stderr, got ${JSON.stringify(srvExit)}`);
-        const postLeftovers = fs
-          .readdirSync(dir)
-          .filter((n) => n.startsWith("m.jsonl") && n !== "m.jsonl");
-        assert.deepEqual(postLeftovers, [], `Leftover files after SIGTERM: ${postLeftovers.join(", ")}`);
-        console.log(`PASS 9: Full unread stderr (dead lock + broken line) replied, saved note, 0 leftovers, and SIGTERM exited 143 in ${stopMs} ms`);
-      }
+      console.log("PASS 9: Full unread stderr (dead lock + broken line) replied, saved note, and left 0 lock/tmp files (POSIX mkfifo + SIGTERM check not checked on this system)");
       passed++;
     } finally {
       for (const pf of [srvPidFile, fillerPidFile]) {
@@ -804,6 +770,136 @@ try {
         p.kill("SIGKILL");
       }
       await new Promise((r) => (p.exitCode !== null || p.signalCode !== null ? r() : p.once("close", r)));
+    }
+  } else {
+    const dir = fs.mkdtempSync(path.join(tmpDir, "full-unread-err-"));
+    const mem = path.join(dir, "m.jsonl");
+    const fifoPath = path.join(dir, "stderr.fifo");
+    fs.writeFileSync(mem, 'broken line\n{"type":"entity","name":"Base","entityType":"t","observations":[]}\n', "utf8");
+
+    execFileSync("mkfifo", [fifoPath]);
+    const readerFd = fs.openSync(fifoPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const nbWriterFd = fs.openSync(fifoPath, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+    const chunk = Buffer.alloc(4096, 65);
+    const oneByte = Buffer.alloc(1, 65);
+    for (;;) {
+      try {
+        fs.writeSync(nbWriterFd, chunk);
+      } catch (err) {
+        if (err.code === "EAGAIN" || err.code === "EWOULDBLOCK") break;
+        throw err;
+      }
+    }
+    for (;;) {
+      try {
+        fs.writeSync(nbWriterFd, oneByte);
+      } catch (err) {
+        if (err.code === "EAGAIN" || err.code === "EWOULDBLOCK") break;
+        throw err;
+      }
+    }
+    fs.closeSync(nbWriterFd);
+    // Reopen without O_NONBLOCK so the server gets a blocking write fd to a 100%-full FIFO.
+    const blockingWriteFd = fs.openSync(fifoPath, fs.constants.O_WRONLY);
+
+    const p = spawn(binPath, ["--file", mem], { stdio: ["pipe", "pipe", blockingWriteFd] });
+    let buf = "";
+    const waiters = new Map();
+    p.stdout.setEncoding("utf8").on("data", (d) => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && waiters.has(msg.id)) {
+          const w = waiters.get(msg.id);
+          waiters.delete(msg.id);
+          w.resolve(msg);
+        }
+      }
+    });
+    const ask = (id, method, params, timeoutMs = 5000) =>
+      new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`full-unread-err timeout (${timeoutMs}ms) on ${method}`)), timeoutMs);
+        t.unref();
+        waiters.set(id, {
+          resolve: (m) => {
+            clearTimeout(t);
+            resolve(m);
+          },
+          reject: (e) => {
+            clearTimeout(t);
+            reject(e);
+          },
+        });
+        p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+
+    try {
+      // Quiet start: initialize must be answered immediately even with a 100%-full stderr FIFO.
+      await ask(1, "initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "full-err", version: "1" },
+      });
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+      // Plant a dead-PID lock alongside the unreadable line already in m.jsonl.
+      fs.writeFileSync(
+        `${mem}.lock`,
+        JSON.stringify({ pid: 99999999, hostname: os.hostname(), token: "deadbeef0123456789abcdef01234567" }),
+        "utf8"
+      );
+
+      // Reply must arrive and note must save even though stderr FIFO is 100% full and unread.
+      const res = await ask(
+        2,
+        "tools/call",
+        { name: "create_entities", arguments: { entities: [{ name: "AfterFullErr", entityType: "t", observations: ["ok"] }] } },
+        5000
+      );
+      assert.equal(res.result?.isError ?? false, false, `full-unread-err save failed: ${JSON.stringify(res)}`);
+
+      const saved = fs.readFileSync(mem, "utf8");
+      assert(saved.includes("broken line"), "Unreadable line missing after full-stderr save");
+      assert(saved.includes('"name":"Base"'), "Existing entity missing after full-stderr save");
+      assert(saved.includes('"name":"AfterFullErr"'), "New entity missing after full-stderr save");
+
+      const leftovers = fs
+        .readdirSync(dir)
+        .filter((n) => n.startsWith("m.jsonl") && n !== "m.jsonl");
+      assert.deepEqual(leftovers, [], `Leftover lock/break/stale/tmp files with full stderr: ${leftovers.join(", ")}`);
+
+      const exited = new Promise((resolve) => {
+        const t = setTimeout(() => resolve({ timedOut: true, code: null, signal: null }), 2000);
+        t.unref();
+        p.once("close", (code, signal) => {
+          clearTimeout(t);
+          resolve({ timedOut: false, code, signal });
+        });
+      });
+      const t0 = Date.now();
+      p.kill("SIGTERM");
+      const ex = await exited;
+      const stopMs = Date.now() - t0;
+      assert.equal(ex.timedOut, false, "Server did not exit within 2s after SIGTERM while blocked on full stderr FIFO");
+      assert.equal(ex.code, 143, `Expected exit 143 on SIGTERM with full stderr FIFO, got ${JSON.stringify(ex)}`);
+      const postLeftovers = fs
+        .readdirSync(dir)
+        .filter((n) => n.startsWith("m.jsonl") && n !== "m.jsonl");
+      assert.deepEqual(postLeftovers, [], `Leftover files after SIGTERM: ${postLeftovers.join(", ")}`);
+      console.log(`PASS 9: Full unread stderr FIFO (dead lock + broken line) replied, saved note, 0 leftovers, and SIGTERM exited 143 in ${stopMs} ms`);
+      passed++;
+    } finally {
+      if (p.exitCode === null && p.signalCode === null) {
+        p.kill("SIGKILL");
+      }
+      await new Promise((r) => (p.exitCode !== null || p.signalCode !== null ? r() : p.once("close", r)));
+      try { fs.closeSync(blockingWriteFd); } catch {}
+      try { fs.closeSync(readerFd); } catch {}
+      try { fs.unlinkSync(fifoPath); } catch {}
     }
   }
 

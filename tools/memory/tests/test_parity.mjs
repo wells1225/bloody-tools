@@ -343,9 +343,9 @@ try {
     JSON.stringify(initBld.result.serverInfo)
   );
   record(
-    "startup: stderr identifies brisk-memory",
-    bld.getStderr().includes("brisk-memory 0.1.0 running on stdio"),
-    bld.getStderr()
+    "startup: healthy piped start writes nothing to stderr",
+    bld.getStderr() === "",
+    JSON.stringify(bld.getStderr())
   );
 
   // Compare tools/list exactly

@@ -7,10 +7,11 @@
 // 6. 1,500 thoughts with 100 KB text each (~150 MB total) -> memory stays flat (text never stored)
 // 7. Alternating ready time, idle memory (10 s), and 5,000-call latency & memory vs official plain node
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ensureOfficialThinking222 } from "./official_helper.mjs";
+import { formatCountedProcs, measureProcessTree } from "../../mcp-stdio/tests/mem_helper.mjs";
 
 function argValue(flag) {
   const idx = process.argv.indexOf(flag);
@@ -22,26 +23,8 @@ const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_THINKING_BIN
 const officialPath = ensureOfficialThinking222(argValue("--official") ?? process.env.OFFICIAL_THINKING_JS);
 assert(fs.existsSync(binPath), `Missing brisk-thinking binary: ${binPath}`);
 
-function privateMemoryMiB(pid) {
-  if (process.platform === "win32") {
-    const out = execFileSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        `$all = Get-CimInstance Win32_Process; $seen = New-Object System.Collections.Generic.HashSet[int]; $q = New-Object System.Collections.Generic.Queue[int]; [void]$seen.Add(${pid}); $q.Enqueue(${pid}); while ($q.Count -gt 0) { $cur = $q.Dequeue(); foreach ($p in $all) { if ($p.ParentProcessId -eq $cur -and $p.Name -ne 'conhost.exe' -and $seen.Add([int]$p.ProcessId)) { $q.Enqueue([int]$p.ProcessId) } } }; $sum = 0L; foreach ($id in $seen) { $proc = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($proc) { $sum += $proc.PrivateMemorySize64 } }; [Console]::WriteLine($sum)`,
-      ],
-      { encoding: "utf8", windowsHide: true }
-    ).trim();
-    return Number(out) / (1024 * 1024);
-  }
-  if (process.platform === "linux") {
-    const txt = fs.readFileSync(`/proc/${pid}/smaps_rollup`, "utf8");
-    const kb = (k) => [...txt.matchAll(new RegExp(`^${k}:\\s+(\\d+)`, "gm"))].reduce((n, m) => n + +m[1], 0);
-    return (kb("Private_Clean") + kb("Private_Dirty")) / 1024;
-  }
-  const rssKb = Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim());
-  return rssKb / 1024;
+function privateMemoryTree(pid) {
+  return measureProcessTree(pid);
 }
 
 function median(arr) {
@@ -279,7 +262,8 @@ let edgePassed = 0;
 {
   const s = startClient(binPath, []);
   await s.init();
-  const memBefore = privateMemoryMiB(s.proc.pid);
+  const memBeforeTree = privateMemoryTree(s.proc.pid);
+  const memBefore = memBeforeTree.mib;
   const bigThought = "T".repeat(100 * 1024);
   let last;
   for (let i = 1; i <= 1500; i++) {
@@ -295,7 +279,8 @@ let edgePassed = 0;
   }
   assert.equal(last.result.structuredContent.thoughtHistoryLength, 1000);
   assert.deepEqual(last.result.structuredContent.branches, ["b1", "b2", "b3", "b4", "b0"]);
-  const memAfter = privateMemoryMiB(s.proc.pid);
+  const memAfterTree = privateMemoryTree(s.proc.pid);
+  const memAfter = memAfterTree.mib;
   await s.close();
   assert(
     memAfter < 25,
@@ -303,7 +288,7 @@ let edgePassed = 0;
   );
   edgePassed++;
   console.log(
-    `PASS 6: 1,500 thoughts x 100 KB (150 MB total text) kept memory flat: before=${memBefore.toFixed(2)} MiB, after=${memAfter.toFixed(2)} MiB`
+    `PASS 6: 1,500 thoughts x 100 KB (150 MB total text) kept memory flat: before=${memBefore.toFixed(2)} MiB, after=${memAfter.toFixed(2)} MiB (procs=[${formatCountedProcs(memAfterTree.procs)}])`
   );
 }
 
@@ -317,6 +302,7 @@ console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
   ];
   const readyMs = { "brisk-thinking": [], "official-node": [] };
   const idleMiB = { "brisk-thinking": [], "official-node": [] };
+  const idleProcs = { "brisk-thinking": "", "official-node": "" };
 
   // 3 alternating startup + 10s idle measurements
   for (let round = 0; round < 3; round++) {
@@ -327,7 +313,9 @@ console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
       await c.ask("tools/list", {});
       readyMs[srv.name].push(performance.now() - t0);
       await new Promise((r) => setTimeout(r, round === 0 ? 10_000 : 1500));
-      idleMiB[srv.name].push(privateMemoryMiB(c.proc.pid));
+      const tree = privateMemoryTree(c.proc.pid);
+      idleMiB[srv.name].push(tree.mib);
+      if (round === 0) idleProcs[srv.name] = formatCountedProcs(tree.procs);
       await c.close();
     }
   }
@@ -352,13 +340,15 @@ console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
       assert.equal(r.result?.isError ?? false, false);
     }
     const totalSec = (performance.now() - tAll0) / 1000;
-    const afterMiB = privateMemoryMiB(c.proc.pid);
+    const afterTree = privateMemoryTree(c.proc.pid);
     await c.close();
     perfRes[srv.name] = {
       readyMed: median(readyMs[srv.name]),
       idle10s: idleMiB[srv.name][0],
       idleMed: median(idleMiB[srv.name]),
-      after5kMiB: afterMiB,
+      idleProcs: idleProcs[srv.name],
+      after5kMiB: afterTree.mib,
+      after5kProcs: formatCountedProcs(afterTree.procs),
       total5kSec: totalSec,
       callMed: median(lats),
       callP95: p95(lats),
@@ -369,7 +359,7 @@ console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
   for (const name of ["brisk-thinking", "official-node"]) {
     const r = perfRes[name];
     console.log(
-      `${name.padEnd(15)} | ready ${r.readyMed.toFixed(1)} ms | idle(10s) ${r.idle10s.toFixed(2)} MiB (med ${r.idleMed.toFixed(2)}) | 5000 calls: ${r.total5kSec.toFixed(2)} s, call med/p95 ${r.callMed.toFixed(3)}/${r.callP95.toFixed(3)} ms | after 5000: ${r.after5kMiB.toFixed(2)} MiB`
+      `${name.padEnd(15)} | ready ${r.readyMed.toFixed(1)} ms | idle(10s) ${r.idle10s.toFixed(2)} MiB (med ${r.idleMed.toFixed(2)}; procs=[${r.idleProcs}]) | 5000 calls: ${r.total5kSec.toFixed(2)} s, call med/p95 ${r.callMed.toFixed(3)}/${r.callP95.toFixed(3)} ms | after 5000: ${r.after5kMiB.toFixed(2)} MiB (procs=[${r.after5kProcs}])`
     );
   }
 }

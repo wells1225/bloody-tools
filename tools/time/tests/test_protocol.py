@@ -19,6 +19,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 
 os.environ["PYTHONTZPATH"] = ""
 
@@ -47,6 +48,18 @@ class McpClient:
             encoding="utf-8",
         )
         self._id = 0
+        self._stderr_chunks: list[str] = []
+        assert self.proc.stderr
+        self._err_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._err_thread.start()
+
+    def _drain_stderr(self) -> None:
+        assert self.proc.stderr
+        while True:
+            chunk = self.proc.stderr.read(4096)
+            if not chunk:
+                break
+            self._stderr_chunks.append(chunk)
 
     def call(self, method: str, params: dict | None = None) -> dict:
         self._id += 1
@@ -81,11 +94,11 @@ class McpClient:
         return res
 
     def close(self) -> tuple[int, str]:
-        assert self.proc.stdin and self.proc.stderr
+        assert self.proc.stdin
         self.proc.stdin.close()
-        err = self.proc.stderr.read()
         rc = self.proc.wait(timeout=10)
-        return rc, err
+        self._err_thread.join(timeout=5)
+        return rc, "".join(self._stderr_chunks)
 
 
 def start_pair(tz: str) -> tuple[McpClient, McpClient]:
@@ -289,6 +302,8 @@ def main() -> int:
             ("get_time_ago", {"timezone": ""}),
             ("convert_time", {"source_timezone": "", "time": "12:00", "target_timezone": "UTC"}),
             ("convert_time", {"source_timezone": "UTC", "time": "12:00", "target_timezone": ""}),
+            # Check order: bad source + empty target must report missing target first (matching server.py)
+            ("convert_time", {"source_timezone": "No/Such_Zone", "time": "12:00", "target_timezone": ""}),
             # Bad timezone (case sensitivity, directory name, quotes, escapes)
             ("get_current_time", {"timezone": "europe/warsaw"}),
             ("get_current_time", {"timezone": "America"}),

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureOfficialMemory224 } from "./official_helper.mjs";
+import { formatCountedProcs, measureProcessTrees } from "../../mcp-stdio/tests/mem_helper.mjs";
 
 function argValue(flag) {
   const idx = process.argv.indexOf(flag);
@@ -27,27 +28,8 @@ const p95 = (arr) => {
   return s[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
 };
 
-function measurePrivateMiB(pids) {
-  const rows = JSON.parse(
-    execFileSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,Name | Select-Object ProcessId,ParentProcessId,PrivatePageCount,Name | ConvertTo-Json -Compress",
-      ],
-      { encoding: "utf8", maxBuffer: 1e8, windowsHide: true }
-    )
-  );
-  return pids.map((rootPid) => {
-    const tree = new Set([rootPid]);
-    for (let prev = -1; prev !== tree.size; ) {
-      prev = tree.size;
-      for (const r of rows) if (tree.has(r.ParentProcessId)) tree.add(r.ProcessId);
-    }
-    const members = rows.filter((r) => tree.has(r.ProcessId) && r.Name !== "conhost.exe");
-    return members.reduce((acc, r) => acc + Number(r.PrivatePageCount), 0) / 1048576;
-  });
+function measurePrivateTrees(pids) {
+  return measureProcessTrees(pids);
 }
 
 function startServer(cmd, args, filePath) {
@@ -129,9 +111,13 @@ try {
       }
     }
     await sleep(10_000);
-    const mems = measurePrivateMiB(idleProcs.map((x) => x.s.proc.pid));
+    const memTrees = measurePrivateTrees(idleProcs.map((x) => x.s.proc.pid));
     const idleMiB = { blood: [], node: [], npx: [] };
-    idleProcs.forEach((x, i) => idleMiB[x.k].push(mems[i]));
+    const idleProcLogs = { blood: [], node: [], npx: [] };
+    idleProcs.forEach((x, i) => {
+      idleMiB[x.k].push(memTrees[i].mib);
+      idleProcLogs[x.k].push(formatCountedProcs(memTrees[i].procs));
+    });
 
     // 2. 5,000 calls memory check on blood & node (reusing copy 0 of each)
     const after5kMiB = {};
@@ -147,8 +133,8 @@ try {
         assert.equal(res.result?.isError ?? false, false);
       }
       const dur = performance.now() - t0;
-      const [afterMem] = measurePrivateMiB([target.proc.pid]);
-      after5kMiB[k] = { mem: afterMem, ms: dur };
+      const [afterTree] = measurePrivateTrees([target.proc.pid]);
+      after5kMiB[k] = { mem: afterTree.mib, ms: dur, procs: formatCountedProcs(afterTree.procs) };
     }
 
     // 3. Empty file latency per call (50 calls each)
@@ -241,11 +227,13 @@ try {
       await s.close();
     }
 
-    console.log("=== STARTUP & MEMORY (Windows, private MiB, whole tree minus conhost) ===");
+    console.log("=== STARTUP & MEMORY (private MiB, whole tree minus conhost, creation-time checked) ===");
     for (const k of ["blood", "node", "npx"]) {
-      const afterStr = after5kMiB[k] ? `${after5kMiB[k].mem.toFixed(2)} MiB (5000 calls in ${(after5kMiB[k].ms / 1000).toFixed(2)}s)` : "n/a";
+      const afterStr = after5kMiB[k]
+        ? `${after5kMiB[k].mem.toFixed(2)} MiB (5000 calls in ${(after5kMiB[k].ms / 1000).toFixed(2)}s; procs=[${after5kMiB[k].procs}])`
+        : "n/a";
       console.log(
-        `${k.padEnd(6)} | ready median ${med(readyMs[k]).toFixed(1)} ms (${readyMs[k].map((x) => x.toFixed(0)).join("/")}) | waiting median ${med(idleMiB[k]).toFixed(2)} MiB | after 5000 calls: ${afterStr}`
+        `${k.padEnd(6)} | ready median ${med(readyMs[k]).toFixed(1)} ms (${readyMs[k].map((x) => x.toFixed(0)).join("/")}) | waiting median ${med(idleMiB[k]).toFixed(2)} MiB (procs0=[${idleProcLogs[k][0]}]) | after 5000 calls: ${afterStr}`
       );
     }
     console.log("=== EMPTY FILE LATENCY (median / p95 ms, 50 calls) ===");
