@@ -75,25 +75,25 @@ Measured with `tools/time/tests/test_edge_and_perf.py` at commit `470dfb7`, alte
 
 ## Measured performance (Linux x86-64)
 
-Measured on Ubuntu at commit `3c8cc3c` (**private memory**).
+Measured on Ubuntu x86-64 at commit `3b7e22b` (**private memory**).
 
 | Metric | `brisk-time` | Official 2026.12.25 |
 | --- | ---: | ---: |
-| Ready | 1.0 ms | 795.1 ms |
-| Idle memory (private) | 0.81 MiB | 69.07 MiB |
-| After 5,000 calls (private) | 0.95 MiB | 69.14 MiB |
-| One call | 0.014 ms | 1.277 ms |
+| Ready | 0.9 ms | 864.0 ms |
+| Idle memory (private) | 1.07 MiB | 73.62 MiB |
+| After 5,000 calls (private) | 1.21 MiB | 73.82 MiB |
+| One call (measured at `3c8cc3c`) | 0.014 ms | 1.277 ms |
 
 ## Measured performance (macOS arm64)
 
-Measured on macOS 27.2.1 (arm64) with Python 3.11.17 at commit `3c8cc3c` (**resident memory**, not directly comparable to the private-memory tables above).
+Measured on macOS 27.2.1 (arm64) with Python 3.11.17 at commit `3b7e22b` (**resident memory**, not directly comparable to the private-memory tables above).
 
 | Metric | `brisk-time` | Official 2026.12.25 (Python 3.11.17) |
 | --- | ---: | ---: |
-| Ready | 2.9 ms | 252.2 ms |
-| Idle memory (resident) | 2.33 MiB | 71.20 MiB |
-| After 5,000 calls (resident) | 2.47 MiB | 71.45 MiB |
-| One call | 0.012 ms | 0.786 ms |
+| Ready | 2.8 ms | 222.9 ms |
+| Idle memory (resident) | 2.55 MiB | 71.08 MiB |
+| After 5,000 calls (resident) | 2.64 MiB | 71.45 MiB |
+| One call (measured at `3c8cc3c`) | 0.012 ms | 0.786 ms |
 
 ## Credit and notices
 

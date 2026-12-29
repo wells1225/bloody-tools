@@ -63,23 +63,23 @@ Measured with `tools/thinking/tests/test_edge_and_perf.mjs` at commit `470dfb7`,
 
 ## Measured performance (Linux x86-64)
 
-Measured on Ubuntu with Node 26.9.0 at commit `3c8cc3c` (**private memory**).
+Measured on Ubuntu x86-64 with Node 26.9.0 at commit `3b7e22b` (**private memory**).
 
 | Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
 | --- | ---: | ---: |
-| Ready | 2.1 ms | 130.9 ms |
-| Idle memory (private) | 0.73 MiB | 33.13 MiB |
-| After 5,000 calls (private) | 0.77 MiB | 101.16 MiB |
+| Ready | 2.3 ms | 131.4 ms |
+| Idle memory (private) | 1.00 MiB | 34.21 MiB |
+| After 5,000 calls (private) | 1.04 MiB | 104.48 MiB |
 
 ## Measured performance (macOS arm64)
 
-Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3c8cc3c` (**resident memory**, not directly comparable to the private-memory tables above).
+Measured on macOS 27.2.1 (arm64) with Node 26.9.0 at commit `3b7e22b` (**resident memory**, not directly comparable to the private-memory tables above).
 
 | Metric | `brisk-thinking` | Official 2.2.2 (plain `node`) |
 | --- | ---: | ---: |
-| Ready | 2.3 ms | 76.8 ms |
-| Idle memory (resident) | 2.31 MiB | 85.59 MiB |
-| After 5,000 calls (resident) | 2.55 MiB | 156.41 MiB |
+| Ready | 2.4 ms | 73.9 ms |
+| Idle memory (resident) | 2.48 MiB | 85.03 MiB |
+| After 5,000 calls (resident) | 2.73 MiB | 156.33 MiB |
 
 ## Credit and notices
 
