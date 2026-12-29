@@ -254,21 +254,10 @@ priv fn common_dir_of(d: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
         return if v.is_empty() { Option.None } else { Option.Some(move v) }
     }
     let cdf = path_join(d, "commondir")
-    let .Some(raw) = read_file_prefix(cdf, 1_048_576u64) else {
-        return if lexists(cdf) { Option.None } else { Option.Some(d.clone()) }
+    if !lexists(cdf) {
+        return Option.Some(d.clone())
     }
-    let text_opt: Option<str> = try {
-        Option.Some(std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?)
-    } catch {
-        std.Malformed { .. } => Option.None,
-    }
-    let .Some(text) = move text_opt else {
-        return Option.None
-    }
-    let rel = rstrip_crlf(text)
-    if rel.is_empty() || path_has_nul(rel) {
-        return Option.None
-    }
+    let rel = commondir_text(cdf)?
     if is_win_rooted_without_drive(rel) {
         // Git starts such a path at the top of the drive, not in `d`.
         return match extract_win_drive_prefix(d) {
@@ -277,6 +266,18 @@ priv fn common_dir_of(d: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
         }
     }
     Option.Some(path_join(d, rel))
+}
+
+/// What the `commondir` file at `path` names, as written there. None when git cannot use it.
+priv fn commondir_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = read_file_prefix(path, 1_048_576u64)?
+    let text = try {
+        std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw))?
+    } catch {
+        std.Malformed { .. } => return Option.None,
+    }
+    let rel = rstrip_crlf(text)
+    if rel.is_empty() || path_has_nul(rel) { Option.None } else { Option.Some(move rel) }
 }
 
 /// Match GitPython's `git.repo.fun.is_git_dir(d)`.
@@ -478,20 +479,31 @@ priv fn open_dot_git(abs_path: str, repo_path: str) -> Option<RepoInfo> needs { 
     Option.None
 }
 
+/// What the `gitdir` file of a linked worktree's git directory names, as written there. Empty when
+/// it cannot be read.
+priv fn gitdir_text(git_dir: str) -> str needs { std.sys.Fs } {
+    match read_file_prefix(path_join(git_dir, "gitdir"), 1_048_576u64) {
+        .Some(raw) => std.sys.decode_utf8_lossy(raw).trim().clone(),
+        .None => "",
+    }
+}
+
 /// The working folder that the git directory of a linked worktree names, as written there. None
 /// when `git_dir` is no such directory.
 priv fn linked_worktree_of(git_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    let gitdir_file = path_join(git_dir, "gitdir")
-    if !is_file_follow(gitdir_file) || !is_file_follow(path_join(git_dir, "commondir")) {
+    if !is_file_follow(path_join(git_dir, "gitdir")) || !is_file_follow(path_join(git_dir, "commondir")) {
         return Option.None
     }
     if std.sys.Env.var("GIT_WORK_TREE") is .Some(wt) {
         return Option.Some(if wt.is_empty() { git_dir.clone() } else { wt })
     }
-    let .Some(raw) = read_file_prefix(gitdir_file, 1_048_576u64) else {
-        return Option.Some(git_dir.clone())
+    let named = gitdir_text(git_dir)
+    if is_win_rooted_without_drive(named) {
+        // As for `commondir`: from the top of the drive.
+        if extract_win_drive_prefix(git_dir) is .Some(drive) {
+            return Option.Some(path_parent("${drive}${named}"))
+        }
     }
-    let named = std.sys.decode_utf8_lossy(raw).trim().clone()
     Option.Some(if named.is_empty() { git_dir.clone() } else { path_parent(path_join(git_dir, named)) })
 }
 

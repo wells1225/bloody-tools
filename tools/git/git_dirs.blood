@@ -9,6 +9,9 @@ const MAX_ENTRIES: u64 = 100_000u64
 
 const MAX_STORES: u64 = 32u64
 
+/// The most bytes the keys of one configuration file may take together.
+const MAX_KEY_BYTES: u64 = 4_194_304u64
+
 // --- Reading git's configuration ---
 
 /// The characters git skips as white space.
@@ -128,6 +131,7 @@ priv fn parse_config(text: str) -> Option<Vec<ConfigEntry>> {
     let b = std.bytes.of_str(ended)
     let out: Vec<ConfigEntry> = []
     let section = ""
+    let key_bytes = 0u64
     let at = 0u64
     while at < b.len() {
         let c = b[at]
@@ -142,11 +146,12 @@ priv fn parse_config(text: str) -> Option<Vec<ConfigEntry>> {
             if section.is_empty() || !is_ascii_alpha(c) {
                 return Option.None
             }
-            let name = ""
+            let name_bytes = std.bytes.Bytes.with_capacity(32u64)
             while is_config_name_byte(b[at]) {
-                name = "${name}${ended[at..(at + 1u64)].lower()}"
+                name_bytes.push_byte(ascii_lower_byte(b[at]))
                 at = at + 1u64
             }
+            let name = text_of(move name_bytes)?
             while b[at] == 32u8 || b[at] == 9u8 {
                 at = at + 1u64
             }
@@ -155,6 +160,11 @@ priv fn parse_config(text: str) -> Option<Vec<ConfigEntry>> {
                 at = at + 1u64
                 value = read_value(b, mut at)?
             } else if b[at] != 10u8 {
+                return Option.None
+            }
+            // Each key repeats the section, so a long one with many settings would fill the memory.
+            key_bytes = key_bytes + section.len() + name.len()
+            if key_bytes > MAX_KEY_BYTES {
                 return Option.None
             }
             out.push(ConfigEntry { key: "${section}.${name}", value: move value })
@@ -210,12 +220,24 @@ priv fn is_harmless_setting(entry: ConfigEntry) -> bool {
 
 /// Who can have written a folder inside the root.
 priv enum Origin {
-    /// It is the root, which the owner named.
+    /// It is the root, and the owner named it as a bare repository. The folder of an ordinary
+    /// repository holds what a clone checked out.
     Root,
-    /// It is a `.git` folder or lies in one. Git never checks such a path out, in any letter case.
+    /// It is a `.git` folder or lies in one, and in no working tree that was put in there. Git
+    /// never checks such a path out, in any letter case.
     DotGit,
     /// It can have come with a clone.
     Tracked,
+}
+
+/// Whether `dir` holds a `.git` file or folder, as the top of a working tree does, or cannot tell.
+priv fn may_hold_dot_git(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.lstat(path_join(dir, ".git"))?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => kind != .NotFound,
+    }
 }
 
 priv fn origin_of(root: AllowedRepo, dir: str) -> Origin needs { std.sys.Fs } {
@@ -223,11 +245,14 @@ priv fn origin_of(root: AllowedRepo, dir: str) -> Origin needs { std.sys.Fs } {
     loop {
         if folder_id_at(cur) is .Some(id) {
             if same_id(id, root.id) {
-                return if cur == dir { Origin.Root } else { Origin.Tracked }
+                return if root.is_bare && cur == dir { Origin.Root } else { Origin.Tracked }
             }
         }
         if ascii_eq_ignore_case(path_basename(cur), ".git") {
             return Origin.DotGit
+        }
+        if may_hold_dot_git(cur) {
+            return Origin.Tracked
         }
         let up = path_parent(cur)
         if up == cur {
@@ -369,7 +394,7 @@ priv fn has_safe_settings(root: AllowedRepo, git_dir: str, dir: str, is_tracked:
 }
 
 /// The object stores that the store `dir` borrows from, or None when one is outside the root or
-/// cannot be read as git reads it.
+/// cannot be read as git reads it, or when there are too many.
 priv fn borrowed_stores(root: AllowedRepo, dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for name in ["alternates", "http-alternates"] {
@@ -381,6 +406,10 @@ priv fn borrowed_stores(root: AllowedRepo, dir: str) -> Option<Vec<str>> needs {
         for line in split_lines(text) {
             if line.is_empty() || line.starts_with("#") {
                 continue
+            }
+            // Before the path is looked up, which takes far longer than reading the line.
+            if out.len() == MAX_STORES {
+                return Option.None
             }
             // Git reads a line that starts with a quote as an escaped path.
             if name == "http-alternates" || line.starts_with("\"") {
@@ -423,11 +452,13 @@ priv fn keeps_stores_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys
 }
 
 /// Whether git stays inside the root when it reads `dir` for the git directory `git_dir`: that
-/// folder itself, or the one with its shared data. Both are resolved and inside.
+/// folder itself, or the one with its shared data. Both are resolved and inside. The `HEAD` and
+/// `index` of a `git_dir` that can be tracked must not meet settings such a folder may not have,
+/// so its shared data gets the same checks, wherever it is.
 priv fn is_safe_git_dir(root: AllowedRepo, git_dir: str, dir: str) -> bool needs { std.sys.Fs } {
     let is_tracked = match origin_of(root, dir) {
         .Root => return true,
-        .DotGit => false,
+        .DotGit => dir != git_dir && origin_of(root, git_dir) is .Tracked,
         .Tracked => true,
     }
     if !has_safe_settings(root, git_dir, dir, is_tracked) || !keeps_stores_inside(root, dir) {

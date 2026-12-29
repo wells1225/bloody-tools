@@ -586,6 +586,14 @@ class Tracked:
         assert not let_in, f"{len(let_in)} of {len(self.names)} not refused: {', '.join(let_in)}"
 
 
+def index_naming(path: bytes, blob: str) -> bytes:
+    """A git `index` that lists the file `path`, which may be anywhere, with the content `blob`."""
+    entry = bytes(24) + (0o100644).to_bytes(4, "big") + bytes(12) + bytes.fromhex(blob) + len(path).to_bytes(2, "big") + path
+    entry += bytes(8 - len(entry) % 8)
+    index = b"DIRC" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + entry
+    return index + hashlib.sha1(index).digest()
+
+
 NO_COMMIT = "ref: refs/heads/new\n"
 SHOW_OTHER = ("git_show", {"revision": "HEAD:f.txt"}, OTHER_TEXT)
 
@@ -660,10 +668,7 @@ def test_tracked_settings(box: Box) -> None:
     blob = box.git(t.other, "rev-parse", "HEAD:f.txt").strip()
     path = b"../../other/new.txt"
     (t.other / "new.txt").write_bytes(b"not committed\n")
-    entry = bytes(24) + (0o100644).to_bytes(4, "big") + bytes(12) + bytes.fromhex(blob) + len(path).to_bytes(2, "big") + path
-    entry += bytes(8 - len(entry) % 8)
-    index = b"DIRC" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + entry
-    index += hashlib.sha1(index).digest()
+    index = index_naming(path, blob)
     objects = {f"objects/{blob[:2]}/{blob[2:]}": (t.other / ".git" / "objects" / blob[:2] / blob[2:]).read_bytes()}
     t.add("index", {"config": f"{core}\tworktree = ../sub\n", "index": index, **objects})
     asks["index"] = ("git_diff_unstaged", {}, "+not committed")
@@ -723,6 +728,158 @@ def test_tracked_alternates(box: Box) -> None:
     t.check(asks)
 
 
+def test_tracked_root_folder(box: Box) -> None:
+    # The top folder of a clone holds tracked files too, so it is no better than a folder below it
+    # when it is named as the shared data or as an object store.
+    def case(name: str) -> Tracked:
+        (box.td / name).mkdir()
+        return Tracked(Box(box.td / name))
+
+    def put(t: Tracked, files: dict[str, str]) -> None:
+        for file, text in files.items():
+            (t.source / file).parent.mkdir(parents=True, exist_ok=True)
+            (t.source / file).write_bytes(text.encode())
+
+    failures: list[str] = []
+
+    def check(name: str, t: Tracked, asks: dict[str, tuple[str, dict[str, Any], str]]) -> None:
+        t.clone()
+        try:
+            t.check(asks)
+        except AssertionError as e:
+            failures.append(f"{name}: {e}")
+
+    t = case("settings")
+    ran = (box.td / "settings" / "ran").as_posix()
+    config = f'[core]\n\trepositoryformatversion = 1\n\tworktree = ../sub\n\tfsmonitor = "echo ran >{ran}; :"\n'
+    put(t, {"config": config + "[extensions]\n\tworktreeConfig = true\n", "objects/k": "", "refs/k": ""})
+    t.add("x", {"HEAD": NO_COMMIT, "commondir": "..\n", "config.worktree": "[core]\n\tworktree = ../sub\n"})
+    t.add("y", {"HEAD": NO_COMMIT, "commondir": "..\n"})
+    t.clone()
+    server = Server([str(BRISK), "--repository", str(t.root)], t.box.env)
+    for name in t.names:
+        for tool, arguments in TOOLS.items():
+            if server.ask(tool, t.root / name, **arguments) != outside(t.root / name, t.root):
+                failures.append(f"settings: {name} ({tool})")
+    server.end()
+    if Path(ran).exists():
+        failures.append("settings: a program ran")
+        Path(ran).unlink()
+    server = Server([str(BRISK)], t.box.env)
+    server.ask("git_status", t.root / "x")
+    server.end()
+    assert Path(ran).exists(), "the program does not run without a limit: the test proves nothing"
+
+    t = case("alternates")
+    put(t, {"objects/info/alternates": "../../other/.git/objects\n", "refs/heads/main": t.sha + "\n"})
+    t.add("x", {"commondir": "..\n"})
+    check("alternates", t, {"x": SHOW_OTHER})
+
+    t = case("a link in a store")
+    t.box.git(t.box.td, "clone", "-q", "--bare", "--no-local", str(t.other), "packed.git")
+    (t.source / "pack").symlink_to(os.sep.join(["..", "packed.git", "objects", "pack"]), target_is_directory=True)
+    t.add("x", {"objects/info/alternates": "../..\n"})
+    check("a link in a store", t, {"x": SHOW_OTHER})
+    assert not failures, "; ".join(failures)
+
+
+def test_tracked_dotdot_after_a_link(box: Box) -> None:
+    # Git for Windows applies the `..` to the text, which leads to `other` next to the root. After
+    # following the links it is the root's own `.git`.
+    t = Tracked(box)
+    (t.source / "d1" / "d2").mkdir(parents=True)
+    (t.source / "d1" / "d2" / "k").write_text("")
+    (t.source / "d1" / "y").mkdir()
+    (t.source / "d1" / "y" / "k").write_text("")
+    (t.source / "ln").symlink_to(os.sep.join(["d1", "d2"]), target_is_directory=True)
+    (t.source / "other").symlink_to(".", target_is_directory=True)
+    t.add("commondir", {"commondir": "../ln/../../other/.git\n"})
+    t.add("gitdir", {"commondir": ".\n", "gitdir": "../ln/../y/.git\n"})
+    if WINDOWS:
+        t.add("backslashes", {"commondir": "..\\ln\\..\\..\\other\\.git\n"})
+    t.clone()
+    assert (t.root / "ln").is_symlink(), "the clone holds no links: the test proves nothing"
+    t.check({name: SHOW_OTHER for name in t.names if WINDOWS and name != "gitdir"})
+
+
+def test_tracked_folder_shares_a_submodule(box: Box) -> None:
+    # The submodule's own settings hold its work tree. With a tracked `index`, git would show any file.
+    t = Tracked(box)
+    source = box.repo("submodule source")
+    allow = ("-c", "protocol.file.allow=always")
+    box.git(t.source, *allow, "submodule", "--quiet", "add", str(source), "sm")
+    blob = box.git(source, "rev-parse", "HEAD:f.txt").strip()
+    (t.other / "new.txt").write_bytes(b"not committed\n")
+    index = index_naming(b"../../other/new.txt", blob)
+    t.add("a/b/x", {"commondir": "../../../.git/modules/sm\n", "index": index})
+    t.clone()
+    box.git(t.root, *allow, "submodule", "--quiet", "update", "--init")
+    module = t.root / ".git" / "modules" / "sm"
+    box.git(t.root / "sm", "config", "core.repositoryformatversion", "1")
+    box.git(t.root / "sm", "config", "extensions.worktreeConfig", "true")
+    assert "worktree = " in (module / "config").read_text(), "the submodule names no work tree: the test proves nothing"
+    t.check({"a/b/x": ("git_diff_unstaged", {}, "+not committed")})
+    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    for path in (module, t.root / "sm"):
+        assert server.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
+        assert server.ask("git_status", path)[0] == "ok", path
+    server.end()
+
+
+def test_worktree_inside_dot_git(box: Box) -> None:
+    # What a worktree in `.git` holds was checked out, so it is tracked there as well.
+    t = Tracked(box)
+    ran = (box.td / "ran").as_posix()
+    config = f'[core]\n\trepositoryformatversion = 0\n\tworktree = ../sub\n\tfsmonitor = "echo ran >{ran}; :"\n'
+    t.add("y", {"HEAD": NO_COMMIT, "config": config})
+    # The top of that worktree as an object store. The link leads out from there.
+    box.git(box.td, "clone", "-q", "--bare", "--no-local", str(t.other), "packed.git")
+    up = [".."] * 4
+    (t.source / "pack").symlink_to(os.sep.join([*up, "packed.git", "objects", "pack"]), target_is_directory=True)
+    t.add("store", {"objects/info/alternates": "../../.git/checkouts/w\n"})
+    t.clone()
+    checkout = t.root / ".git" / "checkouts" / "w"
+    box.git(t.root, "worktree", "add", "-q", "--detach", str(checkout))
+    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    let_in = [tool for tool, arguments in TOOLS.items() if server.ask(tool, checkout / "y", **arguments) != outside(checkout / "y", t.root)]
+    server.end()
+    ran_with_limit = Path(ran).exists()
+    server = Server([str(BRISK)], box.env)
+    server.ask("git_status", checkout / "y")
+    server.end()
+    assert Path(ran).exists(), "the program does not run without a limit: the test proves nothing"
+    assert not let_in and not ran_with_limit, f"not refused: {let_in}, program ran: {ran_with_limit}"
+    t.check({"store": SHOW_OTHER})
+    # The worktree itself, and its folder in `.git`, still work.
+    with Pair(box, "--repository", t.root) as pair:
+        for path in (checkout, t.root / ".git" / "worktrees" / "w", t.root / ".git"):
+            assert pair.same("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
+
+
+def test_tracked_files_that_take_long_to_read(box: Box) -> None:
+    t = Tracked(box)
+    t.add("stores", {"objects/info/alternates": "a\n" * 40_000})
+    t.add("the same store", {"objects/info/alternates": "../../sub\n" * 40_000})
+    t.add("a long name", {"config": "[core]\n" + "a" * 600_000 + "\n"})
+    # Each of the settings repeats the section's name.
+    t.add("a long section", {"config": f'[user "{"a" * 10_000}"]\n' + "b\n" * 1_000})
+    t.clone()
+    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    wrong = []
+    for name in t.names:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            answer = server.ask("git_branch", t.root / name, branch_type="local")
+            times.append(time.perf_counter() - start)
+            if answer != outside(t.root / name, t.root) or times[-1] > 2:
+                break
+        if answer != outside(t.root / name, t.root) or min(times) >= 0.5:
+            wrong.append(f"{name}: {answer[0]} after {min(times):.2f}s")
+    server.end()
+    assert not wrong, "; ".join(wrong)
+
+
 def test_untracked_git_directories(box: Box) -> None:
     # What git keeps in `.git` cannot come with a clone, and the root was named by the owner.
     other = box.repo("other", OTHER_TEXT)
@@ -769,12 +926,14 @@ def test_untracked_git_directories(box: Box) -> None:
         if WINDOWS:
             junction(bare / "refs" / "junction", root / "wt")
             assert pair.brisk.ask("git_show", bare, **show) == outside(bare, root)
-    # The root itself may borrow from anywhere.
+    # A bare root itself may borrow from anywhere, also when a worktree of it is named.
     borrowing = box.td / "borrowing.git"
     box.git(box.td, "clone", "-q", "--bare", "--shared", str(other), str(borrowing))
     box.git(borrowing, "config", "include.path", "../outside.cfg")
+    box.git(borrowing, "worktree", "add", "-q", "--detach", str(borrowing / "wt"))
     with Pair(box, "--repository", borrowing) as pair:
-        assert pair.same("git_show", borrowing, **show) == ("ok", OTHER_TEXT)
+        for path in (borrowing, borrowing / "wt", borrowing / "worktrees" / "wt"):
+            assert pair.same("git_show", path, **show) == ("ok", OTHER_TEXT), path
 
 
 # --- git does not climb into a parent repository ---

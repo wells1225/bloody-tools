@@ -310,6 +310,13 @@ test "settings are read as git reads them" {
     }
 }
 
+test "a long name is read, and keys that repeat a long section are refused" {
+    assert listed("[core]\n${"A".repeat(5_000u64)} = x") == "core.${"a".repeat(5_000u64)}=x|"
+    let section = "[user \"${"a".repeat(10_000u64)}\"]\n"
+    assert parse_config("${section}${"b\n".repeat(400u64)}") is .Some(_)
+    assert parse_config("${section}${"b\n".repeat(500u64)}") is .None
+}
+
 test "only settings of an ordinary bare repository are harmless" {
     for key in ["core.bare", "core.repositoryformatversion", "remote.o.url", "remote.a.b.fetch", "branch.main.merge", "extensions.objectformat"] {
         assert is_harmless_setting(setting(key, "x"))
@@ -329,11 +336,53 @@ test "a `..` after a name is recognized" {
     for path in ["", "..", "../..", "../../a/b", "./../a", "..//../a", "a/b", "a..", "/a/b"] {
         assert !has_late_dotdot(path)
     }
-    for path in ["a/..", "../a/../b", "a/./../b", "/..", "/a/../b"] {
+    for path in ["a/..", "../a/../b", "../ln/../../other/.git", "a/./../b", "/..", "/a/../b"] {
         assert has_late_dotdot(path)
     }
     for path in ["..\\a\\..\\b", "C:\\..\\a", "\\a\\..", "a\\..", "//h/s/.."] {
         assert has_late_dotdot(path) == (is_windows() || path.starts_with("//"))
+    }
+}
+
+priv fn root_at(path: str, is_bare: bool) -> AllowedRepo needs { std.sys.Fs } {
+    let id = folder_id_at(path) ?? std.sys.FileId { dev: 0u64, low: 0u64, high: 0u64 }
+    AllowedRepo { path: path.clone(), id: id, is_bare: is_bare }
+}
+
+test "who can have written a folder inside the root" {
+    provide { std.sys.MemFs } {
+        for dir in [
+            "/r/.git/modules/sm", "/r/.git/worktrees/w", "/r/x", "/r/sub/.git/objects", "/r/.git/checkouts/w/y/z",
+            "/r/.git/checkouts/own/.git/objects",
+        ] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.Fs.write("/r/.git/checkouts/w/.git", b"gitdir: x")?
+        let normal = root_at("/r", false)
+        // The folder of a repository that is not bare holds tracked files.
+        for dir in ["/r", "/r/x", "/r/sub", "/r/missing", "/r/.git/checkouts/w", "/r/.git/checkouts/w/y", "/r/.git/checkouts/w/y/z"] {
+            assert origin_of(normal, dir) is .Tracked
+        }
+        for dir in [
+            "/r/.git", "/r/.git/modules/sm", "/r/.git/worktrees/w", "/r/.git/checkouts", "/r/sub/.git", "/r/sub/.git/objects",
+            "/r/.git/checkouts/own/.git/objects",
+        ] {
+            assert origin_of(normal, dir) is .DotGit
+        }
+        let bare = root_at("/r", true)
+        assert origin_of(bare, "/r") is .Root
+        assert origin_of(bare, "/r/x") is .Tracked
+    }
+}
+
+test "a store that borrows from too many is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/x/info")?
+        let root = root_at("/r", false)
+        std.sys.Fs.write("/r/x/info/alternates", std.bytes.of_str("# c\n\n${"../a\n".repeat(MAX_STORES)}"))?
+        assert borrowed_stores(root, "/r/x") is .Some(_)
+        std.sys.Fs.write("/r/x/info/alternates", std.bytes.of_str("../a\n".repeat(MAX_STORES + 1u64)))?
+        assert borrowed_stores(root, "/r/x") is .None
     }
 }
 

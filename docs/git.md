@@ -69,19 +69,21 @@ Before each tool call:
 
 These checks run when the path in the call is itself a git directory (a bare repository, a `.git` folder, or a folder in one), not when it is a normal repository folder with a `.git` in it. They cover the named folder, the folder with its shared data, and the folder `git` starts in.
 
-For every git directory except the root itself:
+For every git directory except a root that is a bare repository itself:
 
-- `config` and `config.worktree` must be readable, valid UTF-8, and at most 1 MiB. A value over more than one line, `[include]`, and `[includeIf]` are refused. A `core.worktree` must lead inside the root.
-- Each line in `objects/info/alternates` must name a folder inside the root. The same goes for the stores that such a store borrows from, up to 32 in all. A quoted line and any line in `objects/info/http-alternates` are refused.
-- In `core.worktree` and alternates, a `..` after a folder name is refused, because `git` and Windows do not always agree on what it means after a link.
+- `config` and `config.worktree` must be readable, valid UTF-8, and at most 1 MiB. A value over more than one line, `[include]`, and `[includeIf]` are refused, and so are settings whose names take more than 4 MiB together. A `core.worktree` must lead inside the root.
+- Each line in `objects/info/alternates` must name a folder inside the root. The same goes for the stores that such a store borrows from, up to 32 in all. A file with more than 32 such lines is refused, even if they repeat. A quoted line and any line in `objects/info/http-alternates` are refused.
+- In `core.worktree`, alternates, `commondir`, and `gitdir`, a `..` after a folder name is refused, because `git` and Windows do not always agree on what it means after a link.
 - `HEAD`, `config`, `index`, `refs`, `objects`, and the other main parts may be links only if they lead inside the root.
 
-`git` never checks out a path with a `.git` part, so a git directory without one can be ordinary tracked files. Such a folder, for example `<root>/bare.git`, must also pass these:
+`git` never checks out a path with a `.git` part, so a git directory without one can be ordinary tracked files. That includes the folder of a normal repository itself: with `<root>/.git` there, the other files in `<root>` came with the clone. It also includes what a worktree placed inside `.git` has checked out. Such a folder, for example `<root>/bare.git`, must also pass these. So must the folder its `commondir` file names, even one in `.git`:
 
 - It holds no symbolic link, junction, or special file at any depth, not even one that leads inside. The same goes for the stores it borrows from. More than 100,000 files and folders are refused.
 - Its settings are only those an ordinary bare repository has: the basic `core.*` ones, `remote.*` addresses, `branch.*`, `gc.*`, `receive.*`, and the like. Everything else is refused. That covers settings that start programs (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `diff.external`, `filter.*`, `credential.*`, `gpg.*`), read other files (`core.attributesFile`, `mailmap.file`), or fetch missing objects (`extensions.partialClone`, `remote.*.promisor`).
 - `core.worktree` is refused even when it leads inside. With a work tree, a tracked `index` can make `git diff` show any file on the disk, and a tracked hook can run.
 - `extensions.refStorage` may only be `files`, because other values can name a folder. A bare repository that uses `reftable` can therefore not be named, unless it is the root.
+
+`brisk-git` recognizes a worktree inside `.git` by its own `.git` file. Do not check files out into a folder inside `.git` in a way that leaves none, such as `git --work-tree=.git/x checkout`: such files are taken for `git`'s own.
 
 A bare repository of your own inside the root that is refused can be used by starting a server with `--repository` on it.
 
@@ -182,7 +184,7 @@ Runtime behavior:
 17. **`--repository` at the start:** Every refusal exits `1` with one line; the official server exits `0` for some. A repeated `--repository` is refused; the official server uses the last one. `-rpath` without a space is refused. `brisk-git` also refuses a root without a folder identity, one whose path holds a list separator, one written as `\\?\` or `\\.\`, and a bare repository whose configuration does not say `bare = true`.
 18. **No `instructions` with `--repository`:** The official server names the allowed repository in its `initialize` answer.
 19. **Paths with `--repository`:** The refusal shows `repo_path` as it was sent; the official server shows it with Windows separators. On Windows, a `..` after a link is applied after following the link, and paths that Windows opens under another name are refused. A path that cannot be resolved, such as a link that leads to itself, gets the refusal for an outside path; the official server answers `Invalid path: ...`, which tells that something is there. A `..` after a missing part is refused; the official server applies it to the text on Windows. A folder whose parent path holds a list separator is refused.
-20. **Git directories with `--repository`:** A call that names a git directory is refused when its `gitdir` or `commondir` file leads outside the root, which includes `<root>/.git/worktrees/<name>` of a worktree outside, and when its links, settings, or object stores do not pass the checks under "When a call names a git directory". The official server follows all of these.
+20. **Git directories with `--repository`:** A call that names a git directory is refused when its `gitdir` or `commondir` file leads outside the root (which includes `<root>/.git/worktrees/<name>` of a worktree outside) or has a `..` after a folder name, and when its links, settings, or object stores do not pass the checks under "When a call names a git directory". The official server follows all of these.
 
 ## Tests
 

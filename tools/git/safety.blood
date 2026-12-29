@@ -624,6 +624,8 @@ pub fn cmd_git_remote(repo_path: str) -> str needs { std.sys.Fs, std.sys.Env, st
 pub struct AllowedRepo {
     pub path: str,
     id: std.sys.FileId,
+    /// Whether it is a bare repository. If not, the folder itself can hold tracked files.
+    is_bare: bool,
 }
 
 /// Identity of a folder that is no link (on Windows a junction is one), or None when there is none
@@ -813,7 +815,7 @@ pub fn find_allowed_repo(given: str) -> AllowedRepo needs { std.sys.Fs, std.sys.
             let .Some(id) = folder_id_at(cur) else {
                 fail GitErr { message: "${cur} cannot be used with --repository: its file system gives no folder identity, so brisk-git could not notice if it were replaced" }
             }
-            return AllowedRepo { path: cur.clone(), id: id }
+            return AllowedRepo { path: cur.clone(), id: id, is_bare: repo.is_bare }
         }
         // As git does, stop at a `.git` file that leads nowhere.
         let dotgit = path_join(cur, ".git")
@@ -857,12 +859,18 @@ priv fn resolve_inside(root: AllowedRepo, path: str) -> Option<str> needs { std.
     if is_within(root.id, resolved) { Option.Some(move resolved) } else { Option.None }
 }
 
+/// The resolved folder with the shared data of the git directory `dir`, if it is inside the root.
+priv fn common_dir_inside(root: AllowedRepo, dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let file = path_join(dir, "commondir")
+    if std.sys.Env.var("GIT_COMMON_DIR") is .None && lexists(file) {
+        return resolve_written(root, dir, commondir_text(file)?)
+    }
+    resolve_inside(root, common_dir_of(dir)?)
+}
+
 /// Whether git, when it takes the resolved `dir` for a git directory, stays inside the root.
 priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let .Some(named) = common_dir_of(dir) else {
-        return false
-    }
-    let .Some(common_dir) = resolve_inside(root, named) else {
+    let .Some(common_dir) = common_dir_inside(root, dir) else {
         return false
     }
     if !lexists(path_join(dir, "HEAD")) || !lexists(path_join(common_dir, "refs")) {
@@ -890,6 +898,9 @@ priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sy
         return Option.None
     }
     if linked_worktree_of(path) is .Some(named) {
+        if has_late_dotdot(gitdir_text(path)) {
+            return Option.None
+        }
         let _ = resolve_inside(root, named)?
     }
     let repo = try {
