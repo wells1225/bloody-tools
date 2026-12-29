@@ -28,7 +28,7 @@ For another stdio server, choose an alias such as `docs`. The `server_name` must
 }
 ```
 
-Brisk starts each explicit command directly with its argument array. It inherits ordinary path, profile, locale, and temporary-directory variables. Name any other required variables in `pass_env`. Only list variable names. Brisk does not add a shell, interpret pipelines, or import client settings.
+Brisk starts each explicit command directly with its argument array. It passes on the variables that the official MCP TypeScript SDK passes by default, plus locale, temporary-directory, and XDG folder variables. On Windows that includes the system drive, Program Files, `ProgramData`, `ComSpec`, and `PATHEXT`. The full list for each system is `INHERITED` in `src/backends/client.rs`. Name any other required variables in `pass_env`. Only list variable names. Brisk does not add a shell, interpret pipelines, or import client settings.
 
 ## Speed up Node startup
 

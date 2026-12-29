@@ -106,7 +106,7 @@ pub fn peer() {
             "tools/list" if message["params"].get("cursor").is_none() => json!({"tools":[
                 {"name":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},
                     "description":match mode.as_str() {
-                        "notice-changed" | "notice-idle" if called => "Revised description".to_owned(),
+                        "notice-changed" | "notice-idle" | "notice-glued" if called => "Revised description".to_owned(),
                         "changed" => "A new contract".to_owned(),
                         "long-description" => format!("Read\n{} end", "猫".repeat(100)),
                         _ => "Echo the input".to_owned()
@@ -193,8 +193,15 @@ pub fn peer() {
             }
             _ => panic!("Unexpected message"),
         };
-        println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+        let reply = json!({"jsonrpc":"2.0","id":id,"result":result});
+        if mode == "notice-glued" && message["method"] == "tools/call" {
+            // One write, so the notice is read along with the reply.
+            println!("{reply}\n{notice}");
+        } else {
+            println!("{reply}");
+        }
         if mode == "notice-idle" && message["method"] == "tools/call" {
+            std::thread::sleep(std::time::Duration::from_millis(10));
             println!("{notice}");
         }
         if mode == "crash-after-reply" && message["method"] == "tools/call" {

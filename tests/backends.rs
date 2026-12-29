@@ -145,30 +145,49 @@ fn reuse_and_idle(f: &Fixture) {
 }
 
 fn tool_notices(f: &Fixture) {
-    for mode in ["notice-same", "notice-changed", "notice-idle", "unstable"] {
+    for mode in [
+        "notice-same",
+        "notice-changed",
+        "notice-glued",
+        "notice-idle",
+        "unstable",
+    ] {
         f.file("mode", mode);
         f.file("events", "");
-        let call = b"{\"tool\":\"demo__echo\"}\n";
-        let rows = frames(
-            &f.run(&["rpc", "--catalog", "catalog.json"], &call.repeat(2))
-                .stdout,
-        );
-        assert_eq!(
-            rows[0]["data"]["content"][0]["text"], "ok",
-            "{mode}: {rows:?}"
-        );
+        let mut child = Command::new(bin())
+            .current_dir(f.0.path())
+            .args(["rpc", "--catalog", "catalog.json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut call = || {
+            writeln!(input, "{}", json!({"tool":"demo__echo"})).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let first = call();
+        assert_eq!(first["data"]["content"][0]["text"], "ok", "{mode}: {first}");
+        // Long enough for an idle notice to arrive, inside the 180 ms idle limit.
+        std::thread::sleep(Duration::from_millis(60));
+        let second = call();
+        drop(input);
+        assert!(child.wait().unwrap().success());
         let events = trace(f);
         assert!(events.contains("relist"), "{mode}: {events}");
         if mode == "notice-same" {
-            assert_eq!(rows[1]["ok"], true);
+            assert_eq!(second["ok"], true, "{second}");
             assert_eq!(events, "start\necho\nrelist\necho\nstop\n");
         } else {
             assert_eq!(
-                rows[1]["error"]["code"], "catalog_changed",
-                "{mode}: {rows:?}"
+                second["error"]["code"], "catalog_changed",
+                "{mode}: {second}"
             );
-            assert_ne!(rows[1]["error"]["outcome_unknown"], true);
-            assert_eq!(events.matches("echo").count(), 1);
+            assert_ne!(second["error"]["outcome_unknown"], true);
+            assert_eq!(events.matches("echo").count(), 1, "{events}");
         }
     }
     f.file("mode", "");

@@ -32,6 +32,55 @@ fn release_idle_pages() {
     }
 }
 
+// Every server gets these. They hold no secrets and include what the official
+// MCP TypeScript SDK passes by default. Other names go in `pass_env`.
+#[cfg(windows)]
+const INHERITED: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LANG",
+    "LC_ALL",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+];
+#[cfg(not(windows))]
+const INHERITED: &[&str] = &[
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "TEMP",
+    "TERM",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+];
+
 pub(super) enum Request {
     Probe,
     List,
@@ -132,25 +181,10 @@ impl Client {
         if let Some(cache) = &server.node_compile_cache {
             cmd.env("NODE_COMPILE_CACHE", cache);
         }
-        for key in [
-            "PATH",
-            "SystemRoot",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "HOME",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "LANG",
-            "LC_ALL",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_DATA_HOME",
-        ]
-        .into_iter()
-        .chain(server.pass_env.iter().map(String::as_str))
+        for key in INHERITED
+            .iter()
+            .copied()
+            .chain(server.pass_env.iter().map(String::as_str))
         {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);

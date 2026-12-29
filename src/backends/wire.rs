@@ -14,10 +14,43 @@ pub(super) struct Peer {
     pub(super) config: Arc<Server>,
     next: u64,
     pub(super) tools: Option<Map<String, Value>>,
+    /// Tool-list notices received, and how many the last comparison covered.
+    notices: u64,
+    checked: u64,
 }
 
 fn invalid() -> Error {
     Error::new("backend", "Invalid or unexpected MCP response")
+}
+
+/// Reports whether output is waiting in the pipe, without blocking.
+#[cfg(windows)]
+fn waiting(pipe: &ChildStdout) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let mut ready = 0;
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut ready,
+            std::ptr::null_mut(),
+        )
+    };
+    ok != 0 && ready > 0
+}
+
+#[cfg(unix)]
+fn waiting(pipe: &ChildStdout) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut poll = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    (unsafe { libc::poll(&mut poll, 1, 0) }) > 0 && poll.revents & libc::POLLIN != 0
 }
 
 impl Peer {
@@ -28,6 +61,8 @@ impl Peer {
             config,
             next: 0,
             tools: None,
+            notices: 0,
+            checked: 0,
         }
     }
 
@@ -42,6 +77,56 @@ impl Peer {
         Ok(())
     }
 
+    /// Reads one message. Returns `None` at end of output.
+    fn receive(&mut self, buf: &mut Vec<u8>) -> Result<Option<Value>> {
+        match line(&mut self.output, buf, MAX_FRAME)? {
+            Line::Complete => {}
+            Line::Eof => return Ok(None),
+            Line::TooLong => return Err(Error::limit("Backend frame exceeds 1 MiB")),
+        }
+        let msg = crate::document::parse(buf)
+            .map_err(|e| if e.code == "limit" { e } else { invalid() })?;
+        if msg["jsonrpc"] != "2.0" {
+            return Err(invalid());
+        }
+        Ok(Some(msg))
+    }
+
+    /// Answers a server request or counts a notice. Returns false for a reply.
+    fn handle_unprompted(&mut self, msg: &Value) -> Result<bool> {
+        let Some(m) = msg["method"].as_str() else {
+            return Ok(false);
+        };
+        if let Some(id) = msg.get("id") {
+            let reply = if m == "ping" {
+                json!({"jsonrpc":"2.0","id":id,"result":{}})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported backend request"}})
+            };
+            self.send(reply)?;
+        } else if m == "notifications/tools/list_changed" {
+            self.notices += 1;
+        }
+        Ok(true)
+    }
+
+    /// Reads whatever the server sent since the last reply.
+    fn drain(&mut self) -> Result<()> {
+        let mut buf = vec![];
+        for _ in 0..128 {
+            if self.output.buffer().is_empty() && !waiting(self.output.get_ref()) {
+                return Ok(());
+            }
+            let Some(msg) = self.receive(&mut buf)? else {
+                return Ok(());
+            };
+            if !self.handle_unprompted(&msg)? {
+                return Err(invalid());
+            }
+        }
+        Err(Error::limit("Too many MCP notifications between calls"))
+    }
+
     pub(super) fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
         self.next += 1;
         let mut request = json!({"jsonrpc":"2.0","id":self.next,"method":method});
@@ -49,35 +134,13 @@ impl Peer {
         self.send(request)?;
         let mut buf = vec![];
         for _ in 0..128 {
-            match line(&mut self.output, &mut buf, MAX_FRAME)? {
-                Line::Complete => {}
-                Line::Eof => {
-                    return Err(Error::new(
-                        "backend",
-                        "Backend closed before replying. No automatic retry.",
-                    ));
-                }
-                Line::TooLong => return Err(Error::limit("Backend frame exceeds 1 MiB")),
-            }
-            let mut msg = crate::document::parse(&buf)
-                .map_err(|e| if e.code == "limit" { e } else { invalid() })?;
-            if msg["jsonrpc"] != "2.0" {
-                return Err(invalid());
-            }
-            if let Some(m) = msg["method"].as_str() {
-                if let Some(id) = msg.get("id") {
-                    let reply = if m == "ping" {
-                        json!({"jsonrpc":"2.0","id":id,"result":{}})
-                    } else {
-                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported backend request"}})
-                    };
-                    self.send(reply)?;
-                } else if m == "notifications/tools/list_changed" {
-                    return Err(Error::new(
-                        "catalog_changed",
-                        "Backend tools changed. Re-index the catalog.",
-                    ));
-                }
+            let Some(mut msg) = self.receive(&mut buf)? else {
+                return Err(Error::new(
+                    "backend",
+                    "Backend closed before replying. No automatic retry.",
+                ));
+            };
+            if self.handle_unprompted(&msg)? {
                 continue;
             }
             if msg["id"] != self.next {
@@ -110,11 +173,7 @@ impl Peer {
         )
     }
 
-    fn list_tools(
-        &mut self,
-        response: Value,
-        mut visit: impl FnMut(&str, &mut Value) -> Result<()>,
-    ) -> Result<()> {
+    fn ready(&mut self, response: &Value) -> Result<()> {
         if !response["protocolVersion"]
             .as_str()
             .is_some_and(|p| crate::protocol::VERSIONS.contains(&p))
@@ -125,7 +184,10 @@ impl Peer {
                 "Unsupported MCP version or missing tools capability",
             ));
         }
-        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+    }
+
+    fn list_tools(&mut self, mut visit: impl FnMut(&str, &mut Value) -> Result<()>) -> Result<()> {
         let mut params = json!({});
         for _ in 0..8 {
             let mut list = self.exchange("tools/list", params)?;
@@ -155,9 +217,10 @@ impl Peer {
                 )
             })?
             .to_owned();
+        self.ready(&response)?;
         let mut tools = Map::new();
         let mut budget = SchemaBudget::default();
-        self.list_tools(response, |name, tool| {
+        self.list_tools(|name, tool| {
             if !valid_tool(tool, name) || tools.contains_key(name) {
                 return Err(invalid());
             }
@@ -181,9 +244,15 @@ impl Peer {
                 "Unexpected backend name. Check the manifest.",
             ));
         }
+        self.ready(&response)?;
+        self.allowed_tools(budget)
+    }
+
+    /// Lists the allowed tools and compares them with the catalog.
+    fn allowed_tools(&mut self, budget: &mut SchemaBudget) -> Result<Map<String, Value>> {
         let config = Arc::clone(&self.config);
         let mut tools = Map::new();
-        self.list_tools(response, |name, tool| {
+        self.list_tools(|name, tool| {
             if !config.allow.iter().any(|n| n == name) {
                 return Ok(());
             }
@@ -226,6 +295,27 @@ impl Peer {
         Ok(tools)
     }
 
+    /// Compares the tools again after a notice. Nothing has been sent for the
+    /// pending call, so a failure here has a known outcome.
+    fn verify_tools(&mut self) -> Result<()> {
+        self.drain()?;
+        for _ in 0..3 {
+            if self.checked == self.notices {
+                return Ok(());
+            }
+            let seen = self.notices;
+            self.allowed_tools(&mut SchemaBudget::default())?;
+            self.checked = seen;
+        }
+        if self.checked == self.notices {
+            return Ok(());
+        }
+        Err(Error::new(
+            "catalog_changed",
+            "Backend tools kept changing. Re-index the catalog.",
+        ))
+    }
+
     pub fn execute(&mut self, request: Request) -> Result<Value> {
         let mut budget = SchemaBudget::default();
         if self.tools.is_none() && !matches!(request, Request::Probe) {
@@ -248,8 +338,11 @@ impl Peer {
                 if !self.tools.as_ref().is_some_and(|t| t.contains_key(&name)) {
                     return Err(Error::denied("The backend tool is not in the catalog"));
                 }
+                self.verify_tools()?;
                 if self.config.server_name == "t3-tool-gateway" && name == "tool_call" {
                     self.check_gateway_action(args["toolId"].as_str().ok_or_else(invalid)?)?;
+                    // The Gateway check is itself a call, so a notice may have followed it.
+                    self.verify_tools()?;
                 }
                 let mut params = json!({"name":name});
                 params["arguments"] = Value::Object(args);
