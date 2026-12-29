@@ -581,7 +581,7 @@ priv fn parse_cli_args(args: [str]) -> CliAction {
     .Run { local_tz_override: move local_tz_override }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Threads, std.sys.Process } {
     let args = std.os.args()
     let local_tz_override = match parse_cli_args(args.view_of()) {
         .Version => {
@@ -636,18 +636,19 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         return 1u8
     }
 
-    loop {
+    let exit_code: u8 = loop {
         match lp.next_event() {
-            .Done { code } => return code,
+            .Done { code } => break code,
             .Event { event } => {
                 if event is .CallTool { call } {
                     let result = handle_tool_call(local_tz, call)
                     let _ = lp.reply_tool(call.id, move result)
                 }
                 if lp.finish_event([]) is .Some(code) {
-                    return code
+                    break code
                 }
             }
         }
     }
+    lp.finish(exit_code)
 }

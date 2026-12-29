@@ -870,7 +870,7 @@ priv fn handle_read_resource(mut store: GraphStore, mut lp: brisk_mcp_stdio.Stdi
     }
 }
 
-priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.Process, Proc } {
     let catalog_opt: Option<mcp.Catalog> = try {
         Option.Some(build_catalog()?)
     } catch {
@@ -935,8 +935,9 @@ priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs 
             }
         }
     }
+    let final_code = lp.finish(exit_code)
     stop_state_release(move stop)
-    exit_code
+    final_code
 }
 
 pub fn serve_mcp(move store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Threads, std.sys.Process, Proc } fails { mcp.Error, std.sys.IoError } {

@@ -5,20 +5,35 @@
 /// - 10 MiB inbound message limit (JSON-RPC -32600)
 /// - Inbound unpaired UTF-16 surrogate escape repair (\uD800..\uDFFF -> \ufffd)
 /// - Quiet start: prints the running line only when stderr is a terminal
-/// - Deferred warnings: startup warnings flush after the first reply; per-event warnings flush
+/// - Non-blocking background warning writer: lazily spawned on the first warning only (0 threads
+///   on healthy runs); bounded 512-item FIFO channel; drops excess if stderr is stuck; waits at
+///   most 200 ms at shutdown before exiting cleanly so a full unread stderr can never freeze an
+///   answer or exit
+/// - Deferred warnings: startup warnings enqueue after the first reply; per-event warnings enqueue
 ///   only after outbound replies have been written
 /// - Closed stdout: any failed stdout write other than WouldBlock exits quietly with code 0
 /// - Non-SIGPIPE stderr writes ignoring I/O errors
 namespace brisk_mcp_stdio
 
 pub const MAX_INBOUND_BYTES: u64 = 10_485_760u64
+pub const WARN_QUEUE_CAP: u64 = 512u64
+pub const WARN_SHUTDOWN_WAIT_MS: u64 = 200u64
 
 pub enum LoopStep {
     Event { event: mcp.Event },
     Done { code: u8 },
 }
 
-pub struct StdioLoop {
+priv linear struct WarnWriterArg {
+    ch: std.sync.Channel<str>,
+}
+
+pub linear struct WarnWriter {
+    priv sink: std.sync.Sink<str>,
+    priv thread: std.sys.Thread<()>,
+}
+
+pub linear struct StdioLoop {
     priv session: mcp.Session,
     priv max_buf: u64,
     priv pending: std.bytes.Bytes,
@@ -28,6 +43,7 @@ pub struct StdioLoop {
     priv eof_seen: bool,
     priv startup_warnings: Vec<str>,
     priv first_reply_sent: bool,
+    priv warn_writer: Option<WarnWriter>,
 }
 
 /// Write one diagnostic line to stderr without raising SIGPIPE, ignoring write errors.
@@ -47,6 +63,89 @@ pub fn write_stdout_line(s: str) needs { std.sys.Stdio } {
         std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
     } catch {
         std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn run_warn_writer(move arg: WarnWriterArg) needs { std.sys.Stdio } {
+    let WarnWriterArg { ch } = move arg
+    loop {
+        let msg_opt: Option<str> = try {
+            Option.Some(std.sync.Channel.recv(ch)?)
+        } catch {
+            std.sync.ChannelClosed { .. } => Option.None,
+        }
+        let .Some(msg) = move msg_opt else {
+            break
+        }
+        warn_stderr(msg)
+    }
+    std.sync.Channel.release(move ch)
+}
+
+/// Spawn a bounded non-blocking stderr writer thread (exposed for unit tests and StdioLoop).
+pub fn warn_writer_start(first_msg: str) -> Option<WarnWriter> needs { std.sys.Stdio, std.sys.Threads } {
+    let ch = std.sync.Channel.new<str>(WARN_QUEUE_CAP)
+    let sink = std.sync.Channel.sink(ch)
+    let _ = std.sync.Sink.try_send(sink, first_msg.clone())
+    let arg = WarnWriterArg { ch: move ch }
+    let opts = std.sys.Thread.Options { name: .Some("brisk-err"), stack_bytes: .None }
+    match std.sys.Thread.spawn(move arg, opts, { move a =>
+        run_warn_writer(move a)
+    }) {
+        .Ok(t) => .Some(WarnWriter { sink: move sink, thread: move t }),
+        .Err(err) => {
+            let WarnWriterArg { ch: ch2 } = move err.arg
+            std.sync.Sink.close(sink)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move ch2)
+            .None
+        }
+    }
+}
+
+/// Push a warning without blocking; drops the message if the bounded queue is full.
+pub fn warn_writer_push(writer: WarnWriter, msg: str) {
+    let _ = std.sync.Sink.try_send(writer.sink, msg.clone())
+}
+
+/// Close the warning channel, wait up to WARN_SHUTDOWN_WAIT_MS for normal draining, and if the
+/// writer thread is still stuck on a full stderr pipe, terminate the process with `exit_code`.
+pub fn warn_writer_finish(move writer: WarnWriter, exit_code: u8) needs { std.sys.Clock, std.sys.Process } {
+    let WarnWriter { sink, thread } = move writer
+    std.sync.Sink.close(sink)
+    let waited_ms = 0u64
+    while waited_ms < WARN_SHUTDOWN_WAIT_MS {
+        if std.sys.Thread.is_finished(thread) {
+            break
+        }
+        std.time.sleep(std.time.millis(5i64))
+        waited_ms = waited_ms + 5u64
+    }
+    if !std.sys.Thread.is_finished(thread) {
+        // Stderr pipe is stuck full; exit cleanly without blocking on Thread.join.
+        std.sys.Process.exit(exit_code)
+    }
+    let _ = std.sys.Thread.join(move thread)
+    std.sync.Sink.release(move sink)
+}
+
+priv fn enqueue_warning(mut lp: StdioLoop, msg: str) needs { std.sys.Stdio, std.sys.Threads } {
+    if lp.warn_writer is .Some(w) {
+        warn_writer_push(w, msg)
+        return
+    }
+    if warn_writer_start(msg) is .Some(w) {
+        let old = std.mem.replace(mut lp.warn_writer, .Some(move w))
+        match move old {
+            .None => {},
+            .Some(prev) => {
+                // Unreachable: lp.warn_writer was checked to be None above.
+                let WarnWriter { sink, thread } = move prev
+                std.sync.Sink.close(sink)
+                let _ = std.sys.Thread.join(move thread)
+                std.sync.Sink.release(move sink)
+            }
+        }
     }
 }
 
@@ -173,21 +272,21 @@ priv fn flush_outbound(mut session: mcp.Session) -> u64 needs { std.sys.Stdio } 
     written
 }
 
-priv fn io_error_exit_code(err: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
+priv fn io_error_exit_code(mut lp: StdioLoop, err: std.sys.IoError) -> u8 needs { std.sys.Stdio, std.sys.Threads } {
     if err.kind is .BrokenPipe {
         0u8
     } else {
-        warn_stderr("Transport error: ${err.kind.message()}")
+        enqueue_warning(mut lp, "Transport error: ${err.kind.message()}")
         1u8
     }
 }
 
-priv fn flush_startup_if_ready(mut lp: StdioLoop, wrote_count: u64) needs { std.sys.Stdio } {
+priv fn flush_startup_if_ready(mut lp: StdioLoop, wrote_count: u64) needs { std.sys.Stdio, std.sys.Threads } {
     if wrote_count > 0u64 && !lp.first_reply_sent {
         lp.first_reply_sent = true
         let i = 0u64
         while i < lp.startup_warnings.len() {
-            warn_stderr(lp.startup_warnings[i])
+            enqueue_warning(mut lp, lp.startup_warnings[i])
             i = i + 1u64
         }
         lp.startup_warnings.clear()
@@ -230,7 +329,31 @@ pub fn StdioLoop.start(
         eof_seen: false,
         startup_warnings: move startup_warnings,
         first_reply_sent: false,
+        warn_writer: .None,
     })
+}
+
+/// Single shutdown path for every exit (EOF, closed stdout, transport error, or signal).
+/// Drains any queued warnings on the background writer up to WARN_SHUTDOWN_WAIT_MS; if the
+/// writer is still blocked on a full unread stderr pipe, exits immediately with `code`.
+pub fn StdioLoop.finish(move lp: StdioLoop, code: u8) -> u8 needs { std.sys.Clock, std.sys.Process } {
+    let StdioLoop {
+        session: _session,
+        max_buf: _max_buf,
+        pending: _pending,
+        chunk: _chunk,
+        pos: _pos,
+        oversized_line: _oversized_line,
+        eof_seen: _eof_seen,
+        startup_warnings: _startup_warnings,
+        first_reply_sent: _first_reply_sent,
+        warn_writer,
+    } = move lp
+    match move warn_writer {
+        .Some(w) => warn_writer_finish(move w, code),
+        .None => {},
+    }
+    code
 }
 
 pub fn StdioLoop.reply_tool(mut lp: StdioLoop, id: mcp.CallId, move result: mcp.Tool.Result) -> mcp.ReplyStatus {
@@ -245,10 +368,10 @@ pub fn StdioLoop.reply_error(mut lp: StdioLoop, id: mcp.CallId, move error: json
     lp.session.reply_error(id, move error)
 }
 
-/// Flush outbound replies for the just-handled event, then flush any deferred startup warnings
-/// (once after the first reply) and the caller's per-event warnings.
+/// Flush outbound replies for the just-handled event, then enqueue any deferred startup warnings
+/// (once after the first reply) and the caller's per-event warnings onto the non-blocking writer.
 /// Returns Some(exit_code) if stdout failed (0 on closed stdout, 1 on WouldBlock), or None.
-pub fn StdioLoop.finish_event(mut lp: StdioLoop, warnings: [str]) -> Option<u8> needs { std.sys.Stdio } {
+pub fn StdioLoop.finish_event(mut lp: StdioLoop, warnings: [str]) -> Option<u8> needs { std.sys.Stdio, std.sys.Threads } {
     let flush_res: Result<u64, std.sys.IoError> = try {
         let wrote = flush_outbound(mut lp.session)?
         .Ok(wrote)
@@ -260,7 +383,7 @@ pub fn StdioLoop.finish_event(mut lp: StdioLoop, warnings: [str]) -> Option<u8> 
             flush_startup_if_ready(mut lp, wrote)
             let i = 0u64
             while i < warnings.len() {
-                warn_stderr(warnings[i])
+                enqueue_warning(mut lp, warnings[i])
                 i = i + 1u64
             }
             .None
@@ -268,10 +391,10 @@ pub fn StdioLoop.finish_event(mut lp: StdioLoop, warnings: [str]) -> Option<u8> 
         .Err(err) => {
             let i = 0u64
             while i < warnings.len() {
-                warn_stderr(warnings[i])
+                enqueue_warning(mut lp, warnings[i])
                 i = i + 1u64
             }
-            .Some(io_error_exit_code(err))
+            .Some(io_error_exit_code(mut lp, err))
         }
     }
 }
@@ -298,9 +421,8 @@ priv fn feed_raw_line(mut lp: StdioLoop, raw_line: [u8]) -> Option<mcp.Event> {
 
 /// Read stdin and feed complete JSON-RPC lines into mcp.Session until either an application
 /// mcp.Event requires handling or the stream finishes (EOF, closed stdout, or transport error).
-pub fn StdioLoop.next_event(mut lp: StdioLoop) -> LoopStep needs { std.sys.Stdio } {
+pub fn StdioLoop.next_event(mut lp: StdioLoop) -> LoopStep needs { std.sys.Stdio, std.sys.Threads } {
     loop {
-        // First scan any unread bytes remaining in the current read chunk.
         let data_len = lp.chunk.len()
         if lp.pos < data_len {
             let nl_opt: Option<u64> = .None
@@ -350,7 +472,6 @@ pub fn StdioLoop.next_event(mut lp: StdioLoop) -> LoopStep needs { std.sys.Stdio
                 continue
             }
 
-            // No newline in remaining chunk bytes: append to pending (or mark oversized).
             let rem = data_len - lp.pos
             if lp.oversized_line || lp.pending.len() + rem > lp.max_buf {
                 lp.oversized_line = true
@@ -376,7 +497,7 @@ pub fn StdioLoop.next_event(mut lp: StdioLoop) -> LoopStep needs { std.sys.Stdio
         }
         let n = match move read_res {
             .Ok(n) => n,
-            .Err(err) => return .Done { code: io_error_exit_code(err) },
+            .Err(err) => return .Done { code: io_error_exit_code(mut lp, err) },
         }
         if n == 0u64 {
             lp.eof_seen = true
