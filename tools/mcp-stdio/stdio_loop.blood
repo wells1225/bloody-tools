@@ -1,0 +1,405 @@
+/// Shared MCP stdio transport loop for Brisk's standalone Blood tools.
+///
+/// Owns:
+/// - Newline-delimited framing over stdin with CRLF stripping and EOF final-line handling
+/// - 10 MiB inbound message limit (JSON-RPC -32600)
+/// - Inbound unpaired UTF-16 surrogate escape repair (\uD800..\uDFFF -> \ufffd)
+/// - Quiet start: prints the running line only when stderr is a terminal
+/// - Deferred warnings: startup warnings flush after the first reply; per-event warnings flush
+///   only after outbound replies have been written
+/// - Closed stdout: any failed stdout write other than WouldBlock exits quietly with code 0
+/// - Non-SIGPIPE stderr writes ignoring I/O errors
+namespace brisk_mcp_stdio
+
+pub const MAX_INBOUND_BYTES: u64 = 10_485_760u64
+
+pub enum LoopStep {
+    Event { event: mcp.Event },
+    Done { code: u8 },
+}
+
+pub struct StdioLoop {
+    priv session: mcp.Session,
+    priv max_buf: u64,
+    priv pending: std.bytes.Bytes,
+    priv chunk: std.bytes.Bytes,
+    priv pos: u64,
+    priv oversized_line: bool,
+    priv eof_seen: bool,
+    priv startup_warnings: Vec<str>,
+    priv first_reply_sent: bool,
+}
+
+/// Write one diagnostic line to stderr without raising SIGPIPE, ignoring write errors.
+pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
+    let line = "${msg}\n"
+    try {
+        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Write one line to stdout without raising SIGPIPE, ignoring write errors (for --version etc.).
+pub fn write_stdout_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn hex_val(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u32())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u32())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+pub fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
+    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
+        return .None
+    }
+    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
+    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
+    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
+    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
+    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
+}
+
+pub fn has_surrogate_escape_hint(raw: [u8]) -> bool {
+    let n = raw.len()
+    if n < 6u64 {
+        return false
+    }
+    let i = 0u64
+    while i + 5u64 < n {
+        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
+            let c = raw[i + 2u64]
+            if c == 100u8 || c == 68u8 {
+                return true
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Replace unpaired UTF-16 surrogate escapes (\uD800..\uDFFF) inside JSON strings with \ufffd
+/// so mcp.Session.feed produces an id-matched reply instead of an id-less parse error.
+/// Valid surrogate pairs (\uD83D\uDE80) are left untouched.
+pub fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let in_str = false
+    let i = 0u64
+    while i < n {
+        let b = raw[i]
+        if !in_str {
+            if b == 34u8 {
+                in_str = true
+            }
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 34u8 {
+            in_str = false
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 92u8 {
+            if parse_u4_escape(raw, i) is .Some(cp) {
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
+                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                            out.push_bytes(raw[i..i + 12u64])
+                            i = i + 12u64
+                            continue
+                        }
+                    }
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                }
+            }
+            out.push_byte(b)
+            if i + 1u64 < n {
+                out.push_byte(raw[i + 1u64])
+                i = i + 2u64
+            } else {
+                i = i + 1u64
+            }
+            continue
+        }
+        out.push_byte(b)
+        i = i + 1u64
+    }
+    out
+}
+
+/// Write every queued outbound JSON-RPC message to stdout.
+/// Returns the number of frames written. Any failed write other than WouldBlock means the
+/// client is gone and maps to BrokenPipe (quiet exit 0).
+priv fn flush_outbound(mut session: mcp.Session) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let items = session.take_outbound()
+    let written = 0u64
+    for msg in move items {
+        let frame = msg.bytes
+        frame.push_byte(10u8)
+        try {
+            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .WouldBlock {
+                    fail std.sys.IoError { kind: kind, path: move path }
+                }
+                fail std.sys.IoError { kind: .BrokenPipe, path: move path }
+            }
+        }
+        written = written + 1u64
+    }
+    written
+}
+
+priv fn io_error_exit_code(err: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
+    if err.kind is .BrokenPipe {
+        0u8
+    } else {
+        warn_stderr("Transport error: ${err.kind.message()}")
+        1u8
+    }
+}
+
+priv fn flush_startup_if_ready(mut lp: StdioLoop, wrote_count: u64) needs { std.sys.Stdio } {
+    if wrote_count > 0u64 && !lp.first_reply_sent {
+        lp.first_reply_sent = true
+        let i = 0u64
+        while i < lp.startup_warnings.len() {
+            warn_stderr(lp.startup_warnings[i])
+            i = i + 1u64
+        }
+        lp.startup_warnings.clear()
+    }
+}
+
+/// Create the MCP session, print the startup line only when stderr is a terminal, and prepare
+/// the stdio framing buffers. Any startup warnings are deferred until after the first reply.
+pub fn StdioLoop.start(
+    server_name: str,
+    server_version: str,
+    move catalog: mcp.Catalog,
+    move startup_warnings: Vec<str>,
+) -> Option<StdioLoop> needs { std.sys.Stdio } {
+    let session_opt: Option<mcp.Session> = try {
+        let base_cfg = mcp.Session.Config.new(server_name.clone(), server_version.clone())
+        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
+        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    } catch {
+        mcp.Error { message, .. } => {
+            warn_stderr("MCP error: ${message}")
+            Option.None
+        }
+    }
+    let .Some(session) = move session_opt else {
+        return .None
+    }
+
+    if std.sys.Stdio.is_tty(2i32) {
+        warn_stderr("${server_name} ${server_version} running on stdio")
+    }
+
+    .Some(StdioLoop {
+        session: move session,
+        max_buf: MAX_INBOUND_BYTES + 2u64,
+        pending: std.bytes.Bytes.with_capacity(8192u64),
+        chunk: std.bytes.Bytes.with_capacity(8192u64),
+        pos: 0u64,
+        oversized_line: false,
+        eof_seen: false,
+        startup_warnings: move startup_warnings,
+        first_reply_sent: false,
+    })
+}
+
+pub fn StdioLoop.reply_tool(mut lp: StdioLoop, id: mcp.CallId, move result: mcp.Tool.Result) -> mcp.ReplyStatus {
+    lp.session.reply_tool(id, move result)
+}
+
+pub fn StdioLoop.reply_resource_contents(mut lp: StdioLoop, id: mcp.CallId, move contents: Vec<mcp.Resource.Contents>) -> mcp.ReplyStatus {
+    lp.session.reply_resource_contents(id, move contents)
+}
+
+pub fn StdioLoop.reply_error(mut lp: StdioLoop, id: mcp.CallId, move error: jsonrpc.RpcError) -> mcp.ReplyStatus {
+    lp.session.reply_error(id, move error)
+}
+
+/// Flush outbound replies for the just-handled event, then flush any deferred startup warnings
+/// (once after the first reply) and the caller's per-event warnings.
+/// Returns Some(exit_code) if stdout failed (0 on closed stdout, 1 on WouldBlock), or None.
+pub fn StdioLoop.finish_event(mut lp: StdioLoop, warnings: [str]) -> Option<u8> needs { std.sys.Stdio } {
+    let flush_res: Result<u64, std.sys.IoError> = try {
+        let wrote = flush_outbound(mut lp.session)?
+        .Ok(wrote)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind: kind, path: move path }),
+    }
+    match move flush_res {
+        .Ok(wrote) => {
+            flush_startup_if_ready(mut lp, wrote)
+            let i = 0u64
+            while i < warnings.len() {
+                warn_stderr(warnings[i])
+                i = i + 1u64
+            }
+            .None
+        }
+        .Err(err) => {
+            let i = 0u64
+            while i < warnings.len() {
+                warn_stderr(warnings[i])
+                i = i + 1u64
+            }
+            .Some(io_error_exit_code(err))
+        }
+    }
+}
+
+priv fn feed_raw_line(mut lp: StdioLoop, raw_line: [u8]) -> Option<mcp.Event> {
+    let end = raw_line.len()
+    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
+        end = end - 1u64
+    }
+    if end == 0u64 {
+        return .None
+    }
+    let slice = raw_line[0u64..end]
+    if slice.len() > lp.session.max_message_bytes() {
+        lp.session.reject_oversized()
+        .None
+    } else if has_surrogate_escape_hint(slice) {
+        let repaired = repair_lone_surrogates(slice)
+        lp.session.feed(repaired.view_of())
+    } else {
+        lp.session.feed(slice)
+    }
+}
+
+/// Read stdin and feed complete JSON-RPC lines into mcp.Session until either an application
+/// mcp.Event requires handling or the stream finishes (EOF, closed stdout, or transport error).
+pub fn StdioLoop.next_event(mut lp: StdioLoop) -> LoopStep needs { std.sys.Stdio } {
+    loop {
+        // First scan any unread bytes remaining in the current read chunk.
+        let data_len = lp.chunk.len()
+        if lp.pos < data_len {
+            let nl_opt: Option<u64> = .None
+            let i = lp.pos
+            let view = lp.chunk.view_of()
+            while i < data_len {
+                if view[i] == 10u8 {
+                    nl_opt = .Some(i)
+                    break
+                }
+                i = i + 1u64
+            }
+            if nl_opt is .Some(nl) {
+                let start = lp.pos
+                lp.pos = nl + 1u64
+                if lp.oversized_line {
+                    lp.oversized_line = false
+                    lp.pending.clear()
+                    lp.session.reject_oversized()
+                    if lp.finish_event([]) is .Some(code) {
+                        return .Done { code: code }
+                    }
+                    continue
+                }
+                let ev: Option<mcp.Event> = if lp.pending.len() == 0u64 {
+                    let line_view = lp.chunk.view_of()
+                    feed_raw_line(mut lp, line_view[start..nl])
+                } else {
+                    if lp.pending.len() + (nl - start) > lp.max_buf {
+                        lp.pending.clear()
+                        lp.session.reject_oversized()
+                        Option.None
+                    } else {
+                        let line_view = lp.chunk.view_of()
+                        lp.pending.push_bytes(line_view[start..nl])
+                        let ev2 = feed_raw_line(mut lp, lp.pending.view_of())
+                        lp.pending.clear()
+                        ev2
+                    }
+                }
+                if ev is .Some(event) {
+                    return .Event { event: move event }
+                }
+                if lp.finish_event([]) is .Some(code) {
+                    return .Done { code: code }
+                }
+                continue
+            }
+
+            // No newline in remaining chunk bytes: append to pending (or mark oversized).
+            let rem = data_len - lp.pos
+            if lp.oversized_line || lp.pending.len() + rem > lp.max_buf {
+                lp.oversized_line = true
+                lp.pending.clear()
+            } else {
+                let line_view = lp.chunk.view_of()
+                lp.pending.push_bytes(line_view[lp.pos..data_len])
+            }
+            lp.pos = data_len
+        }
+
+        if lp.eof_seen {
+            return .Done { code: 0u8 }
+        }
+
+        lp.chunk.clear()
+        lp.pos = 0u64
+        let read_res: Result<u64, std.sys.IoError> = try {
+            let n = std.sys.Stdio.read_in(mut lp.chunk)?
+            .Ok(n)
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind: kind, path: move path }),
+        }
+        let n = match move read_res {
+            .Ok(n) => n,
+            .Err(err) => return .Done { code: io_error_exit_code(err) },
+        }
+        if n == 0u64 {
+            lp.eof_seen = true
+            if lp.oversized_line {
+                lp.oversized_line = false
+                lp.pending.clear()
+                lp.session.reject_oversized()
+                if lp.finish_event([]) is .Some(code) {
+                    return .Done { code: code }
+                }
+                return .Done { code: 0u8 }
+            }
+            if lp.pending.len() > 0u64 {
+                let ev = feed_raw_line(mut lp, lp.pending.view_of())
+                lp.pending.clear()
+                if ev is .Some(event) {
+                    return .Event { event: move event }
+                }
+                if lp.finish_event([]) is .Some(code) {
+                    return .Done { code: code }
+                }
+            }
+            return .Done { code: 0u8 }
+        }
+    }
+}

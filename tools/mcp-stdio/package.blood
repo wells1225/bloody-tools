@@ -1,0 +1,9 @@
+Package {
+    name: "brisk_mcp_stdio"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+    ]
+}

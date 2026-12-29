@@ -8,7 +8,6 @@ pub const COMPAT_OFFICIAL_VERSION: str = "2.2.4"
 
 pub const RESOURCE_URI: str = "memory://knowledge-graph"
 pub const SEARCH_QUERY_MAX_LENGTH: u64 = 2048u64
-pub const MAX_INBOUND_BYTES: u64 = 16_777_216u64
 
 priv struct BadArgs {
     message: str,
@@ -770,132 +769,6 @@ pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, stop: StopSt
     }
 }
 
-// --- Inbound lone-surrogate repair (replaces unpaired \uD800..\uDFFF with \ufffd before mcp.Session.feed) ---
-
-priv fn hex_val(b: u8) -> Option<u32> {
-    if b >= 48u8 && b <= 57u8 {
-        .Some((b - 48u8).to_u32())
-    } else if b >= 65u8 && b <= 70u8 {
-        .Some((b - 55u8).to_u32())
-    } else if b >= 97u8 && b <= 102u8 {
-        .Some((b - 87u8).to_u32())
-    } else {
-        .None
-    }
-}
-
-priv fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
-    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
-        return .None
-    }
-    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
-    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
-    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
-    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
-    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
-}
-
-priv fn has_surrogate_escape_hint(raw: [u8]) -> bool {
-    let n = raw.len()
-    if n < 6u64 {
-        return false
-    }
-    let i = 0u64
-    while i + 5u64 < n {
-        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
-            let c = raw[i + 2u64]
-            if c == 100u8 || c == 68u8 {
-                return true
-            }
-        }
-        i = i + 1u64
-    }
-    false
-}
-
-/// Repair unpaired UTF-16 surrogate escapes (`\uD800`..`\uDFFF`) inside JSON strings to `\ufffd`
-/// so `mcp.Session.feed` returns a normal JSON-RPC response with the request's `id` instead of an
-/// id-less parse error. Valid surrogate pairs (`\uD83D\uDE80`) are left unchanged.
-priv fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    let n = raw.len()
-    let in_str = false
-    let i = 0u64
-    while i < n {
-        let b = raw[i]
-        if !in_str {
-            if b == 34u8 {
-                in_str = true
-            }
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 34u8 {
-            in_str = false
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 92u8 {
-            if parse_u4_escape(raw, i) is .Some(cp) {
-                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    // High surrogate: check if immediately followed by a low surrogate.
-                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
-                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
-                            out.push_bytes(raw[i..i + 12u64])
-                            i = i + 12u64
-                            continue
-                        }
-                    }
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
-                    // Unpaired low surrogate.
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                }
-            }
-            // Ordinary escape: copy backslash + next byte if present so `\"` and `\\` stay intact.
-            out.push_byte(b)
-            if i + 1u64 < n {
-                out.push_byte(raw[i + 1u64])
-                i = i + 2u64
-            } else {
-                i = i + 1u64
-            }
-            continue
-        }
-        out.push_byte(b)
-        i = i + 1u64
-    }
-    out
-}
-
-priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let items = session.take_outbound()
-    for msg in move items {
-        let frame = msg.bytes
-        frame.push_byte(10u8)
-        try {
-            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
-        } catch {
-            std.sys.IoError { kind, path } => {
-                // On macOS, Node.js connects child stdio via a socket rather than a pipe;
-                // F_SETNOSIGPIPE inside write_out_no_sigpipe returns EINVAL (IoKind.Invalid)
-                // after the peer has closed its end. Treat that as BrokenPipe for stdout writes
-                // on macOS only; every other error stays an error.
-                if (std.os.target() is .MacOs) && (kind is .Invalid) {
-                    fail std.sys.IoError { kind: .BrokenPipe, path: move path }
-                }
-                fail std.sys.IoError { kind: kind, path: move path }
-            }
-        }
-    }
-}
-
 priv fn is_mutating_tool(name: str) -> bool {
     name == "create_entities"
         || name == "create_relations"
@@ -956,211 +829,114 @@ priv fn run_signal_waiter(move watcher: std.sys.SignalWatcher, move state: std.s
     }
 }
 
-priv fn flush_store_warnings(mut store: GraphStore) needs { std.sys.Stdio } {
-    warn_budget_flush(mut store.stale_lock_warns)
-    warn_budget_flush(mut store.unreadable_warns)
+/// Drain collected warnings from `store` without touching `Stdio`.
+priv fn take_store_warnings(mut store: GraphStore) -> Vec<str> {
+    let out: Vec<str> = []
+    warn_budget_take(mut store.stale_lock_warns, mut out)
+    warn_budget_take(mut store.unreadable_warns, mut out)
+    out
 }
 
-priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line: [u8], stop: StopState) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
-    // Strip optional trailing CR from CRLF stdio streams.
-    let end = raw_line.len()
-    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
-        end = end - 1u64
-    }
-    if end == 0u64 {
-        return .None
-    }
-    let slice = raw_line[0u64..end]
-    let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
-        session.reject_oversized()
-        Option.None
-    } else if has_surrogate_escape_hint(slice) {
-        let repaired = repair_lone_surrogates(slice)
-        session.feed(repaired.view_of())
+priv fn handle_read_resource(mut store: GraphStore, mut lp: brisk_mcp_stdio.StdioLoop, request: mcp.Resource.Read) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+    if request.uri != RESOURCE_URI {
+        let err = jsonrpc.RpcError {
+            code: -32002i32,
+            message: "Resource not found: ${request.uri}",
+            data: .None,
+        }
+        let _ = lp.reply_error(request.id, move err)
     } else {
-        session.feed(slice)
-    }
-    if ev is .Some(event) {
-        match event {
-            .CallTool { call } => {
-                if !(std.os.target() is .Windows) && is_mutating_tool(call.name) {
-                    if stop_state_enter_saving(stop) is .Some(code) {
-                        return .Some(code)
-                    }
-                    let result = handle_tool_call(mut store, call, stop)
-                    let _ = session.reply_tool(call.id, move result)
-                    let sig_exit = stop_state_leave_saving(stop)
-                    let flush_err: Option<std.sys.IoError> = try {
-                        flush_outbound(mut session)?
-                        Option.None
-                    } catch {
-                        std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
-                    }
-                    // Write collected warnings only AFTER locks are released, stop_state_leave_saving
-                    // has run, and the reply has been flushed (bounded by 800 ms on REPLYING, or
-                    // interruptible at once on IDLE).
-                    flush_store_warnings(mut store)
-                    if sig_exit is .Some(code) {
-                        return .Some(code)
-                    }
-                    if flush_err is .Some(err) {
-                        fail err
-                    }
-                    return .None
+        try {
+            let res = op_read_graph(mut store, .None, .None)?
+            let compact = encode_read_graph_compact(res)
+            let pretty = format_pretty_2(compact)
+            let _ = lp.reply_resource_contents(request.id, [
+                mcp.Resource.Contents.Text {
+                    uri: request.uri.clone(),
+                    mime_type: .Some("application/json"),
+                    text: move pretty,
                 }
-                let result = handle_tool_call(mut store, call, stop)
-                let _ = session.reply_tool(call.id, move result)
-            }
-            .ReadResource { request } => {
-                if request.uri != RESOURCE_URI {
-                    let err = jsonrpc.RpcError {
-                        code: -32002i32,
-                        message: "Resource not found: ${request.uri}",
-                        data: .None,
-                    }
-                    let _ = session.reply_error(request.id, move err)
-                } else {
-                    try {
-                        let res = op_read_graph(mut store, .None, .None)?
-                        let compact = encode_read_graph_compact(res)
-                        let pretty = format_pretty_2(compact)
-                        let _ = session.reply_resource_contents(request.id, [
-                            mcp.Resource.Contents.Text {
-                                uri: request.uri.clone(),
-                                mime_type: .Some("application/json"),
-                                text: move pretty,
-                            }
-                        ])
-                    } catch {
-                        GraphError { message } => {
-                            let err = jsonrpc.RpcError {
-                                code: -32603i32,
-                                message: move message,
-                                data: .None,
-                            }
-                            let _ = session.reply_error(request.id, move err)
-                        }
-                    }
+            ])
+        } catch {
+            GraphError { message } => {
+                let err = jsonrpc.RpcError {
+                    code: -32603i32,
+                    message: move message,
+                    data: .None,
                 }
+                let _ = lp.reply_error(request.id, move err)
             }
-            _ => {}
         }
     }
-    let flush_err: Option<std.sys.IoError> = try {
-        flush_outbound(mut session)?
-        Option.None
-    } catch {
-        std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
-    }
-    flush_store_warnings(mut store)
-    if flush_err is .Some(err) {
-        fail err
-    }
-    .None
 }
 
 priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
-    let session_opt: Option<mcp.Session> = try {
-        let catalog = build_catalog()?
-        let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
-        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
-        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    let catalog_opt: Option<mcp.Catalog> = try {
+        Option.Some(build_catalog()?)
     } catch {
         mcp.Error { message, .. } => {
-            warn_stderr("MCP error: ${message}")
+            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
             Option.None
         }
     }
-    let .Some(session) = move session_opt else {
+    let .Some(catalog) = move catalog_opt else {
         stop_state_release(move stop)
         return 1u8
     }
-    warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
+    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
+        stop_state_release(move stop)
+        return 1u8
+    }
 
-    let max_buf = MAX_INBOUND_BYTES + 2u64
-    let pending = std.bytes.Bytes.with_capacity(8192u64)
-    let chunk = std.bytes.Bytes.with_capacity(8192u64)
-    let oversized_line = false
-
-    let res: Result<u8, std.sys.IoError> = try {
-        let code: u8 = loop {
-            chunk.clear()
-            let n = std.sys.Stdio.read_in(mut chunk)?
-            if n == 0u64 {
-                if oversized_line {
-                    session.reject_oversized()
-                    flush_outbound(mut session)?
-                } else if pending.len() > 0u64 {
-                    if dispatch_line(mut store, mut session, pending.view_of(), stop)? is .Some(c) {
-                        break c
-                    }
-                }
-                break 0u8
-            }
-            let data = chunk.view_of()
-            let start = 0u64
-            let i = 0u64
-            let sig_break: Option<u8> = .None
-            while i < data.len() {
-                if data[i] == 10u8 {
-                    if oversized_line {
-                        session.reject_oversized()
-                        flush_outbound(mut session)?
-                        oversized_line = false
-                        pending.clear()
-                    } else if pending.len() == 0u64 {
-                        if dispatch_line(mut store, mut session, data[start..i], stop)? is .Some(c) {
-                            sig_break = .Some(c)
-                            break
-                        }
-                    } else {
-                        if pending.len() + (i - start) > max_buf {
-                            session.reject_oversized()
-                            flush_outbound(mut session)?
-                            pending.clear()
+    let exit_code: u8 = loop {
+        match lp.next_event() {
+            .Done { code } => break code,
+            .Event { event } => {
+                match event {
+                    .CallTool { call } => {
+                        if !(std.os.target() is .Windows) && is_mutating_tool(call.name) {
+                            if stop_state_enter_saving(stop) is .Some(code) {
+                                break code
+                            }
+                            let result = handle_tool_call(mut store, call, stop)
+                            let _ = lp.reply_tool(call.id, move result)
+                            let sig_exit = stop_state_leave_saving(stop)
+                            let warns = take_store_warnings(mut store)
+                            // Flush reply BEFORE writing collected warnings (after lock release and SAVING exit).
+                            let finish = lp.finish_event(warns.view_of())
+                            if sig_exit is .Some(code) {
+                                break code
+                            }
+                            if finish is .Some(code) {
+                                break code
+                            }
                         } else {
-                            pending.push_bytes(data[start..i])
-                            let sig_exit = dispatch_line(mut store, mut session, pending.view_of(), stop)?
-                            pending.clear()
-                            if sig_exit is .Some(c) {
-                                sig_break = .Some(c)
-                                break
+                            let result = handle_tool_call(mut store, call, stop)
+                            let _ = lp.reply_tool(call.id, move result)
+                            let warns = take_store_warnings(mut store)
+                            if lp.finish_event(warns.view_of()) is .Some(code) {
+                                break code
                             }
                         }
                     }
-                    start = i + 1u64
+                    .ReadResource { request } => {
+                        handle_read_resource(mut store, mut lp, request)
+                        let warns = take_store_warnings(mut store)
+                        if lp.finish_event(warns.view_of()) is .Some(code) {
+                            break code
+                        }
+                    }
+                    _ => {
+                        if lp.finish_event([]) is .Some(code) {
+                            break code
+                        }
+                    }
                 }
-                i = i + 1u64
-            }
-            if sig_break is .Some(c) {
-                break c
-            }
-            if start < data.len() {
-                let rem = data.len() - start
-                if oversized_line || pending.len() + rem > max_buf {
-                    oversized_line = true
-                    pending.clear()
-                } else {
-                    pending.push_bytes(data[start..data.len()])
-                }
-            }
-        }
-        .Ok(code)
-    } catch {
-        std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind: kind, path: move path }),
-    }
-    stop_state_release(move stop)
-    match move res {
-        .Ok(c) => c,
-        .Err(err) => {
-            if err.kind is .BrokenPipe {
-                0u8
-            } else {
-                warn_stderr("Transport error: ${err.kind.message()}")
-                1u8
             }
         }
     }
+    stop_state_release(move stop)
+    exit_code
 }
 
 pub fn serve_mcp(move store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Threads, std.sys.Process, Proc } fails { mcp.Error, std.sys.IoError } {

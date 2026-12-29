@@ -5,7 +5,6 @@ namespace brisk_thinking
 pub const SERVER_NAME: str = "brisk-thinking"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2.2.2"
-pub const MAX_INBOUND_BYTES: u64 = 10_485_760u64
 
 priv const USAGE: str = "Usage: brisk-thinking [--transport stdio] [--version]"
 
@@ -14,24 +13,6 @@ priv const TOOL_DESCRIPTION: str = "A detailed tool for dynamic and reflective p
 priv const TOOL_INPUT_SCHEMA: str = "{\"type\":\"object\",\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\":{\"thought\":{\"type\":\"string\",\"description\":\"Your current thinking step\"},\"nextThoughtNeeded\":{\"description\":\"Whether another thought step is needed\",\"type\":[\"boolean\",\"string\"]},\"thoughtNumber\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991,\"description\":\"Current thought number (numeric value, e.g., 1, 2, 3)\"},\"totalThoughts\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991,\"description\":\"Estimated total thoughts needed (numeric value, e.g., 5, 10)\"},\"isRevision\":{\"description\":\"Whether this revises previous thinking\",\"type\":[\"boolean\",\"string\"]},\"revisesThought\":{\"description\":\"Which thought is being reconsidered\",\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"branchFromThought\":{\"description\":\"Branching point thought number\",\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"branchId\":{\"description\":\"Branch identifier\",\"type\":\"string\"},\"needsMoreThoughts\":{\"description\":\"If more thoughts are needed\",\"type\":[\"boolean\",\"string\"]}},\"required\":[\"thought\",\"nextThoughtNeeded\",\"thoughtNumber\",\"totalThoughts\"]}"
 
 priv const TOOL_OUTPUT_SCHEMA: str = "{\"$$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"thoughtNumber\":{\"type\":\"number\"},\"totalThoughts\":{\"type\":\"number\"},\"nextThoughtNeeded\":{\"type\":\"boolean\"},\"branches\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"thoughtHistoryLength\":{\"type\":\"number\"}},\"required\":[\"thoughtNumber\",\"totalThoughts\",\"nextThoughtNeeded\",\"branches\",\"thoughtHistoryLength\"],\"additionalProperties\":false}"
-
-priv fn warn_stderr(msg: str) needs { std.sys.Stdio } {
-    let line = "${msg}\n"
-    try {
-        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
-
-priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
-    let line = "${s}\n"
-    try {
-        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
 
 priv fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
     let ann = mcp.Tool.Annotations {
@@ -53,126 +34,6 @@ priv fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
         tools: [move tool],
         resources: .Disabled,
     })?
-}
-
-// --- Inbound lone-surrogate repair (replaces unpaired \uD800..\uDFFF with \ufffd before mcp.Session.feed) ---
-
-priv fn hex_val(b: u8) -> Option<u32> {
-    if b >= 48u8 && b <= 57u8 {
-        .Some((b - 48u8).to_u32())
-    } else if b >= 65u8 && b <= 70u8 {
-        .Some((b - 55u8).to_u32())
-    } else if b >= 97u8 && b <= 102u8 {
-        .Some((b - 87u8).to_u32())
-    } else {
-        .None
-    }
-}
-
-priv fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
-    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
-        return .None
-    }
-    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
-    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
-    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
-    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
-    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
-}
-
-priv fn has_surrogate_escape_hint(raw: [u8]) -> bool {
-    let n = raw.len()
-    if n < 6u64 {
-        return false
-    }
-    let i = 0u64
-    while i + 5u64 < n {
-        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
-            let c = raw[i + 2u64]
-            if c == 100u8 || c == 68u8 {
-                return true
-            }
-        }
-        i = i + 1u64
-    }
-    false
-}
-
-priv fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    let n = raw.len()
-    let in_str = false
-    let i = 0u64
-    while i < n {
-        let b = raw[i]
-        if !in_str {
-            if b == 34u8 {
-                in_str = true
-            }
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 34u8 {
-            in_str = false
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 92u8 {
-            if parse_u4_escape(raw, i) is .Some(cp) {
-                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
-                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
-                            out.push_bytes(raw[i..i + 12u64])
-                            i = i + 12u64
-                            continue
-                        }
-                    }
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                }
-            }
-            out.push_byte(b)
-            if i + 1u64 < n {
-                out.push_byte(raw[i + 1u64])
-                i = i + 2u64
-            } else {
-                i = i + 1u64
-            }
-            continue
-        }
-        out.push_byte(b)
-        i = i + 1u64
-    }
-    out
-}
-
-priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let items = session.take_outbound()
-    for msg in move items {
-        let frame = msg.bytes
-        frame.push_byte(10u8)
-        try {
-            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
-        } catch {
-            std.sys.IoError { kind, path } => {
-                // On macOS, Node.js connects child stdio via a socket rather than a pipe;
-                // F_SETNOSIGPIPE inside write_out_no_sigpipe returns EINVAL (IoKind.Invalid)
-                // after the peer has closed its end. Treat that as BrokenPipe for stdout writes
-                // on macOS only; every other error stays an error.
-                if (std.os.target() is .MacOs) && (kind is .Invalid) {
-                    fail std.sys.IoError { kind: .BrokenPipe, path: move path }
-                }
-                fail std.sys.IoError { kind: kind, path: move path }
-            }
-        }
-    }
 }
 
 priv fn handle_tool_call(mut state: ThinkingState, call: mcp.Tool.Call) -> mcp.Tool.Result {
@@ -197,36 +58,6 @@ priv fn handle_tool_call(mut state: ThinkingState, call: mcp.Tool.Call) -> mcp.T
     } catch {
         BadArgs { message } => mcp.Tool.Result.error("Invalid arguments: ${message}"),
     }
-}
-
-priv fn dispatch_line(mut state: ThinkingState, mut session: mcp.Session, raw_line: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let end = raw_line.len()
-    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
-        end = end - 1u64
-    }
-    if end == 0u64 {
-        return
-    }
-    let slice = raw_line[0u64..end]
-    let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
-        session.reject_oversized()
-        Option.None
-    } else if has_surrogate_escape_hint(slice) {
-        let repaired = repair_lone_surrogates(slice)
-        session.feed(repaired.view_of())
-    } else {
-        session.feed(slice)
-    }
-    if ev is .Some(event) {
-        match event {
-            .CallTool { call } => {
-                let result = handle_tool_call(mut state, call)
-                let _ = session.reply_tool(call.id, move result)
-            }
-            _ => {}
-        }
-    }
-    flush_outbound(mut session)?
 }
 
 priv enum CliAction {
@@ -292,102 +123,49 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     match parse_cli_args(args.view_of()) {
         .Version => {
-            write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-sequential-thinking ${COMPAT_OFFICIAL_VERSION})")
+            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-sequential-thinking ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            warn_stderr(message)
+            brisk_mcp_stdio.warn_stderr(message)
             return 1u8
         }
         .Run => {}
     }
 
     let (max_history, env_warn) = parse_max_thought_history_env()
+    let startup_warns: Vec<str> = []
     if env_warn is .Some(msg) {
-        warn_stderr(msg)
+        startup_warns.push(move msg)
     }
 
-    let session_opt: Option<mcp.Session> = try {
-        let catalog = build_catalog()?
-        let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
-        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
-        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    let catalog_opt: Option<mcp.Catalog> = try {
+        Option.Some(build_catalog()?)
     } catch {
         mcp.Error { message, .. } => {
-            warn_stderr("MCP error: ${message}")
+            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
             Option.None
         }
     }
-    let .Some(session) = move session_opt else {
+    let .Some(catalog) = move catalog_opt else {
+        return 1u8
+    }
+    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, move startup_warns) else {
         return 1u8
     }
 
     let state = thinking_state_new(max_history)
-    warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
-
-    let max_buf = MAX_INBOUND_BYTES + 2u64
-    let pending = std.bytes.Bytes.with_capacity(8192u64)
-    let chunk = std.bytes.Bytes.with_capacity(8192u64)
-    let oversized_line = false
-
-    try {
-        loop {
-            chunk.clear()
-            let n = std.sys.Stdio.read_in(mut chunk)?
-            if n == 0u64 {
-                if oversized_line {
-                    session.reject_oversized()
-                    flush_outbound(mut session)?
-                } else if pending.len() > 0u64 {
-                    dispatch_line(mut state, mut session, pending.view_of())?
+    loop {
+        match lp.next_event() {
+            .Done { code } => return code,
+            .Event { event } => {
+                if event is .CallTool { call } {
+                    let result = handle_tool_call(mut state, call)
+                    let _ = lp.reply_tool(call.id, move result)
                 }
-                break
-            }
-            let data = chunk.view_of()
-            let start = 0u64
-            let i = 0u64
-            while i < data.len() {
-                if data[i] == 10u8 {
-                    if oversized_line {
-                        session.reject_oversized()
-                        flush_outbound(mut session)?
-                        oversized_line = false
-                        pending.clear()
-                    } else if pending.len() == 0u64 {
-                        dispatch_line(mut state, mut session, data[start..i])?
-                    } else {
-                        if pending.len() + (i - start) > max_buf {
-                            session.reject_oversized()
-                            flush_outbound(mut session)?
-                            pending.clear()
-                        } else {
-                            pending.push_bytes(data[start..i])
-                            dispatch_line(mut state, mut session, pending.view_of())?
-                            pending.clear()
-                        }
-                    }
-                    start = i + 1u64
+                if lp.finish_event([]) is .Some(code) {
+                    return code
                 }
-                i = i + 1u64
-            }
-            if start < data.len() {
-                let rem = data.len() - start
-                if oversized_line || pending.len() + rem > max_buf {
-                    oversized_line = true
-                    pending.clear()
-                } else {
-                    pending.push_bytes(data[start..data.len()])
-                }
-            }
-        }
-        0u8
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind is .BrokenPipe {
-                0u8
-            } else {
-                warn_stderr("Transport error: ${kind.message()}")
-                1u8
             }
         }
     }

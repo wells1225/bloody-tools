@@ -30,17 +30,6 @@ pub struct WarnBudget {
     pending: Vec<str> = [],
 }
 
-/// Write one diagnostic line to stderr without triggering SIGPIPE, ignoring write errors so a
-/// closed or broken stderr pipe can never kill or interrupt a save.
-pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
-    let line = "${msg}\n"
-    try {
-        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
-
 /// Record a warning in `budget.pending` without touching `Stdio` (so locks and SAVING state
 /// never block on a full stderr pipe). The lifetime cap of MAX_PROCESS_WARNINGS + 1 notice is
 /// enforced at collection time, keeping `pending` strictly bounded.
@@ -54,15 +43,15 @@ pub fn warn_budget_collect(mut budget: WarnBudget, msg: str, suppressed_notice: 
     }
 }
 
-/// Write all collected warnings to stderr (after locks are released and the reply is flushed)
-/// and empty `budget.pending`.
-pub fn warn_budget_flush(mut budget: WarnBudget) needs { std.sys.Stdio } {
+/// Drain collected warnings into `out` (pure memory, no Stdio) so the shared stdio loop writes
+/// them to stderr only after locks are released, SAVING ends, and the reply has been flushed.
+pub fn warn_budget_take(mut budget: WarnBudget, mut out: Vec<str>) {
     if budget.pending.len() == 0u64 {
         return
     }
     let i = 0u64
     while i < budget.pending.len() {
-        warn_stderr(budget.pending[i])
+        out.push(budget.pending[i].clone())
         i = i + 1u64
     }
     budget.pending.clear()
@@ -866,7 +855,13 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
         LockError { message } => .Err(LockError { message: move message }),
     }
     stop_state_release(move stop)
-    warn_budget_flush(mut budget)
+    let warns: Vec<str> = []
+    warn_budget_take(mut budget, mut warns)
+    let wi = 0u64
+    while wi < warns.len() {
+        brisk_mcp_stdio.warn_stderr(warns[wi])
+        wi = wi + 1u64
+    }
     match move res {
         .Ok(h) => h,
         .Err(e) => fail e,

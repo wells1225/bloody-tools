@@ -3,6 +3,6 @@ Package {
     version: "0.1.0"
     entry: "brisk_memory_lock_test.main"
     deps: [
-        Dep { name: "brisk_memory", source: .Path { path: "../memory" }, allow_ffi: true }
+        Dep { name: "brisk_memory", source: .Path { path: "../memory" }, caps: [.Stdio], allow_ffi: true }
     ]
 }

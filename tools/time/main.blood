@@ -5,31 +5,12 @@ namespace brisk_time
 pub const SERVER_NAME: str = "brisk-time"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
-pub const MAX_INBOUND_BYTES: u64 = 10_485_760u64
 
 priv const USAGE: str = "Usage: brisk-time [--local-timezone NAME] [--transport stdio] [--version]"
 
 priv const TIME_RESULT_OUTPUT_SCHEMA: str = "{\"properties\":{\"timezone\":{\"type\":\"string\"},\"datetime\":{\"type\":\"string\"},\"day_of_week\":{\"type\":\"string\"},\"is_dst\":{\"type\":\"boolean\"}},\"required\":[\"timezone\",\"datetime\",\"day_of_week\",\"is_dst\"],\"title\":\"TimeResult\",\"type\":\"object\"}"
 
 priv const CONVERT_TIME_OUTPUT_SCHEMA: str = "{\"$$defs\":{\"LaterOccurrence\":{\"description\":\"The second reading of an ambiguous source time (#5196).\",\"properties\":{\"note\":{\"type\":\"string\"},\"source\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"target\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"time_difference\":{\"type\":\"string\"}},\"required\":[\"note\",\"source\",\"target\",\"time_difference\"],\"title\":\"LaterOccurrence\",\"type\":\"object\"},\"TimeResult\":{\"properties\":{\"timezone\":{\"type\":\"string\"},\"datetime\":{\"type\":\"string\"},\"day_of_week\":{\"type\":\"string\"},\"is_dst\":{\"type\":\"boolean\"}},\"required\":[\"timezone\",\"datetime\",\"day_of_week\",\"is_dst\"],\"title\":\"TimeResult\",\"type\":\"object\"}},\"properties\":{\"source\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"target\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"time_difference\":{\"type\":\"string\"},\"later_occurrence\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/LaterOccurrence\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Set only when the source time occurs twice on this date because a clock change repeats it (a DST fall-back): the same conversion at its second occurrence. source and target are the first.\"}},\"required\":[\"source\",\"target\",\"time_difference\"],\"title\":\"TimeConversionResult\",\"type\":\"object\"}"
-
-priv fn warn_stderr(msg: str) needs { std.sys.Stdio } {
-    let line = "${msg}\n"
-    try {
-        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
-
-priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
-    let line = "${s}\n"
-    try {
-        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
 
 priv fn read_only_annotations() -> mcp.Tool.Annotations {
     mcp.Tool.Annotations {
@@ -229,12 +210,12 @@ priv fn parse_json_string(b: [u8], mut at: u64) -> str fails { BadArgs } {
             else if esc == 114u8 { out.push_byte(13u8); at = at + 1u64 }
             else if esc == 116u8 { out.push_byte(9u8); at = at + 1u64 }
             else if esc == 117u8 {
-                let .Some(cp) = parse_u4_escape(b, at - 1u64) else {
+                let .Some(cp) = brisk_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
                     fail BadArgs { message: "Invalid unicode escape in JSON string" }
                 }
                 at = at + 5u64
                 if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    if parse_u4_escape(b, at) is .Some(lo) {
+                    if brisk_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
                         if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
                             let full = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
                             push_utf8_cp(mut out, full)
@@ -530,155 +511,6 @@ priv fn handle_tool_call(local_tz: str, call: mcp.Tool.Call) -> mcp.Tool.Result 
     }
 }
 
-// --- Inbound lone-surrogate repair (copied from brisk-thinking so later sharing is tiny) ---
-
-priv fn hex_val(b: u8) -> Option<u32> {
-    if b >= 48u8 && b <= 57u8 {
-        .Some((b - 48u8).to_u32())
-    } else if b >= 65u8 && b <= 70u8 {
-        .Some((b - 55u8).to_u32())
-    } else if b >= 97u8 && b <= 102u8 {
-        .Some((b - 87u8).to_u32())
-    } else {
-        .None
-    }
-}
-
-priv fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
-    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
-        return .None
-    }
-    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
-    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
-    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
-    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
-    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
-}
-
-priv fn has_surrogate_escape_hint(raw: [u8]) -> bool {
-    let n = raw.len()
-    if n < 6u64 {
-        return false
-    }
-    let i = 0u64
-    while i + 5u64 < n {
-        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
-            let c = raw[i + 2u64]
-            if c == 100u8 || c == 68u8 {
-                return true
-            }
-        }
-        i = i + 1u64
-    }
-    false
-}
-
-priv fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    let n = raw.len()
-    let in_str = false
-    let i = 0u64
-    while i < n {
-        let b = raw[i]
-        if !in_str {
-            if b == 34u8 {
-                in_str = true
-            }
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 34u8 {
-            in_str = false
-            out.push_byte(b)
-            i = i + 1u64
-            continue
-        }
-        if b == 92u8 {
-            if parse_u4_escape(raw, i) is .Some(cp) {
-                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
-                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
-                            out.push_bytes(raw[i..i + 12u64])
-                            i = i + 12u64
-                            continue
-                        }
-                    }
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
-                    out.push_str("\\ufffd")
-                    i = i + 6u64
-                    continue
-                }
-            }
-            out.push_byte(b)
-            if i + 1u64 < n {
-                out.push_byte(raw[i + 1u64])
-                i = i + 2u64
-            } else {
-                i = i + 1u64
-            }
-            continue
-        }
-        out.push_byte(b)
-        i = i + 1u64
-    }
-    out
-}
-
-/// Write every queued outbound JSON-RPC message to stdout.
-/// Any failed write to stdout means the client is gone (quiet exit 0), except WouldBlock
-/// which remains a transport error (message + non-zero exit).
-priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let items = session.take_outbound()
-    for msg in move items {
-        let frame = msg.bytes
-        frame.push_byte(10u8)
-        try {
-            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
-        } catch {
-            std.sys.IoError { kind, path } => {
-                if kind is .WouldBlock {
-                    fail std.sys.IoError { kind: kind, path: move path }
-                }
-                fail std.sys.IoError { kind: .BrokenPipe, path: move path }
-            }
-        }
-    }
-}
-
-priv fn dispatch_line(local_tz: str, mut session: mcp.Session, raw_line: [u8]) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
-    let end = raw_line.len()
-    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
-        end = end - 1u64
-    }
-    if end == 0u64 {
-        return
-    }
-    let slice = raw_line[0u64..end]
-    let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
-        session.reject_oversized()
-        Option.None
-    } else if has_surrogate_escape_hint(slice) {
-        let repaired = repair_lone_surrogates(slice)
-        session.feed(repaired.view_of())
-    } else {
-        session.feed(slice)
-    }
-    if ev is .Some(event) {
-        match event {
-            .CallTool { call } => {
-                let result = handle_tool_call(local_tz, call)
-                let _ = session.reply_tool(call.id, move result)
-            }
-            _ => {}
-        }
-    }
-    flush_outbound(mut session)?
-}
-
 // --- CLI parsing ---
 
 priv enum CliAction {
@@ -755,11 +587,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     let args = std.os.args()
     let local_tz_override = match parse_cli_args(args.view_of()) {
         .Version => {
-            write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-time ${COMPAT_OFFICIAL_VERSION})")
+            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-time ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            warn_stderr(message)
+            brisk_mcp_stdio.warn_stderr(message)
             return 1u8
         }
         .Run { local_tz_override } => local_tz_override,
@@ -778,7 +610,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
                 move tz_name
             } else {
                 let q = python_repr_str(tz_name)
-                warn_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name")
+                brisk_mcp_stdio.warn_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name")
                 return 1u8
             }
         }
@@ -791,89 +623,32 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         }
     }
 
-    let session_opt: Option<mcp.Session> = try {
-        let catalog = build_catalog(local_tz)?
-        let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
-        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
-        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    let catalog_opt: Option<mcp.Catalog> = try {
+        Option.Some(build_catalog(local_tz)?)
     } catch {
         mcp.Error { message, .. } => {
-            warn_stderr("MCP error: ${message}")
+            brisk_mcp_stdio.warn_stderr("MCP error: ${message}")
             Option.None
         }
     }
-    let .Some(session) = move session_opt else {
+    let .Some(catalog) = move catalog_opt else {
+        return 1u8
+    }
+    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
         return 1u8
     }
 
-    // Write nothing to stderr on a healthy piped start (avoids blocking on a full unread pipe).
-    if std.sys.Stdio.is_tty(2i32) {
-        warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
-    }
-
-    let max_buf = MAX_INBOUND_BYTES + 2u64
-    let pending = std.bytes.Bytes.with_capacity(8192u64)
-    let chunk = std.bytes.Bytes.with_capacity(8192u64)
-    let oversized_line = false
-
-    try {
-        loop {
-            chunk.clear()
-            let n = std.sys.Stdio.read_in(mut chunk)?
-            if n == 0u64 {
-                if oversized_line {
-                    session.reject_oversized()
-                    flush_outbound(mut session)?
-                } else if pending.len() > 0u64 {
-                    dispatch_line(local_tz, mut session, pending.view_of())?
+    loop {
+        match lp.next_event() {
+            .Done { code } => return code,
+            .Event { event } => {
+                if event is .CallTool { call } {
+                    let result = handle_tool_call(local_tz, call)
+                    let _ = lp.reply_tool(call.id, move result)
                 }
-                break
-            }
-            let data = chunk.view_of()
-            let start = 0u64
-            let i = 0u64
-            while i < data.len() {
-                if data[i] == 10u8 {
-                    if oversized_line {
-                        session.reject_oversized()
-                        flush_outbound(mut session)?
-                        oversized_line = false
-                        pending.clear()
-                    } else if pending.len() == 0u64 {
-                        dispatch_line(local_tz, mut session, data[start..i])?
-                    } else {
-                        if pending.len() + (i - start) > max_buf {
-                            session.reject_oversized()
-                            flush_outbound(mut session)?
-                            pending.clear()
-                        } else {
-                            pending.push_bytes(data[start..i])
-                            dispatch_line(local_tz, mut session, pending.view_of())?
-                            pending.clear()
-                        }
-                    }
-                    start = i + 1u64
+                if lp.finish_event([]) is .Some(code) {
+                    return code
                 }
-                i = i + 1u64
-            }
-            if start < data.len() {
-                let rem = data.len() - start
-                if oversized_line || pending.len() + rem > max_buf {
-                    oversized_line = true
-                    pending.clear()
-                } else {
-                    pending.push_bytes(data[start..data.len()])
-                }
-            }
-        }
-        0u8
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind is .BrokenPipe {
-                0u8
-            } else {
-                warn_stderr("Transport error: ${kind.message()}")
-                1u8
             }
         }
     }
