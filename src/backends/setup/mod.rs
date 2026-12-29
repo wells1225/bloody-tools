@@ -4,7 +4,7 @@ mod output;
 mod sources;
 
 use super::{Client, Manifest, Request, Server, valid_name};
-use crate::{Error, Result};
+use crate::{Error, Result, blood::Browser};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sources::{Candidate, Inventory, Outcome};
@@ -17,12 +17,13 @@ use std::{
     time::Instant,
 };
 
-const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--json]
+const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--allow-browser] [--json]
 brisk setup --inspect NAME [--inspect NAME ...]
 brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...]
 
 Use the aliases in the list. Only inspect or pick servers you trust.
-With no selections, setup lists servers. In a terminal it then asks what to start.
+Without --root, Brisk follows the client project. Use --root DIR to pin it.
+Bundled data tools work by default. --allow-browser enables unaudited browsing for trusted pages only.
 Use --json to list without prompts. Setup never changes client settings.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
@@ -234,7 +235,19 @@ fn show_tools(w: &mut impl Write, tools: &[Tool]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
+pub(crate) struct Connection<'a> {
+    pub root: Option<&'a Path>,
+    pub blood: Option<&'a Path>,
+    pub browser: &'a Browser,
+}
+
+pub(crate) fn run(
+    words: &[String],
+    root: &Path,
+    mut connection: Connection<'_>,
+    json: bool,
+    w: &mut impl Write,
+) -> Result<u8> {
     let opts = Options::parse(words)?;
     let inventory = Inventory::load(root, &opts.files);
     let list = opts.inspect.is_empty() && opts.picks.is_empty();
@@ -247,6 +260,17 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
             clean(&workspace)
         )?;
         show_list(w, &inventory)?;
+        if connection.root.is_some() {
+            writeln!(
+                w,
+                "The commands below pin Brisk to this folder in every project."
+            )?;
+        } else {
+            writeln!(
+                w,
+                "Brisk will use the project folder where your client starts it."
+            )?;
+        }
     }
     let mut selected = opts.inspect;
     selected.extend(opts.picks.keys().cloned());
@@ -328,6 +352,16 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
         }
         rows.push(row);
     }
+    if interactive
+        && matches!(connection.browser, Browser::Off)
+        && Browser::Bundled.resolve(root, false).is_ok()
+        && choose::confirm(
+            w,
+            "Allow your agent to use Blood Browser? It has had no security audit. Use trusted pages only.",
+        )?
+    {
+        connection.browser = &Browser::Bundled;
+    }
     let mut written = None;
     if let Some(dir) = destination
         && !servers.is_empty()
@@ -337,8 +371,12 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
             for (alias, server) in &servers {
                 writeln!(w, "{alias} = {}", server.allow.join(", "))?;
             }
-            if !choose::confirm(w)? {
+            if !choose::confirm(
+                w,
+                "Start these servers again to index the selected tools and write both files?",
+            )? {
                 writeln!(w, "Cancelled. No files written.")?;
+                output::entries(&connection, None, &Default::default())?.print(w)?;
                 return Ok(0);
             }
         }
@@ -347,18 +385,27 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
             max_live: servers.len().min(4),
             servers,
         };
-        let pair = output::write(&dir, root, &manifest, &inventory)?;
+        let pair = output::write(&dir, root, &manifest, &inventory, &connection)?;
         if !json {
             pair.print(w)?;
         }
         written = Some(pair);
     }
+    let standalone = if written.is_none() {
+        let entries = output::entries(&connection, None, &Default::default())?;
+        if !json {
+            entries.print(w)?;
+        }
+        Some(entries)
+    } else {
+        None
+    };
     if json {
         writeln!(
             w,
             "{}",
             json!({"ok":!failed,"root":workspace,"servers":rows,"notices":inventory.notices,"written":written,
-                "hints":"Read-only and destructive hints are claims by the server."})
+                "standalone":standalone, "hints":"Read-only and destructive hints are claims by the server."})
         )?;
     }
     Ok(if failed { 2 } else { 0 })

@@ -572,6 +572,57 @@ fn launchers() {
     }
 }
 
+fn standalone_connection() {
+    let sandbox = Sandbox::new();
+    let report = sandbox.setup(&[]);
+    assert_eq!(report["servers"], json!([]));
+    assert!(report["written"].is_null());
+    let entries = &report["standalone"];
+    assert_eq!(
+        entries["claude"]["mcpServers"]["brisk"]["args"],
+        json!(["--root", report["root"], "mcp"])
+    );
+    assert!(
+        entries["claude_command"]
+            .as_str()
+            .unwrap()
+            .starts_with("claude mcp add --scope user brisk -- ")
+    );
+    assert!(
+        entries["codex_command"]
+            .as_str()
+            .unwrap()
+            .starts_with("codex mcp add brisk -- ")
+    );
+    let folder = sandbox.path("data tools");
+    fs::create_dir(&folder).unwrap();
+    let browser = folder.join(format!("browser{}", env::consts::EXE_SUFFIX));
+    fs::write(&browser, "").unwrap();
+    fs::write(folder.join(format!("bcsv{}", env::consts::EXE_SUFFIX)), "").unwrap();
+    let report = sandbox.setup(&[
+        "--blood",
+        folder.to_str().unwrap(),
+        "--browser",
+        browser.to_str().unwrap(),
+    ]);
+    let entries = &report["standalone"];
+    assert_eq!(
+        entries["claude"]["mcpServers"]["brisk"]["args"],
+        json!([
+            "--root",
+            report["root"],
+            "--blood",
+            folder,
+            "--browser",
+            browser,
+            "mcp"
+        ])
+    );
+    for client in ["claude", "codex"] {
+        assert_eq!(fs::read_dir(sandbox.path(client)).unwrap().count(), 0);
+    }
+}
+
 fn main() {
     match env::args().nth(1).as_deref() {
         Some("--peer") => return fixture::peer(),
@@ -589,6 +640,7 @@ fn main() {
         }
         _ => {}
     }
+    standalone_connection();
     argument_screening();
     codex_entries();
     workspace_and_errors();

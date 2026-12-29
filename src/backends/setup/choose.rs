@@ -40,11 +40,8 @@ pub fn numbers(w: &mut impl Write, what: &str, count: usize) -> Result<BTreeSet<
     }
 }
 
-pub fn confirm(w: &mut impl Write) -> Result<bool> {
-    let answer = prompt(
-        w,
-        "Start these servers again to index the selected tools and write both files? [y/N]",
-    )?;
+pub fn confirm(w: &mut impl Write, question: &str) -> Result<bool> {
+    let answer = prompt(w, &format!("{question} [y/N]"))?;
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 

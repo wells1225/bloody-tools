@@ -451,7 +451,12 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         if o.catalog.is_some() {
             return Err(Error::invalid("Setup does not use --catalog"));
         }
-        return backends::setup::run(words, &ws.root, o.json, w);
+        let connection = backends::setup::Connection {
+            root: o.root.as_ref().map(|_| ws.root.as_path()),
+            blood: o.blood.as_deref(),
+            browser: &o.browser,
+        };
+        return backends::setup::run(words, &ws.root, connection, o.json, w);
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {

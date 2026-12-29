@@ -18,9 +18,17 @@ pub(super) struct Written {
     catalog: PathBuf,
     indexed: usize,
     pass_env: BTreeSet<String>,
+    #[serde(flatten)]
+    pub entries: Entries,
+    steps: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Entries {
     claude: Value,
     codex: String,
-    steps: Vec<String>,
+    claude_command: String,
+    codex_command: String,
 }
 
 fn default_dir() -> Result<PathBuf> {
@@ -107,15 +115,11 @@ impl Written {
         if !self.pass_env.is_empty() {
             writeln!(
                 w,
-                "Set these variables where Brisk runs: {}",
+                "These servers need {}. Use the entries below to configure variables the client does not forward.",
                 self.pass_env.iter().cloned().collect::<Vec<_>>().join(", ")
             )?;
         }
-        writeln!(
-            w,
-            "\nClaude Code\n{:#}\n\nCodex\n{}\n",
-            self.claude, self.codex
-        )?;
+        self.entries.print(w)?;
         for step in &self.steps {
             writeln!(w, "{step}")?;
         }
@@ -123,11 +127,96 @@ impl Written {
     }
 }
 
+fn quote(word: &str) -> String {
+    if word
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return word.to_owned();
+    }
+    let escape = if cfg!(windows) { "''" } else { "'\\''" };
+    format!("'{}'", word.replace('\'', escape))
+}
+
+fn path_arg(path: &Path) -> Result<&str> {
+    client_path(path)
+        .to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or_else(|| Error::invalid("Use a UTF-8 path without control characters"))
+}
+
+impl Entries {
+    pub fn print(&self, w: &mut impl Write) -> Result<()> {
+        let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
+        writeln!(
+            w,
+            "\nRun one command in {shell}, then restart your client.\n\n{}\n{}",
+            self.claude_command, self.codex_command
+        )?;
+        writeln!(
+            w,
+            "\nOr merge one entry into your settings.\n\nClaude Code\n{:#}\n\nCodex\n{}\n",
+            self.claude, self.codex
+        )?;
+        Ok(())
+    }
+}
+
+pub(super) fn entries(
+    connection: &super::Connection<'_>,
+    catalog: Option<&Path>,
+    pass_env: &BTreeSet<String>,
+) -> Result<Entries> {
+    let exe = env::current_exe()?.canonicalize()?;
+    let command = path_arg(&exe)?;
+    let mut args = Vec::new();
+    for (flag, path) in [
+        ("--root", connection.root),
+        ("--catalog", catalog),
+        ("--blood", connection.blood),
+    ] {
+        if let Some(path) = path {
+            args.extend([flag, path_arg(path)?]);
+        }
+    }
+    match &connection.browser {
+        crate::blood::Browser::Off => (),
+        crate::blood::Browser::Bundled => args.push("--allow-browser"),
+        crate::blood::Browser::File(path) => args.extend(["--browser", path_arg(path)?]),
+    }
+    args.push("mcp");
+    let launch = std::iter::once(command)
+        .chain(args.iter().copied())
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
+    let mut codex = format!(
+        "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
+        json!(command),
+        json!(args),
+        json!(pass_env)
+    );
+    if !pass_env.is_empty() {
+        for name in pass_env {
+            claude["mcpServers"]["brisk"]["env"][name] = json!("<copy from the original entry>");
+        }
+        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
+    }
+    Ok(Entries {
+        claude,
+        codex,
+        claude_command: format!("claude mcp add --scope user brisk -- {launch}"),
+        codex_command: format!("codex mcp add brisk -- {launch}"),
+    })
+}
+
 pub(super) fn write(
     dir: &Path,
     root: &Path,
     manifest: &Manifest,
     inventory: &Inventory,
+    connection: &super::Connection<'_>,
 ) -> Result<Written> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -139,40 +228,13 @@ pub(super) fn write(
     builder.create(dir)?;
     let dir = outside(dir, root)?;
     let (source, dest) = next_pair(&dir)?;
-    let exe = env::current_exe()?;
-    let command = client_path(&exe)
-        .to_str()
-        .ok_or_else(|| Error::invalid("Expected UTF-8 executable path"))?;
     let catalog = client_path(&dest);
-    let args = [
-        "--root",
-        client_path(root)
-            .to_str()
-            .ok_or_else(|| Error::invalid("Expected UTF-8 workspace path"))?,
-        "--catalog",
-        catalog
-            .to_str()
-            .ok_or_else(|| Error::invalid("Expected UTF-8 catalog path"))?,
-        "mcp",
-    ];
-    let pass_env: BTreeSet<_> = manifest
+    let pass_env = manifest
         .servers
         .values()
         .flat_map(|s| s.pass_env.iter().cloned())
         .collect();
-    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
-    let mut codex = format!(
-        "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
-        json!(command),
-        json!(args),
-        json!(pass_env)
-    );
-    if !pass_env.is_empty() {
-        for name in &pass_env {
-            claude["mcpServers"]["brisk"]["env"][name] = json!("<copy from the original entry>");
-        }
-        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
-    }
+    let entries = entries(connection, Some(catalog), &pass_env)?;
     let originals = inventory
         .servers
         .iter()
@@ -208,8 +270,7 @@ pub(super) fn write(
         catalog: catalog.to_path_buf(),
         indexed,
         pass_env,
-        claude,
-        codex,
+        entries,
         steps,
     })
 }
