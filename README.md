@@ -98,6 +98,9 @@ Start with [the agent setup guide](docs/agents.md). The [sample request stream](
 | Repository status, diffs, and history | `git` | Git on PATH |
 | CSV, TSV, TOML, line sorting, and JSON arrays | `csv`, `toml`, `sort`, `array` | [Blood utilities](docs/blood.md) on demand |
 | Rendered text, HTML, Markdown, links, metadata, and PNG screenshots | `browse` | [Blood Browser](docs/browser.md) on demand |
+| Knowledge-graph notes (`@modelcontextprotocol/server-memory`) | `setup` (`memory`) | [Brisk Memory](docs/memory.md) in Blood on demand (no Node needed) |
+| Structured step-by-step thinking (`@modelcontextprotocol/server-sequential-thinking`) | `setup` (`sequential-thinking`) | [Brisk Thinking](docs/thinking.md) in Blood on demand (no Node needed) |
+| Timezone lookups and conversions (`mcp-server-time`) | `setup` (`time`) | [Brisk Time](docs/time.md) in Blood on demand (no Python needed) |
 | [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway), [Repo Warden](https://github.com/wells1225/warden), and other stdio MCP workflows | `setup`, `index`, `--catalog` | The approved backend and its runtime on demand |
 
 If you know the old command, search for it with `brisk tools`. For example, `brisk tools rg` finds `grep`. Then use `brisk help grep` for Brisk's own arguments. See [the command reference](docs/commands.md) for limits and differences from shell tools.

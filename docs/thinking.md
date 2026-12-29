@@ -12,6 +12,14 @@ It exposes the `sequentialthinking` tool with the same title, description, input
 - Accepts lenient agent inputs matching the official server: booleans as `true`/`false` or `"true"`/`"false"` in any case; positive safe integers as numbers (`3`, `3.0`, `1e2`), strings (`"3"`, `" 42 "`, `"+3"`, `"3."`, `".5e1"`, `"0x10"`, `"0b101"`, `"0o10"`, `"007"`), or `true` (`1`), while rejecting `false`, `null` (including on optional numbers), fractions, and values outside `1..9007199254740991`.
 - Never stores the `thought` text in memory (only whether a kept step belongs to a branch), so long sessions with large thoughts keep flat memory.
 
+## How to turn it on
+
+Run `brisk setup` in a terminal:
+
+- **If you do not have Sequential Thinking yet:** choose **Sequential Thinking (included with Brisk, no Node needed)** from the numbered list, select `sequentialthinking`, and confirm with `y`.
+- **If you already use `npx [-y] @modelcontextprotocol/server-sequential-thinking`:** select your existing entry and answer `y` when setup asks `Use Brisk's own Sequential Thinking for this? It gives the same answers and needs no Node. [y/N]`. Your alias, `MAX_THOUGHT_HISTORY`, and `DISABLE_THOUGHT_LOGGING` environment names stay the same.
+- **In scripts:** pick `sequential-thinking` directly with `brisk setup --pick sequential-thinking=sequentialthinking`, or pass `--own-tools` to switch an existing official entry.
+
 ## How to start and build
 
 Start over stdio:

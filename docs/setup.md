@@ -24,6 +24,21 @@ On 29 December 2026, each of these answered a call, closed after about a minute 
 
 The two browser servers ran headless with a temporary profile on a PC with Google Chrome installed. Setup closes each `npx` or `uvx` server after about a minute without a call, so an open browser page is lost then. If you need a page to stay open between calls, keep that server connected directly.
 
+## Included Memory, Sequential Thinking, and Time tools
+
+Brisk includes three standalone Blood servers (built with [Blood](https://github.com/anomalyco/blood) by Anomaly) that need no Node.js or Python:
+
+| Tool | Alias | Replaces | Guide |
+| --- | --- | --- | --- |
+| Memory | `memory` | `npx [-y] @modelcontextprotocol/server-memory[@version]` | [docs/memory.md](memory.md) |
+| Sequential Thinking | `sequential-thinking` | `npx [-y] @modelcontextprotocol/server-sequential-thinking[@version]` | [docs/thinking.md](thinking.md) |
+| Time | `time` | `uvx mcp-server-time[==version]` or `python`/`python3`/`py -m mcp_server_time` (optional `--local-timezone NAME`) | [docs/time.md](time.md) |
+
+- **When you do not have the official server:** setup adds one row per included program at the end of the numbered list. Picking it works like any other server (including `--inspect` and `--pick` in `--json` mode).
+- **When you already have a matching official entry:** setup omits the extra row and asks once in a terminal whether to use Brisk's included program instead (default `N`, keeping the official server). In scripts, pass `--own-tools` with `--inspect` or `--pick` to switch matching entries while keeping their aliases, tool names, and forwarded environment variable names.
+- **Memory notes safety:** if `MEMORY_FILE_PATH` is named in your entry, Brisk forwards that variable name without adding `--file`. Otherwise Brisk stores notes outside Brisk's folders (`%LOCALAPPDATA%\brisk-memory\memory.jsonl` on Windows; `$XDG_DATA_HOME/brisk-memory/memory.jsonl` or `~/.local/share/brisk-memory/memory.jsonl` on Linux and macOS). When switching an `npx` Memory entry without `MEMORY_FILE_PATH`, setup checks npm's default `_npx` cache and copies a single existing `memory.jsonl` only after your final confirmation, leaving the original intact. If it finds a legacy `memory.json`, multiple notes files, a file at both paths, or a custom/unreadable npm cache, it keeps the official server and lists the paths so you can pick with `MEMORY_FILE_PATH`.
+- **Time `--local-timezone`:** passed through unchanged; if `brisk-time` rejects the timezone name, setup says so and keeps the official server.
+
 ## Choose tools in a terminal
 
 1. Check the numbered servers and the workspace. Setup lists unsupported servers separately with a reason. Listing starts no programs.

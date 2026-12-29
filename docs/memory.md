@@ -1,20 +1,36 @@
 # Brisk Memory (`brisk-memory`)
 
-`brisk-memory` is a standalone Blood implementation of the MCP knowledge-graph server specified by `@modelcontextprotocol/server-memory` 2.2.4 over stdio, requiring no Node.js runtime. Source lives in `tools/memory/` (workspace root `tools/workspace.blood`, sharing the stdio loop in `tools/mcp-stdio/`; standalone lock-test harness in `tools/memory-lock-test/`, never linked into `brisk-memory`) and builds with Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)).
+`brisk-memory` is a standalone knowledge-graph MCP server included with Brisk, written in Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)). It is a drop-in stdio stand-in for `@modelcontextprotocol/server-memory` 2.2.4 that needs no Node.js runtime. Source lives in `tools/memory/` (workspace root `tools/workspace.blood`, sharing the stdio loop in `tools/mcp-stdio/`; standalone lock-test harness in `tools/memory-lock-test/`, never linked into `brisk-memory` or packaged).
 
-## Covered tools and resource
+## What it does
 
-All nine tools match `@modelcontextprotocol/server-memory` 2.2.4 on names, titles, descriptions, input and output JSON Schemas, annotations, `structuredContent`, pretty-printed JSON text content, skipped/not-found messages, duplicate handling, and result ordering:
+It stores entities, relations, and observations in a local JSONL notes file and exposes all nine tools and the graph resource from `@modelcontextprotocol/server-memory` 2.2.4 with the same names, titles, descriptions, input and output JSON Schemas, annotations, `structuredContent`, pretty-printed JSON text content, skipped/not-found messages, duplicate handling, and result ordering:
 
 - `create_entities`, `create_relations`, `add_observations`
 - `delete_entities`, `delete_observations`, `delete_relations`
 - `read_graph` (`entityTypes`, `observationLimit`)
 - `search_nodes` (`query`, `limit`, `observationLimit`, Unicode case-insensitive matching)
 - `open_nodes` (`names`, `observationLimit`)
+- Resource `memory://knowledge-graph` (`resources/list` and `resources/read`, returning the full graph as formatted JSON).
 
-Resource:
+## How to turn it on
 
-- `memory://knowledge-graph` (`resources/list` and `resources/read`, returning the full graph as formatted JSON).
+Run `brisk setup` in a terminal:
+
+- **If you do not have a Memory server yet:** choose **Memory (included with Brisk, no Node needed)** from the numbered list, select the tools you want, and confirm with `y`.
+- **If you already use `npx [-y] @modelcontextprotocol/server-memory`:** select your existing Memory entry and answer `y` when setup asks `Use Brisk's own Memory for this? It gives the same answers and needs no Node. [y/N]`. Your server alias and tool names stay the same.
+- **In scripts:** pick the `memory` alias directly with `brisk setup --pick memory=create_entities,read_graph`, or add `--own-tools` to switch an existing official Memory entry.
+
+## Where your notes are, how to back them up, and how to go back
+
+- **Where notes are stored:**
+  - If your client entry names `MEMORY_FILE_PATH`, `brisk-memory` uses that variable (use a full path). Setup never reads or prints its value.
+  - Otherwise, Brisk passes `--file` pointing to a folder outside Brisk's own directories so removing or upgrading Brisk never removes your notes:
+    - Windows: `%LOCALAPPDATA%\brisk-memory\memory.jsonl`
+    - Linux and macOS: `$XDG_DATA_HOME/brisk-memory/memory.jsonl` or `~/.local/share/brisk-memory/memory.jsonl`
+  - When switching an existing `npx` Memory entry without `MEMORY_FILE_PATH`, setup checks npm's default `_npx` cache. If it finds one `memory.jsonl` and the default destination does not exist yet, it copies that file after your final confirmation and leaves the original untouched. If it finds a legacy `memory.json`, multiple notes files, an existing file at both places, or a custom/unreadable npm cache, it keeps the official server and tells you how to choose with `MEMORY_FILE_PATH`.
+- **How to back up your notes:** Copy the `memory.jsonl` file (once no agent call is writing to it) to another folder or backup drive. It is plain newline-delimited JSON in the exact format used by `@modelcontextprotocol/server-memory` 2.2.4.
+- **How to go back to the official server:** Set `MEMORY_FILE_PATH` in your client's `@modelcontextprotocol/server-memory` entry to your `memory.jsonl` path (or copy `memory.jsonl` back), reconnect `@modelcontextprotocol/server-memory`, and remove or replace the `memory` entry in your Brisk manifest and re-index. Both servers use the same JSONL format and lock protocol, so they can read each other's files without conversion.
 
 ## Command line, environment, and build
 

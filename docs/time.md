@@ -10,6 +10,14 @@ It exposes the three read-only tools from `mcp-server-time` 2026.12.25 with the 
 - `convert_time`: converts a 24-hour time (`HH:MM`, `HH:MM:SS`, or `HH:MM:SS.ffffff` with 1 to 6 fractional digits, including short `strptime` forms such as `9:5`) on a given `YYYY-MM-DD` date (or today in the source zone when omitted or `null`) across years `1` to `9999`. Refuses skipped spring-forward times, reports both occurrences (`later_occurrence`) on ambiguous fall-back times, preserves historical offsets with seconds (such as pre-1900 LMT), matches `iso_timestamp` precision and `time_difference` formatting, and implements the official negative-DST `is_dst` rule (Ireland, Morocco Ramadan, Windhoek, Vilnius 1998, Pyongyang 2018).
 - `get_time_ago`: subtracts whole non-negative `days_ago`, `hours_ago`, `minutes_ago`, and `seconds_ago` from the current UTC instant (not the local wall clock), with strict integer validation and overflow protection before year 1.
 
+## How to turn it on
+
+Run `brisk setup` in a terminal:
+
+- **If you do not have a Time server yet:** choose **Time (included with Brisk, no Python needed)** from the numbered list, select the tools you want (`get_current_time`, `convert_time`, `get_time_ago`), and confirm with `y`.
+- **If you already use `uvx mcp-server-time` or `python -m mcp_server_time` (also `python3` or `py`):** select your existing entry and answer `y` when setup asks `Use Brisk's own Time for this? It gives the same answers and needs no Python. [y/N]`. Any `--local-timezone NAME` option is passed on unchanged; if `brisk-time` rejects the name, setup keeps the official server instead.
+- **In scripts:** pick `time` directly with `brisk setup --pick time=get_current_time,convert_time,get_time_ago`, or pass `--own-tools` to switch an existing official entry.
+
 ## How to start and build
 
 Start over stdio:
