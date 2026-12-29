@@ -264,7 +264,8 @@ def test_closed_stdout_exits_zero(brisk_bin: Path, td: Path, env: dict[str, str]
 
 def test_3000_calls_unread_stderr(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_3k", env)
-    c = McpStdioClient([str(brisk_bin)], env)
+    # Keep stderr genuinely unread for the entire run (no background drainer).
+    c = McpStdioClient([str(brisk_bin)], env, drain_stderr=False)
     try:
         c.initialize()
         # 50 real git calls + 2,950 fast guarded/validation tool calls = 3,000 total calls with stderr NEVER read
@@ -281,6 +282,47 @@ def test_3000_calls_unread_stderr(brisk_bin: Path, td: Path, env: dict[str, str]
         rc, err = c.close()
         assert rc == 0, f"3000 calls server exit={rc}"
         assert err == b"", f"Expected 0 bytes on stderr after 3,000 calls, got {len(err)} bytes: {err[:200]!r}"
+
+
+def test_client_drains_large_stderr(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+    del brisk_bin, td
+    # Child writes > 1 MiB to stderr before answering, then exits after stdin closes.
+    child_code = (
+        "import sys, json\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'ping':\n"
+        "        sys.stderr.buffer.write(b'E' * (1024 * 1024 + 65536) + b'\\nTAIL_MARKER\\n')\n"
+        "        sys.stderr.buffer.flush()\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'ok': True}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    c = McpStdioClient([sys.executable, "-X", "utf8", "-c", child_code], env)
+    try:
+        resp = c.request("ping", {})
+        assert resp.get("result") == {"ok": True}, f"unexpected reply: {resp}"
+    finally:
+        rc, err = c.close()
+        assert rc == 0, f"noisy child exit={rc}"
+        assert len(err) <= 8192, f"expected bounded stderr tail <= 8192, got {len(err)}"
+        assert err.endswith(b"\nTAIL_MARKER\n"), f"expected kept stderr tail, got {err[-64:]!r}"
+
+    # Early-exit error message includes the kept stderr tail.
+    die_code = (
+        "import sys\n"
+        "sys.stderr.buffer.write(b'X' * 16384 + b'\\nEARLY_EXIT_TAIL\\n')\n"
+        "sys.stderr.buffer.flush()\n"
+        "sys.exit(2)\n"
+    )
+    c2 = McpStdioClient([sys.executable, "-X", "utf8", "-c", die_code], env)
+    try:
+        try:
+            c2.request("ping", {})
+            raise AssertionError("expected EOFError from early-exiting child")
+        except EOFError as exc:
+            assert "EARLY_EXIT_TAIL" in str(exc), f"missing kept stderr tail in EOFError: {exc}"
+    finally:
+        c2.close()
 
 
 def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
@@ -332,6 +374,7 @@ def main() -> int:
             ("child_stdin_and_inflight_eof", test_child_never_reads_stdin_and_eof_during_inflight),
             ("closed_stdout_exits_zero", test_closed_stdout_exits_zero),
             ("3000_calls_unread_stderr", test_3000_calls_unread_stderr),
+            ("client_drains_large_stderr", test_client_drains_large_stderr),
             ("git_config_count_env", test_git_config_count_env),
         ]
         for name, fn in tests:

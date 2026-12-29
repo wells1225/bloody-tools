@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -154,8 +155,21 @@ def resolve_official_cmd() -> list[str]:
 class McpStdioClient:
     """Minimal newline-delimited JSON-RPC 2.0 stdio MCP client."""
 
-    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path | None = None) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        cwd: Path | None = None,
+        *,
+        drain_stderr: bool = True,
+        max_stderr_bytes: int = 8192,
+    ) -> None:
         self.argv = argv
+        self._drain_stderr = drain_stderr
+        self._max_stderr_bytes = max(0, max_stderr_bytes)
+        self._stderr_lock = threading.Lock()
+        self._stderr_buf = bytearray()
+        self._stderr_thread: threading.Thread | None = None
         self.proc = subprocess.Popen(
             argv,
             cwd=str(cwd) if cwd else None,
@@ -165,6 +179,48 @@ class McpStdioClient:
             stderr=subprocess.PIPE,
         )
         self._next_id = 1
+        if self._drain_stderr and self.proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr_loop,
+                name="mcp-client-stderr-drain",
+                daemon=True,
+            )
+            self._stderr_thread.start()
+
+    def _drain_stderr_loop(self) -> None:
+        stream = self.proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                if self._max_stderr_bytes == 0:
+                    continue
+                with self._stderr_lock:
+                    if len(chunk) >= self._max_stderr_bytes:
+                        self._stderr_buf[:] = chunk[-self._max_stderr_bytes :]
+                    else:
+                        self._stderr_buf.extend(chunk)
+                        excess = len(self._stderr_buf) - self._max_stderr_bytes
+                        if excess > 0:
+                            del self._stderr_buf[:excess]
+        except (OSError, ValueError):
+            pass
+
+    def _kept_stderr(self, *, wait: bool = False) -> bytes:
+        if self._stderr_thread is not None:
+            if wait:
+                self._stderr_thread.join(timeout=2.0)
+            with self._stderr_lock:
+                return bytes(self._stderr_buf)
+        if self.proc.stderr is not None:
+            try:
+                return self.proc.stderr.read()
+            except (OSError, ValueError):
+                return b""
+        return b""
 
     def send(self, obj: dict[str, Any]) -> None:
         assert self.proc.stdin is not None
@@ -176,14 +232,9 @@ class McpStdioClient:
         assert self.proc.stdout is not None
         line = self.proc.stdout.readline()
         if not line:
-            err = b""
-            if self.proc.stderr is not None:
-                try:
-                    err = self.proc.stderr.read()
-                except Exception:
-                    pass
+            err = self._kept_stderr(wait=True)
             raise EOFError(
-                f"Server exited early (rc={self.proc.poll()}): {err.decode('utf-8', 'replace')[:400]}"
+                f"Server exited early (rc={self.proc.poll()}): {err.decode('utf-8', 'replace')[-400:]}"
             )
         return json.loads(line.decode("utf-8"))
 
@@ -230,12 +281,7 @@ class McpStdioClient:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait(timeout=5)
-        err = b""
-        if self.proc.stderr:
-            try:
-                err = self.proc.stderr.read()
-            except OSError:
-                pass
+        err = self._kept_stderr(wait=True)
         if self.proc.stdout:
             try:
                 self.proc.stdout.close()
