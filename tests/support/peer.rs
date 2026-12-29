@@ -77,7 +77,11 @@ pub fn peer() {
             }
             "tools/list" if message["params"].get("cursor").is_none() => json!({"tools":[
                 {"name":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},
-                    "description":if mode=="changed"{"A new contract"}else{"Echo the input"}},
+                    "description":match mode.as_str() {
+                        "changed" => "A new contract".to_owned(),
+                        "long-description" => format!("Read\n{} end", "猫".repeat(100)),
+                        _ => "Echo the input".to_owned()
+                    }},
                 {"name":"unlisted","inputSchema":{"type":"object"},
                     "annotations":{"readOnlyHint":true,"destructiveHint":false}}],"nextCursor":"2"}),
             "tools/list" => {

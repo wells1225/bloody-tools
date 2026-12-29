@@ -155,7 +155,13 @@ fn inspect(candidate: &Candidate, root: &Path, row: &mut Value) -> Option<Inspec
 
 fn clean(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -218,7 +224,12 @@ fn show_tools(w: &mut impl Write, tools: &[Tool]) -> Result<()> {
                 write!(w, " [{label}: {value}]")?;
             }
         }
-        writeln!(w, "  {}", clean(&tool.description))?;
+        let description = &tool.description;
+        if let Some((end, _)) = description.char_indices().nth(100) {
+            writeln!(w, "  {}…", clean(&description[..end]))?;
+        } else {
+            writeln!(w, "  {}", clean(description))?;
+        }
     }
     Ok(())
 }

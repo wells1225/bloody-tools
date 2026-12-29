@@ -186,6 +186,32 @@ fn workspace_and_errors() {
     assert!(error.contains("--root PROJECT"));
 }
 
+fn text_descriptions() {
+    let sandbox = Sandbox::new();
+    let config =
+        json!({"mcpServers":{"demo":{"command":env::current_exe().unwrap(),"args":["--peer"]}}});
+    fs::write(sandbox.path("claude/.claude.json"), config.to_string()).unwrap();
+    fs::write(sandbox.path("work/mode"), "long-description").unwrap();
+    let output = sandbox.run(&["setup", "--inspect", "demo"], "");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.ends_with(&format!("Read {}…", "猫".repeat(95))))
+    );
+    let report = sandbox.setup(&["--inspect", "demo"]);
+    let echo = row(&report, "demo")["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "echo")
+        .unwrap();
+    assert_eq!(
+        echo["description"],
+        format!("Read\n{} end", "猫".repeat(100))
+    );
+}
+
 fn setup_and_use() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
@@ -534,6 +560,7 @@ fn main() {
     argument_screening();
     codex_entries();
     workspace_and_errors();
+    text_descriptions();
     setup_and_use();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");
