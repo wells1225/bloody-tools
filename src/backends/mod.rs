@@ -4,6 +4,7 @@ mod console;
 mod gateway;
 mod packed;
 mod schema;
+pub(crate) mod setup;
 mod wire;
 
 use crate::{

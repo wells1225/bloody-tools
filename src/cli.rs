@@ -16,6 +16,8 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk call                         Read one JSON request from stdin
        brisk rpc                          Read one JSON request per line
        brisk mcp [--full]                 Start an MCP session on stdio
+       brisk setup [--from FILE]          List existing MCP servers
+       brisk setup --inspect NAME         Show tools on a trusted server
        brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
        brisk --catalog FILE tools         List native and indexed backend tools
        brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
@@ -398,6 +400,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         return Ok(0);
     }
     let backends = Backends::load(o.catalog.as_deref())?;
+    if (name == "setup" && o.help)
+        || (name == "help" && words.first().is_some_and(|s| s == "setup"))
+    {
+        return backends::setup::help(o.json, w);
+    }
     if o.help || matches!(name, "help" | "tools") {
         let target = match name {
             "tools" => None,
@@ -426,6 +433,12 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         o.browser.as_deref(),
         o.blood.as_deref(),
     )?;
+    if name == "setup" {
+        if o.catalog.is_some() {
+            return Err(Error::invalid("Setup does not use --catalog"));
+        }
+        return backends::setup::run(words, &ws.root, o.json, w);
+    }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {
             return Err(Error::invalid("Use brisk index MANIFEST CATALOG"));

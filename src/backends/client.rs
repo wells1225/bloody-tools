@@ -33,6 +33,7 @@ fn release_idle_pages() {
 }
 
 pub(super) enum Request {
+    Probe,
     List,
     Call(String, Map<String, Value>),
 }

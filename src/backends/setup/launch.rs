@@ -1,0 +1,273 @@
+use super::super::{Server, idle, timeout};
+use serde::{Deserialize, de::IgnoredAny};
+use std::{
+    collections::BTreeMap,
+    env,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct Entry {
+    command: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    env: BTreeMap<String, IgnoredAny>,
+    env_vars: Vec<String>,
+    enabled: Option<bool>,
+    url: Option<IgnoredAny>,
+    #[serde(rename = "type")]
+    transport: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Launch {
+    command: PathBuf,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    pub env: Vec<String>,
+    slow: bool,
+}
+
+type Check<T> = Result<T, &'static str>;
+
+impl Launch {
+    pub fn server(&self) -> Server {
+        Server {
+            server_name: String::new(),
+            command: self.command.clone(),
+            args: self.args.clone(),
+            cwd: self.cwd.clone(),
+            pass_env: self.env.clone(),
+            node_compile_cache: None,
+            node_bundle_sha256: None,
+            idle_ms: if self.slow { 60000 } else { idle() },
+            timeout_ms: if self.slow { 60000 } else { timeout() },
+            allow: vec![],
+            cache_gateway: false,
+            warden_workspace: false,
+            actions: BTreeMap::new(),
+            tools: BTreeMap::new(),
+        }
+    }
+}
+
+fn sensitive(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    if arg.starts_with("-H") || lower.contains("bearer ") {
+        return true;
+    }
+    if lower.contains("://")
+        && lower.split("://").skip(1).any(|url| {
+            url.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.contains('@'))
+        })
+    {
+        return true;
+    }
+    if [
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "akia",
+        "aiza",
+        "sk_live_",
+        "rk_live_",
+        "eyj",
+    ]
+    .iter()
+    .any(|prefix| {
+        lower
+            .split(['=', ':', ' ', '"', '\''])
+            .any(|s| s.starts_with(prefix))
+    }) {
+        return true;
+    }
+    lower.split(['?', '&', ';', ' ']).any(|part| {
+        let name = part.split(['=', ':']).next().unwrap_or_default();
+        (part.starts_with(['-', '/']) || part.contains(['=', ':']))
+            && [
+                "key",
+                "token",
+                "password",
+                "passwd",
+                "secret",
+                "auth",
+                "header",
+                "credential",
+                "cookie",
+                "bearer",
+                "pwd",
+            ]
+            .iter()
+            .any(|word| name.contains(word))
+    })
+}
+
+fn base(path: &Path) -> &str {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+}
+
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
+}
+
+fn resolve(path: &Path) -> Check<PathBuf> {
+    if path.is_absolute() {
+        return executable(path)
+            .then(|| path.to_owned())
+            .ok_or("executable unavailable");
+    }
+    if path.components().count() != 1 || path.file_name().is_none() {
+        return Err("use an absolute command or a name on PATH");
+    }
+    for dir in
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute())
+    {
+        let file = dir.join(path);
+        #[cfg(windows)]
+        if file.extension().is_none() {
+            for ext in ["exe", "cmd", "bat", "ps1"] {
+                let candidate = file.with_extension(ext);
+                if executable(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            continue;
+        }
+        if executable(&file) {
+            return Ok(file);
+        }
+    }
+    Err("command not found on PATH")
+}
+
+#[cfg(windows)]
+fn windows_command(command: &str, args: &mut Vec<String>) -> Check<PathBuf> {
+    let shell = Path::new(command)
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("cmd") || s.eq_ignore_ascii_case("cmd.exe"));
+    let launcher = if shell {
+        if !matches!(args.as_slice(), [flag, name, ..] if flag.eq_ignore_ascii_case("/c") && is_npx(Path::new(name)))
+        {
+            return Err("cmd.exe is unsupported except for cmd /c npx");
+        }
+        args.drain(..2).nth(1).unwrap()
+    } else {
+        command.to_owned()
+    };
+    let path = resolve(Path::new(&launcher))?;
+    if is_npx(&path) {
+        let dir = path.parent().ok_or("cannot locate npm")?;
+        let node = dir.join("node.exe");
+        let script = dir.join("node_modules/npm/bin/npx-cli.js");
+        if !node.is_file() || !script.is_file() {
+            return Err("npx needs node.exe and npm's npx-cli.js in the same installation");
+        }
+        args.insert(
+            0,
+            script.to_str().ok_or("npm path is not UTF-8")?.to_owned(),
+        );
+        return Ok(node);
+    }
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        || base(&path).eq_ignore_ascii_case("cmd")
+    {
+        return Err("Windows requires an .exe launcher without cmd.exe");
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn is_npx(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("npx") || s.eq_ignore_ascii_case("npx.cmd"))
+}
+
+impl Entry {
+    pub fn resolve(self) -> Check<Launch> {
+        if self.enabled == Some(false) {
+            return Err("disabled in client");
+        }
+        if self.url.is_some() || self.transport.as_deref().is_some_and(|t| t != "stdio") {
+            return Err("Brisk runs local stdio servers only");
+        }
+        if self.command.is_empty() {
+            return Err("missing command");
+        }
+        if self.args.iter().any(|a| sensitive(a)) {
+            return Err("arguments may contain a secret");
+        }
+        if self.command.contains("${") || self.args.iter().any(|a| a.contains("${")) {
+            return Err("unresolved variable in command or arguments");
+        }
+        if self
+            .cwd
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute() || !p.is_dir())
+        {
+            return Err("cwd must be an existing absolute directory");
+        }
+        let mut env = self
+            .env
+            .into_keys()
+            .chain(self.env_vars)
+            .collect::<Vec<_>>();
+        if env
+            .iter()
+            .any(|s| s.is_empty() || !s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()))
+        {
+            return Err("invalid environment variable name");
+        }
+        env.sort();
+        env.dedup();
+        if base(Path::new(&self.command)).eq_ignore_ascii_case("brisk") {
+            return Err("Brisk cannot launch itself");
+        }
+        let args = self.args;
+        #[cfg(windows)]
+        let mut args = args;
+        #[cfg(windows)]
+        let command = windows_command(&self.command, &mut args)?;
+        #[cfg(not(windows))]
+        let command = resolve(Path::new(&self.command))?;
+        if args.len() > 128 || args.iter().any(|s| s.contains('\0')) {
+            return Err("invalid or too many arguments");
+        }
+        if env::current_exe()
+            .is_ok_and(|exe| same_file::is_same_file(exe, &command).unwrap_or(false))
+        {
+            return Err("Brisk cannot launch itself");
+        }
+        let slow = ["npx", "uvx"]
+            .iter()
+            .any(|s| base(&command).eq_ignore_ascii_case(s))
+            || args
+                .first()
+                .is_some_and(|a| Path::new(a).ends_with("npx-cli.js"));
+        Ok(Launch {
+            command,
+            args,
+            cwd: self.cwd,
+            env,
+            slow,
+        })
+    }
+}

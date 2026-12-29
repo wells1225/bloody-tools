@@ -143,6 +143,36 @@ impl Peer {
         Err(Error::limit("Backend catalog exceeds eight pages"))
     }
 
+    fn probe(&mut self) -> Result<Value> {
+        let response = self.initialize()?;
+        let name = response["serverInfo"]["name"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128 && *s != "brisk")
+            .ok_or_else(|| {
+                Error::new(
+                    "backend_identity",
+                    "Missing, invalid or recursive server name",
+                )
+            })?
+            .to_owned();
+        let mut tools = Map::new();
+        let mut budget = SchemaBudget::default();
+        self.list_tools(response, |name, tool| {
+            if !valid_tool(tool, name) || tools.contains_key(name) {
+                return Err(invalid());
+            }
+            let summary = json!({
+                "name":name, "description":tool["description"].as_str().unwrap_or_default(),
+                "readOnlyHint":tool["annotations"]["readOnlyHint"].as_bool(),
+                "destructiveHint":tool["annotations"]["destructiveHint"].as_bool()
+            });
+            budget.add(&summary)?;
+            tools.insert(name.to_owned(), summary);
+            Ok(())
+        })?;
+        Ok(json!({"name": name, "tools": tools}))
+    }
+
     fn discover(&mut self, budget: &mut SchemaBudget) -> Result<Map<String, Value>> {
         let response = self.initialize()?;
         if response["serverInfo"]["name"] != self.config.server_name {
@@ -198,10 +228,11 @@ impl Peer {
 
     pub fn execute(&mut self, request: Request) -> Result<Value> {
         let mut budget = SchemaBudget::default();
-        if self.tools.is_none() {
+        if self.tools.is_none() && !matches!(request, Request::Probe) {
             self.tools = Some(self.discover(&mut budget)?)
         }
         match request {
+            Request::Probe => self.probe(),
             Request::List => {
                 let actions = if self.config.cache_gateway {
                     self.gateway_index(&mut budget)?
