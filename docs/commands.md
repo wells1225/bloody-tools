@@ -12,9 +12,9 @@ Run `brisk help NAME` for parameters and an example. Add `--json` for the machin
 | `jq`, `bjq` | `json`, `jsonl`, `array` | Select fields with JSON Pointers or transform arrays with the optional Blood program. |
 | `bcsv`, `tsv`, `btoml`, `bsort` | `csv`, `toml`, `sort` | Read tables and configuration or sort lines. |
 | `wc`, `sha256sum` | `count`, `hash` | Count text or calculate a digest. |
-| `df`, `free` | `health` | Inspect available disk and memory. |
+| `df`, `free` | `health` | Inspect disk space and CPU count. Linux and Windows also report memory. |
 | `headless`, `browser`, `blood-browser`, `screenshot` | `browse` | Render a trusted page with an explicitly selected engine. |
-| `ps`, `htop`, `Get-Process` | `top` | See processes ranked by resident memory. |
+| `ps`, `htop`, `Get-Process` | `top` | Rank processes by resident memory on Linux and Windows. |
 
 ## Workspace reads
 
@@ -105,6 +105,11 @@ brisk git status
 brisk git diff src --staged --stat
 brisk git log --limit 5
 brisk health
+```
+
+On Linux and Windows, you can also rank processes.
+
+```sh
 brisk top --limit 5
 brisk top worker --limit 3
 ```
@@ -113,9 +118,9 @@ brisk top worker --limit 3
 - For status and unstaged diffs, Brisk asks Git for `core.autocrlf` and `core.eol` in configuration order. This keeps CRLF checkouts comparable to the index. The lookup and the command share the 10-second limit. The lookup accepts up to 8 KiB of matching settings.
 - Other system and user settings stay out of the Git command. Global exclusions can change what appears in status, and a checkout owned by another account may fail even if your normal Git configuration includes a `safe.directory` exception. Use the checkout owner's account.
 - Files managed by Git LFS or another filter configured only in user or system settings may differ from ordinary Git output. Use the repository's normal Git environment to inspect those files. Brisk reports an error for unrecognized line-ending values. Its working-tree commands run a configuration lookup followed by the main Git operation.
-- `health` reports available CPUs, host memory, and disk space available at the workspace. On Linux, it adds available swap, cumulative swap page counters, load, OOM kills, and memory pressure when exposed. A single counter snapshot is not a rate.
+- `health` reports available CPUs and disk space at the workspace. On Linux and Windows, it also reports host memory. Linux adds available swap, cumulative swap page counters, load, OOM kills, and memory pressure when exposed. A single counter snapshot is not a rate.
 - On cgroup v2 systems mounted at `/sys/fs/cgroup`, `cgroup_current_bytes` tracks this process's group. `cgroup_limit_bytes` appears for a finite local limit. `cgroup_margin_bytes` is the smallest nonnegative difference between a visible limit and current usage along the hierarchy. This margin includes the effect of other processes in the group. It does not estimate reclaimable memory.
-- `top` ranks processes by resident bytes. It returns only process name, PID, and resident size. An optional name substring ignores case. Protected or vanished processes can be skipped. Use `--limit` for 1 to 100 results, default 10.
+- On Linux and Windows, `top` ranks processes by resident bytes. It returns only process name, PID, and resident size. An optional name substring ignores case. Protected or vanished processes can be skipped. Use `--limit` for 1 to 100 results, default 10.
 
 ## Headless browser
 

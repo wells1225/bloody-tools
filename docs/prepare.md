@@ -2,11 +2,11 @@
 
 Use this profile when you switch often between [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway) and [Repo Warden](https://github.com/wells1225/warden). It keeps Node 26 as the runtime and builds one CommonJS file per server. Each launch verifies the inputs, starts the actual server, and checks the live MCP contract. Brisk still allows only one active specialist.
 
-The [performance results](performance.md) compare both profiles. To keep using the original TypeScript programs directly, follow [the regular setup](backends.md#speed-up-node-startup).
+To connect existing MCP servers without compiling them, use [`brisk setup`](setup.md). The preparation steps below apply only to Gateway and Warden. See the [Brisk 0.3.0 measurements](performance.md) for the comparison with [running the TypeScript programs directly](backends.md#speed-up-node-startup).
 
 ## Before you start
 
-- Use the Brisk 0.3.0 source package, Rust 1.100 or newer, your trusted Node server source directories, and Node 26.14.0. The build step also uses Bun 1.4.5. Neither Rust nor Bun needs to stay on the server after preparation.
+- Download [`brisk-0.4.0-source.zip`](https://github.com/wells1225/brisk/releases/tag/v0.4.0). Use Rust 1.100 or newer and your trusted Node server source directories. The 0.3.0 preparation used Node 26.14.0 and Bun 1.4.5 on Windows. It also ran with Node 26.9.0 and Bun 1.4.4 on Mac. Only Node needs to stay on the server after preparation.
 - Prepare a [trusted manifest](backends.md#prepare-a-trusted-manifest). For each selected server, use its package directory as `cwd`, Node as `command`, and the absolute path to `src/cli.ts` followed by `mcp` as `args`. Keep `warden_workspace` enabled for Warden. Review the allow lists. Only enable Gateway actions that your client should be able to request.
 - Use a new, operator-controlled output directory outside the source directories and agent-writable workspaces. Its parent must already exist. Protect the cache directories as you would server code.
 - The helper supports one of each of these two dependency-free TypeScript CLIs. It requires every file under each `src` directory to have the `.ts` extension. Other server entries pass through unchanged. Review upstream changes to dependencies, module paths and runtime resources before rebuilding.

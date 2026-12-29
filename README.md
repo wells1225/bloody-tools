@@ -1,14 +1,25 @@
 # Brisk
 
-One Rust executable for searching code, reading logs, editing files, querying JSON, and checking server memory. Run a command and exit, or reuse one process over stdio. Brisk opens no network listener. Its optional MCP adapters start on the first specialist call and stop when idle.
+Brisk runs your existing local MCP tools on demand. One Rust executable lists the tools you choose, starts a server on its first call, and closes it when you switch servers or leave it idle. Brisk also searches code, reads logs, edits files, and queries JSON without a server.
 
-Already use MCP servers? Start with [`brisk setup`](docs/setup.md) to choose which tools Brisk can run. Setup requires Brisk 0.4.0. [Build from source](#build-and-verify) while the packaged version is 0.3.0.
+## Connect your MCP servers
 
-Brisk 0.3 adds a [faster launch profile for Gateway and Warden](docs/prepare.md) and four [Blood data commands](docs/blood.md). Run CSV statistics, read TOML, sort lines, or group JSON arrays. The optional [Blood Browser](docs/browser.md) still runs one page at a time. The core needs no Blood installation.
+1. [Download Brisk 0.4.0](https://github.com/wells1225/brisk/releases/tag/v0.4.0). [Verify and unpack the core](#try-the-packaged-executable) in a trusted folder.
+2. In your project, run `brisk setup` in a terminal. Use the full path to the executable if it is outside your `PATH`.
+3. Choose trusted servers from Claude Code or Codex, select the tools you want, and confirm. A launcher such as `npx` can download and run code.
+4. Copy the printed entry into your client, restore any required environment variables, and test a tool. Back up the original entries before removing them to free memory.
+
+Setup leaves your client settings unchanged. See [setup options](docs/setup.md) for other clients, scripts, and updates. A server restart adds [latency](docs/performance.md) and can lose session state. Keep servers that need a persistent login or an open page connected directly.
 
 ## Try the packaged executable
 
-[Download Brisk 0.3.0](https://github.com/wells1225/brisk/releases/tag/v0.3.0) for Mac (Apple Silicon), Windows x64, or Linux x86-64. For Linux ARM64, [build from source](#build-and-verify).
+Choose the core archive for your system on the [0.4.0 release page](https://github.com/wells1225/brisk/releases/tag/v0.4.0). For Linux ARM64, [build from source](#build-and-verify).
+
+| System | Core archive |
+| --- | --- |
+| Apple Silicon Mac | `brisk-0.4.0-macos-arm64.tar.gz` |
+| Windows x64 | `brisk-0.4.0-windows-x64.zip` |
+| Linux x86-64 | `brisk-0.4.0-linux-x86_64.tar.gz` |
 
 Verify the archive's SHA-256 against `SHA256SUMS`, then unpack it in an empty folder. Run these commands from that folder. On Windows, use `.\brisk.exe` in place of `./brisk`.
 
@@ -21,7 +32,7 @@ The programs are not notarized by Apple or signed for Windows, so either system 
 ./brisk health
 ```
 
-The search finds line 2. The JSONL query prints `queue timeout`. The last command reports memory and disk space for this host. On a Mac it reports CPU count and disk space.
+The version command prints `brisk 0.4.0`. The search finds line 2. The JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
 
 For an existing project, pass the root once. Paths inside a request are relative to that directory.
 
@@ -57,15 +68,16 @@ Start with [the agent setup guide](docs/agents.md). The [sample request stream](
 | File ranges, log tails, metadata, counts, and digests | `read`, `stat`, `count`, `hash` | Brisk alone |
 | JSON paths, log filtering, and record counts | `json`, `jsonl` | Brisk alone |
 | File comparisons and exact changes | `diff`, `edit`, `write` | Brisk alone |
-| Memory, disk, and process snapshots | `health`, `top` | Brisk alone |
+| CPU count and disk space | `health` | Brisk alone |
+| Host memory and process snapshots | `health`, `top` | Brisk on Linux or Windows |
 | Repository status, diffs, and history | `git` | Git on PATH |
 | CSV, TSV, TOML, line sorting, and JSON arrays | `csv`, `toml`, `sort`, `array` | [Blood utilities](docs/blood.md) on demand |
 | Rendered text, HTML, Markdown, links, metadata, and PNG screenshots | `browse` | [Blood Browser](docs/browser.md) on demand |
-| [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway), [Repo Warden](https://github.com/wells1225/warden), and other stdio MCP workflows | `index`, `--catalog` | The approved backend and its runtime on demand |
+| [T3 Tool Gateway](https://github.com/wells1225/t3-tool-gateway), [Repo Warden](https://github.com/wells1225/warden), and other stdio MCP workflows | `setup`, `index`, `--catalog` | The approved backend and its runtime on demand |
 
 If you know the old command, search for it with `brisk tools`. For example, `brisk tools rg` finds `grep`. Then use `brisk help grep` for Brisk's own arguments. See [the command reference](docs/commands.md) for limits and differences from shell tools.
 
-[Connect existing MCP tools](docs/backends.md) to preserve their own policies. The [sample server manifest](examples/servers.json) has starter entries for Gateway and Repo Warden. Brisk has no general shell runner. It does not install, unregister, or change other tools.
+For manual configuration, see [Connect existing MCP tools](docs/backends.md) and the [sample server manifest](examples/servers.json). Gateway and Repo Warden also support a [prepared launch profile](docs/prepare.md). Brisk opens no network listener. The optional [Blood data tools](docs/blood.md) and [Blood Browser](docs/browser.md) run separately. The core needs no Blood installation.
 
 ## Build and verify
 

@@ -6,7 +6,7 @@ Use one process per trusted workspace. Launch that process as a low-privilege us
 
 If you already use local MCP servers, [run `brisk setup` in a terminal](setup.md) first. It prints client entries for the tools you choose. Agents can use the CLI with `--json`. Setup is unavailable in MCP, RPC, and `call`.
 
-1. Choose `brisk` on Linux or `brisk.exe` on Windows. Give the client an absolute executable path and an argument array.
+1. Choose `brisk` on Linux or macOS, or `brisk.exe` on Windows. Give the client an absolute executable path and an argument array.
 2. Set `--root` to your project. Keep the default read-only native tools for the first run.
 3. Start the session and run the client's tool discovery. A native compact session lists `brisk_help` and `brisk_run`.
 
@@ -40,7 +40,7 @@ Set permissions in the launch arguments. An individual request cannot change the
 | Startup option | Added native MCP tools | Scope |
 | --- | --- | --- |
 | `--allow-git` | `brisk_git` | Git status, log, and diff in a trusted checkout |
-| `--allow-system` | `brisk_health`, `brisk_top` | Host memory, disk, and process names |
+| `--allow-system` | `brisk_health`, plus `brisk_top` on Linux and Windows | CPU count and disk space. Linux and Windows also report memory and process names. |
 | `--allow-write` | `brisk_edit`, `brisk_write` | File previews and applied changes inside the workspace |
 | `--blood DIR` | `brisk_csv`, `brisk_toml`, `brisk_sort`, `brisk_array` | [Blood data tools](blood.md) present in a trusted directory |
 | `--browser FILE` | `brisk_browse` | [Trusted pages](browser.md) with script execution and network access |

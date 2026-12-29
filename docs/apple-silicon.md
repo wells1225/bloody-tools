@@ -1,15 +1,15 @@
 # Run Brisk on Apple Silicon
 
-The [0.3.0 downloads](https://github.com/wells1225/brisk/releases/tag/v0.3.0) target arm64 Macs. The core declares macOS 11 as its minimum. The four data programs and browser declare macOS 15. These are binary metadata values. Only macOS 27.2.1 was tested. A clean extraction ran on a MacBook Pro. The core, data utilities and browser use ad hoc signatures. No Apple Developer ID signature or notarization is included.
+The [Brisk 0.4.0 downloads](https://github.com/wells1225/brisk/releases/tag/v0.4.0) target Apple Silicon Macs. The core declares macOS 11 as its minimum. The four data programs and browser declare macOS 15. These are binary metadata values. Only macOS 27.2.1 was tested. A clean extraction ran on a MacBook Pro. The core, data utilities and browser use ad hoc signatures. No Apple Developer ID signature or notarization is included.
 
 **Gatekeeper may block each executable.** Apple's signature checker verified the six binaries. Gatekeeper rejected each one in both ordinary and simulated-quarantine assessments. These were command-line policy checks. No live Internet download or Finder dialog was tested.
 
 ## Check the download
 
-Download the Brisk core and its matching checksum list. The data utilities and browser are optional. In Terminal, go to the directory containing your archives. Run the command for each archive you downloaded. Check all 64 hex characters against the release's trusted `SHA256SUMS` before extracting it.
+Download the Brisk core and its matching checksum list. The optional data tools and browser retain their own version numbers. In Terminal, go to the directory containing your archives. Run the command for each archive you downloaded. Check all 64 hex characters against the release's trusted `SHA256SUMS` before extracting it.
 
 ```sh
-shasum -a 256 brisk-0.3.0-macos-arm64.tar.gz
+shasum -a 256 brisk-0.4.0-macos-arm64.tar.gz
 shasum -a 256 blood-data-0.3.0-macos-arm64.tar.gz
 shasum -a 256 blood-browser-0.1.12-macos-arm64.tar.gz
 ```
@@ -25,7 +25,9 @@ Extract each archive into its own empty folder using Archive Utility. Keep the d
 ./brisk grep timeout examples/events.jsonl
 ```
 
-Expect `brisk 0.3.0` and a match on line 2. Run `./brisk mcp` for an agent using standard input and output. Use an absolute path to the program in the client.
+Expect `brisk 0.4.0` and a match on line 2. To connect existing servers, run `./brisk --root /absolute/path/to/project setup` in Terminal. [Choose the tools and copy the printed entry](setup.md) into Claude Code or Codex. Setup leaves the original settings unchanged.
+
+For native tools alone, run `./brisk --root /absolute/path/to/project mcp` over standard input and output. Use an absolute path to the program in the client.
 
 If macOS blocks an unnotarized or unidentified program, stop if you are unsure about the download or your organization requires signed software. For software whose source and integrity you have verified and whose use your policy permits, [Apple describes a per-app exception](https://support.apple.com/en-us/102445). Attempt to open the program once. Go to **System Settings → Privacy & Security**, find the notice for that program and select **Open Anyway** if offered. Confirm **Open** if prompted. This creates an exception for that program. Each optional executable may receive its own assessment. Command-line tools may not show that option.
 
