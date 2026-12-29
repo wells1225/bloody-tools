@@ -1,6 +1,10 @@
 // Edge-case file preservation tests:
-// broken lines, unknown types, extra fields, CRLF, UTF-8 BOM, no final newline, duplicate names,
-// invalid UTF-8 refusal, read-only file refusal, and symlink behavior.
+// 1. Kitchen-sink valid UTF-8 file (BOM, CRLF, no final newline, broken/unknown/invalid lines, extra fields, duplicate names)
+// 2. Single invalid UTF-8 line preserved verbatim as raw bytes while valid notes remain readable & editable
+// 3. Untouched records with lone surrogate escapes (\ud83d / \udc00) and extra-field lone surrogates preserved verbatim
+// 4. Extra field nested > 128 levels preserved verbatim as unreadable line without blocking valid notes
+// 5. Read-only file refusal & attribute preservation
+// 6. Symlink behavior matching official 2.2.4
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -81,8 +85,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-edge-"));
 let passed = 0;
 
 try {
-  // 1. Kitchen-sink valid UTF-8 file: BOM, CRLF, broken JSON, non-object JSON, unknown type,
-  //    invalid entity, invalid relation, extra fields on entity & relation, duplicate entity names, no final newline.
+  // 1. Kitchen-sink valid UTF-8 file
   {
     const lines = [
       '\uFEFF{"type":"entity","name":"BomFirst","entityType":"T","observations":["bom"]}',
@@ -96,7 +99,6 @@ try {
       '{"type":"entity","name":123,"entityType":"Bad","observations":[]}',
       '{"type":"relation","from":"Dup","to":null,"relationType":"bad"}',
     ];
-    // Join with CRLF and NO trailing newline!
     const rawContent = lines.join("\r\n");
 
     const fOff = path.join(tmpDir, "kitchen-off.jsonl");
@@ -109,22 +111,18 @@ try {
     await off.init();
     await bld.init();
 
-    // Read graph before edits
     const r0Off = await off.call("read_graph", {});
     const r0Bld = await bld.call("read_graph", {});
     assert.deepEqual(r0Bld.result, r0Off.result, "Initial read_graph mismatch on kitchen-sink file");
 
-    // Mutate Dup via add_observations (must touch FIRST Dup and keep its extra fields!)
     const aOff = await off.call("add_observations", { observations: [{ entityName: "Dup", contents: ["added-obs"] }] });
     const aBld = await bld.call("add_observations", { observations: [{ entityName: "Dup", contents: ["added-obs"] }] });
     assert.deepEqual(aBld.result, aOff.result, "add_observations mismatch on duplicate entity");
 
-    // Create a new entity to trigger full save
     const cOff = await off.call("create_entities", { entities: [{ name: "NewOne", entityType: "Note", observations: ["fresh"] }] });
     const cBld = await bld.call("create_entities", { entities: [{ name: "NewOne", entityType: "Note", observations: ["fresh"] }] });
     assert.deepEqual(cBld.result, cOff.result, "create_entities mismatch");
 
-    // Delete observation on Dup
     const dOff = await off.call("delete_observations", { deletions: [{ entityName: "Dup", observations: ["first"] }] });
     const dBld = await bld.call("delete_observations", { deletions: [{ entityName: "Dup", observations: ["first"] }] });
     assert.deepEqual(dBld.result, dOff.result, "delete_observations mismatch");
@@ -135,41 +133,93 @@ try {
     const savedOff = fs.readFileSync(fOff, "utf8");
     const savedBld = fs.readFileSync(fBld, "utf8");
     assert.equal(savedBld, savedOff, `Kitchen-sink saved files differ!\nOFF:\n${savedOff}\nBLD:\n${savedBld}`);
-    // Verify every unreadable line and extra field survived
-    assert(savedBld.includes("not valid json at all {{{"), "Broken JSON line lost");
-    assert(savedBld.includes('{"type":"bookmark","url":"https://example.com","pinned":true}'), "Unknown type line lost");
-    assert(savedBld.includes('"createdAt":"2026-01-01"'), "Entity extra field lost");
-    assert(savedBld.includes('"weight":42'), "Relation extra field lost");
-    assert(savedBld.includes("\uFEFF"), "BOM line lost");
-    assert(savedBld.includes('"extra2":true'), "Second duplicate entity lost");
     passed++;
     console.log("PASS 1: Kitchen-sink file (BOM, CRLF, no trailing LF, broken/unknown/invalid lines, extra fields, duplicate names) matched official byte-for-byte");
   }
 
-  // 2. Invalid UTF-8 bytes: brisk-memory MUST refuse and leave original bytes untouched
+  // 2. Single invalid UTF-8 line: other notes remain readable & editable; raw bad bytes survive every save
   {
-    const fBad = path.join(tmpDir, "invalid-utf8.jsonl");
-    const badBytes = Buffer.concat([
+    const fBad = path.join(tmpDir, "invalid-utf8-line.jsonl");
+    const badLine = Buffer.from([0x7b, 0x22, 0x62, 0x61, 0x64, 0x22, 0x3a, 0xff, 0xfe, 0x80, 0x81, 0x7d]);
+    const initial = Buffer.concat([
       Buffer.from('{"type":"entity","name":"Good","entityType":"T","observations":["ok"]}\n', "utf8"),
-      Buffer.from([0xff, 0xfe, 0x80, 0x81, 0x0a]),
+      badLine,
+      Buffer.from("\n", "utf8"),
     ]);
-    fs.writeFileSync(fBad, badBytes);
+    fs.writeFileSync(fBad, initial);
 
     const bld = startServer("blood", binPath, [], fBad);
     await bld.init();
     const r = await bld.call("read_graph", {});
-    assert.equal(r.result?.isError, true, "Expected read_graph to refuse invalid UTF-8");
-    const w = await bld.call("create_entities", { entities: [{ name: "X", entityType: "T", observations: [] }] });
-    assert.equal(w.result?.isError, true, "Expected create_entities to refuse invalid UTF-8");
+    assert.equal(r.result?.isError ?? false, false, "Valid notes must remain readable alongside an invalid UTF-8 line");
+    assert.equal(r.result.structuredContent.entities.length, 1);
+    assert.equal(r.result.structuredContent.entities[0].name, "Good");
+
+    const w = await bld.call("create_entities", { entities: [{ name: "Added", entityType: "T", observations: ["new"] }] });
+    assert.equal(w.result?.isError ?? false, false, "Writes must succeed alongside an invalid UTF-8 line");
     await bld.close();
 
     const after = fs.readFileSync(fBad);
-    assert(badBytes.equals(after), "Invalid UTF-8 file was modified!");
+    assert(after.includes(badLine), "Invalid UTF-8 raw bytes were modified or dropped!");
+    assert(after.includes(Buffer.from('"name":"Good"', "utf8")), "Existing valid entity lost");
+    assert(after.includes(Buffer.from('"name":"Added"', "utf8")), "Newly created entity lost");
     passed++;
-    console.log("PASS 2: Invalid UTF-8 refused on read & write; exact bytes preserved unchanged");
+    console.log("PASS 2: Single invalid UTF-8 line kept verbatim as raw bytes while valid notes remain readable & editable");
   }
 
-  // 3. Read-only file: brisk-memory MUST refuse writes and leave file read-only & untouched
+  // 3. Lone surrogate escapes in untouched records & extra fields must survive untouched on disk
+  {
+    const fSur = path.join(tmpDir, "lone-surrogate.jsonl");
+    const lineObs = '{"type":"entity","name":"SurObs","entityType":"t","observations":["x\\ud83dy"]}';
+    const lineName = '{"type":"entity","name":"A\\udc00","entityType":"t","observations":["x"]}';
+    const lineExtra = '{"type":"entity","name":"SurExtra","entityType":"t","observations":["x"],"note":"\\ud83d"}';
+    fs.writeFileSync(fSur, [lineObs, lineName, lineExtra].join("\n") + "\n", "utf8");
+
+    const bld = startServer("blood", binPath, [], fSur);
+    await bld.init();
+    // Touch an unrelated entity
+    const w1 = await bld.call("create_entities", { entities: [{ name: "Unrelated", entityType: "t", observations: ["hi"] }] });
+    assert.equal(w1.result?.isError ?? false, false);
+    // Edit SurExtra's observations -> its extra field "note":"\ud83d" must still survive verbatim!
+    const w2 = await bld.call("add_observations", { observations: [{ entityName: "SurExtra", contents: ["more"] }] });
+    assert.equal(w2.result?.isError ?? false, false);
+    await bld.close();
+
+    const saved = fs.readFileSync(fSur, "utf8").split("\n").filter(Boolean);
+    assert(saved.includes(lineObs), `Untouched loneSurrogate line changed: ${saved.join("\n")}`);
+    assert(saved.includes(lineName), `Untouched loneSurrogateName line changed: ${saved.join("\n")}`);
+    assert(
+      saved.includes('{"type":"entity","name":"SurExtra","entityType":"t","observations":["x","more"],"note":"\\ud83d"}'),
+      `Extra field lone surrogate changed: ${saved.join("\n")}`
+    );
+    passed++;
+    console.log("PASS 3: Lone surrogate escapes preserved verbatim in untouched lines and in extra fields of edited entities");
+  }
+
+  // 4. Deeply nested extra field (> 128 levels) preserved verbatim as unreadable while valid notes work
+  {
+    const fDeep = path.join(tmpDir, "deep-nesting.jsonl");
+    const deepVal = "[".repeat(200) + "1" + "]".repeat(200);
+    const deepLine = `{"type":"entity","name":"TooDeep","entityType":"t","observations":["x"],"nest":${deepVal}}`;
+    const okLine = '{"type":"entity","name":"Shallow","entityType":"t","observations":["ok"]}';
+    fs.writeFileSync(fDeep, `${deepLine}\n${okLine}\n`, "utf8");
+
+    const bld = startServer("blood", binPath, [], fDeep);
+    await bld.init();
+    const r = await bld.call("read_graph", {});
+    assert.equal(r.result?.isError ?? false, false);
+    assert.deepEqual(r.result.structuredContent.entities.map((e) => e.name), ["Shallow"]);
+    const w = await bld.call("create_entities", { entities: [{ name: "AfterDeep", entityType: "t", observations: [] }] });
+    assert.equal(w.result?.isError ?? false, false);
+    await bld.close();
+
+    const saved = fs.readFileSync(fDeep, "utf8");
+    assert(saved.includes(deepLine), "Deeply nested line was dropped or modified!");
+    passed++;
+    console.log("PASS 4: Extra field nested > 128 levels kept intact as unreadable while valid notes work");
+  }
+
+  // 5. Read-only file: brisk-memory MUST refuse writes and leave file read-only & untouched
   {
     const fRo = path.join(tmpDir, "readonly.jsonl");
     const initial = '{"type":"entity","name":"Keep","entityType":"T","observations":["ro"]}\n';
@@ -184,17 +234,16 @@ try {
       assert.equal(w.result?.isError, true, "Expected write to read-only file to be refused");
       await bld.close();
       assert.equal(fs.readFileSync(fRo, "utf8"), initial, "Read-only file contents changed!");
-      // Check mode is still read-only
       const st = fs.statSync(fRo);
       assert.equal(st.mode & 0o200, 0, "Read-only bit was cleared!");
       passed++;
-      console.log("PASS 3: Read-only file readable, write refused, contents & read-only attribute preserved");
+      console.log("PASS 5: Read-only file readable, write refused, contents & read-only attribute preserved");
     } finally {
       fs.chmodSync(fRo, 0o666);
     }
   }
 
-  // 4. Symlink behavior (if OS permits symlink creation without admin)
+  // 6. Symlink behavior (if OS permits symlink creation without admin)
   {
     const targetOff = path.join(tmpDir, "sym-target-off.jsonl");
     const linkOff = path.join(tmpDir, "sym-link-off.jsonl");
@@ -209,7 +258,7 @@ try {
       fs.symlinkSync(targetBld, linkBld);
       createdSymlink = true;
     } catch (err) {
-      console.log(`SKIP 4: Symlink test skipped (host requires privilege to create symlinks: ${err.code})`);
+      console.log(`SKIP 6: Symlink test skipped (host requires privilege to create symlinks: ${err.code})`);
     }
     if (createdSymlink) {
       const off = startServer("official", process.execPath, [officialPath], linkOff);
@@ -227,7 +276,7 @@ try {
       assert.equal(fs.lstatSync(linkBld).isSymbolicLink(), fs.lstatSync(linkOff).isSymbolicLink(), "Symlink replacement behavior differed");
       assert.equal(fs.readFileSync(linkBld, "utf8"), fs.readFileSync(linkOff, "utf8"));
       passed++;
-      console.log(`PASS 4: Symlink read & save matched official (post-save isSymbolicLink=${fs.lstatSync(linkBld).isSymbolicLink()})`);
+      console.log(`PASS 6: Symlink read & save matched official (post-save isSymbolicLink=${fs.lstatSync(linkBld).isSymbolicLink()})`);
     }
   }
 

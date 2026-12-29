@@ -145,6 +145,59 @@ try {
   assert.deepEqual(leftovers, [], `Leftover files after 6-writer contention: ${leftovers.join(", ")}`);
 
   console.log(`CONTENTION PASS: 6 writers (3 Blood + 3 Official) x ${PER_WRITER} = ${entities.length}/${expectedTotal} entities preserved, 0 leftovers, ${elapsedMs} ms`);
+
+  // Stress test: brisk-memory writer doing 200 sequential writes while 2 busy readers continuously read the same file
+  for (const readerKind of ["blood", "official"]) {
+    const subDir = fs.mkdtempSync(path.join(tmpDir, `busy-${readerKind}-`));
+    const stressFile = path.join(subDir, "stress.jsonl");
+    const seed = Array.from({ length: 1500 }, (_, i) =>
+      JSON.stringify({ type: "entity", name: `s${i}`, entityType: "t", observations: ["o"] })
+    ).join("\n") + "\n";
+    fs.writeFileSync(stressFile, seed, "utf8");
+
+    const writer = startServer("blood-writer", binPath, [], stressFile);
+    const readers =
+      readerKind === "blood"
+        ? [startServer("blood-r0", binPath, [], stressFile), startServer("blood-r1", binPath, [], stressFile)]
+        : [
+            startServer("official-r0", process.execPath, [officialPath], stressFile),
+            startServer("official-r1", process.execPath, [officialPath], stressFile),
+          ];
+    await Promise.all([writer.init(), ...readers.map((r) => r.init())]);
+
+    let stop = false;
+    let totalReads = 0;
+    let failedReads = 0;
+    const readerLoops = readers.map(async (r) => {
+      while (!stop) {
+        const res = await r.call("read_graph", { observationLimit: 0 });
+        if (res.error || res.result?.isError) failedReads++;
+        totalReads++;
+      }
+    });
+
+    const WRITES = 200;
+    let failedWrites = 0;
+    const st0 = Date.now();
+    for (let i = 0; i < WRITES; i++) {
+      const res = await writer.call("create_entities", {
+        entities: [{ name: `bw_${i}`, entityType: "w", observations: [] }],
+      });
+      if (res.error || res.result?.isError) failedWrites++;
+    }
+    const sElapsed = Date.now() - st0;
+    stop = true;
+    await Promise.all(readerLoops);
+    await Promise.all([writer.close(), ...readers.map((r) => r.close())]);
+
+    const leftovers2 = fs.readdirSync(subDir).filter((f) => f !== "stress.jsonl");
+    assert.equal(failedWrites, 0, `Busy-reader stress (${readerKind} readers) had ${failedWrites}/${WRITES} failed writes`);
+    assert.equal(failedReads, 0, `Busy-reader stress (${readerKind} readers) had ${failedReads} failed reads`);
+    assert.deepEqual(leftovers2, [], `Leftovers after busy-reader stress (${readerKind}): ${leftovers2.join(", ")}`);
+    console.log(
+      `BUSY-READER STRESS PASS (brisk-memory writer + 2 ${readerKind} readers): failed writes ${failedWrites}/${WRITES} in ${sElapsed} ms, reads=${totalReads}, failed reads=${failedReads}`
+    );
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

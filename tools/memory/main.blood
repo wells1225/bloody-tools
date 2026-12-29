@@ -1,14 +1,5 @@
-/// Entrypoint for brisk-memory: stdio MCP knowledge-graph server (and --lock-test harness).
+/// Entrypoint for brisk-memory: stdio MCP knowledge-graph server.
 namespace brisk_memory
-
-priv fn parse_u64_arg(s: str, fallback: u64) -> u64 {
-    try {
-        std.num.parse_u64(s)?
-    } catch {
-        std.Malformed { .. } => fallback,
-        std.Overflow { .. } => fallback,
-    }
-}
 
 priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     try {
@@ -18,103 +9,10 @@ priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn read_counter(path: str) -> u64 needs { std.sys.Fs } {
-    try {
-        let s = std.sys.Fs.read_text(path)?.trim()
-        if s.is_empty() { 0u64 } else { parse_u64_arg(s, 0u64) }
-    } catch {
-        std.sys.IoError { .. } => 0u64,
-        std.Malformed { .. } => 0u64,
-    }
-}
-
-priv fn run_lock_harness(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
-    if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: brisk-memory --lock-test <hold|increment|refresh> <path> [args...]")
-        return 2u8
-    }
-    let cmd = args[0u64]
-    let path = args[1u64]
-
-    if cmd == "hold" {
-        let hold_ms = if args.len() > 2u64 { parse_u64_arg(args[2u64], 500u64) } else { 500u64 }
-        let stale_ms = if args.len() > 3u64 { parse_u64_arg(args[3u64], 30000u64) } else { 30000u64 }
-        let timeout_ms = if args.len() > 4u64 { parse_u64_arg(args[4u64], 60000u64) } else { 60000u64 }
-        let opts = LockOptions { stale_ms: stale_ms, timeout_ms: timeout_ms, retry_ms: 10u64 }
-        try {
-            let held = acquire_lock(path, opts)?
-            defer release_held_lock(held)
-            write_stdout_line("LOCKED ${current_pid()}")
-            std.time.sleep(std.time.millis(hold_ms.to_i64()))
-            write_stdout_line("RELEASING")
-            0u8
-        } catch {
-            LockError { message } => {
-                std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                1u8
-            }
-        }
-    } else if cmd == "increment" {
-        let count = if args.len() > 2u64 { parse_u64_arg(args[2u64], 20u64) } else { 20u64 }
-        let stale_ms = if args.len() > 3u64 { parse_u64_arg(args[3u64], 30000u64) } else { 30000u64 }
-        let lock_path = "${path}.lock"
-        let opts = LockOptions { stale_ms: stale_ms, timeout_ms: 60000u64, retry_ms: 5u64 }
-        let i = 0u64
-        while i < count {
-            try {
-                let held = acquire_lock(lock_path, opts)?
-                defer release_held_lock(held)
-                let cur = read_counter(path)
-                let next = cur + 1u64
-                try {
-                    std.sys.Fs.write(path, std.bytes.of_str("${next}\n"))?
-                } catch {
-                    std.sys.IoError { kind, .. } => {
-                        std.sys.Stdio.eprintln("WRITE_ERR: ${kind.message()}")
-                        return 1u8
-                    }
-                }
-            } catch {
-                LockError { message } => {
-                    std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                    return 1u8
-                }
-            }
-            i = i + 1u64
-        }
-        0u8
-    } else if cmd == "refresh" {
-        let sleep_ms = if args.len() > 2u64 { parse_u64_arg(args[2u64], 150u64) } else { 150u64 }
-        let opts = LockOptions { stale_ms: 30000u64, timeout_ms: 10000u64, retry_ms: 10u64 }
-        try {
-            let held = acquire_lock(path, opts)?
-            defer release_held_lock(held)
-            let m1 = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
-            std.time.sleep(std.time.millis(sleep_ms.to_i64()))
-            let ok = refresh_held_lock(held)
-            let m2 = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
-            write_stdout_line("ok=${ok} m1=${m1} m2=${m2} advanced=${m2 > m1}")
-            0u8
-        } catch {
-            LockError { message } => {
-                std.sys.Stdio.eprintln("LOCK_ERR: ${message}")
-                1u8
-            }
-        }
-    } else {
-        std.sys.Stdio.eprintln("unknown lock-test command: ${cmd}")
-        2u8
-    }
-}
-
 priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } {
     let args = std.os.args()
-    if args.len() > 0u64 && args[0u64] == "--lock-test" {
-        let sub = args.slice(1u64, args.len())
-        return run_lock_harness(sub.view_of())
-    }
     if args.len() > 0u64 && (args[0u64] == "--version" || args[0u64] == "-V") {
-        write_stdout_line("brisk-memory 0.1.0 (memory-server 2.2.4)")
+        write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-memory ${COMPAT_OFFICIAL_VERSION})")
         return 0u8
     }
 
@@ -130,10 +28,17 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
     let store = try {
         let expanded = expand_home(raw_path)?
         let limits = graph_limits_from_env()?
+        let host = try {
+            std.sys.Env.hostname()?
+        } catch {
+            std.sys.IoError { kind, .. } => fail GraphError { message: "Could not read hostname: ${kind.message()}" },
+        }
         GraphStore {
             memory_file_path: move expanded,
             limits: limits,
             lock_options: LockOptions {},
+            hostname: move host,
+            pid: current_pid(),
         }
     } catch {
         GraphError { message } => {
@@ -150,9 +55,13 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
             std.sys.Stdio.eprintln("MCP error: ${message}")
             1u8
         }
-        mcp.stdio.Error { message, .. } => {
-            std.sys.Stdio.eprintln("Transport error: ${message}")
-            1u8
+        std.sys.IoError { kind, .. } => {
+            if kind is .BrokenPipe {
+                0u8
+            } else {
+                std.sys.Stdio.eprintln("Transport error: ${kind.message()}")
+                1u8
+            }
         }
     }
 }

@@ -1,10 +1,10 @@
 /// Cross-process lock file protocol compatible with @modelcontextprotocol/server-memory 2.2.4.
-/// Uses <file>.lock (exclusive O_EXCL create) and <file>.lock.break (guard) with real PID liveness
+/// Uses <file>.lock (exclusive create) and <file>.lock.break (guard) with real PID liveness
 /// checks and 30-second staleness timeout.
 namespace brisk_memory
 
 @target(os: "windows")
-priv extern service WinProc {
+pub extern service WinProc {
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn close(handle: u64) -> i32 = "CloseHandle";
@@ -13,7 +13,7 @@ priv extern service WinProc {
 }
 
 @target(os: "linux", os: "macos")
-priv extern service PosixProc {
+pub extern service PosixProc {
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
     fn getpid() -> i32 = "getpid";
 }
@@ -35,6 +35,7 @@ pub struct HeldLock {
     stale_ms: u64,
     retry_ms: u64,
     hostname: str,
+    pid: u64,
 }
 
 @derive(std.Json)
@@ -42,6 +43,12 @@ priv struct LockPayload {
     pid: u64,
     hostname: str,
     token: str,
+}
+
+@derive(std.Json)
+priv struct GuardPayload {
+    pid: u64,
+    hostname: str,
 }
 
 @derive(Copy)
@@ -102,12 +109,7 @@ pub fn is_pid_alive(pid: u64) -> bool needs { Proc } {
     Proc.is_pid_alive(pid)
 }
 
-pub fn random_hex(n_bytes: u64) -> str needs { std.sys.Random } fails { LockError } {
-    let raw = try {
-        std.sys.Random.bytes(n_bytes)?
-    } catch {
-        std.os.Errno { code } => fail LockError { message: "Could not read random bytes (errno ${code})" },
-    }
+priv fn bytes_to_hex(raw: [u8]) -> str {
     let hex = "0123456789abcdef"
     let out = ""
     for b in raw {
@@ -117,6 +119,15 @@ pub fn random_hex(n_bytes: u64) -> str needs { std.sys.Random } fails { LockErro
         out.push_byte(hex.byte(lo) & 127u8)
     }
     out
+}
+
+pub fn random_hex(n_bytes: u64) -> str needs { std.sys.Random } fails { LockError } {
+    let raw = try {
+        std.sys.Random.bytes(n_bytes)?
+    } catch {
+        std.os.Errno { code } => fail LockError { message: "Could not read random bytes (errno ${code})" },
+    }
+    bytes_to_hex(raw.view_of())
 }
 
 priv fn guard_path_of(lock_path: str) -> str {
@@ -317,18 +328,11 @@ pub fn is_guard_held(guard_path: str, stale_ms: u64, my_hostname: str) -> bool n
     true
 }
 
-@derive(std.Json)
-priv struct GuardPayload {
-    pid: u64,
-    hostname: str,
-}
-
 /// Atomically create `target_path` exclusively with `content` already present, using a staged
 /// file + hard link (`link_os`) so a hard kill can never leave a 0-byte `.lock` or `.lock.break`
 /// file at `target_path` (which would otherwise stall recovery for 30 seconds).
 /// Falls back to `OpenHow.ReadWriteCreateNew` + `write_all` only on filesystems without hard links.
-priv fn create_exclusive_with_content(target_path: str, content: str) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, LockError } {
-    let suffix = random_hex(8u64)?
+priv fn create_exclusive_with_content_suffix(target_path: str, content: str, suffix: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let stage = "${target_path}.${suffix}.tmp"
     let sfd = std.sys.Fs.open(stage, .ReadWriteCreateNew)?
     let wrote = try {
@@ -396,17 +400,17 @@ priv fn create_exclusive_with_content(target_path: str, content: str) -> bool ne
     }
 }
 
-priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+priv fn try_take_guard(guard_path: str, stale_ms: u64, my_hostname: str, my_pid: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
     let payload = std.json.encode(GuardPayload {
-        pid: current_pid(),
+        pid: my_pid,
         hostname: my_hostname.clone(),
     })
-    let taken = try {
-        create_exclusive_with_content(guard_path, payload)?
+    let suffix = try {
+        random_hex(8u64)?
     } catch {
-        LockError { .. } => false,
-        std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path },
+        LockError { .. } => return false,
     }
+    let taken = create_exclusive_with_content_suffix(guard_path, payload, suffix)?
     if taken {
         true
     } else {
@@ -444,10 +448,10 @@ priv fn restore_lock(aside_path: str, lock_path: str, guard_taken_ns: i64, stale
     }
 }
 
-priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
+priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
     let guard_path = guard_path_of(lock_path)
     let guard_taken_ns = std.time.wall_ns()
-    if !try_take_guard(guard_path, stale_ms, my_hostname)? {
+    if !try_take_guard(guard_path, stale_ms, my_hostname, my_pid)? {
         return false
     }
     defer drop_guard(guard_path)
@@ -541,10 +545,10 @@ priv fn confirm_lock(lock_path: str, token: str, stale_ms: u64, retry_ms: u64, m
     }
 }
 
-priv fn release_lock_inner(lock_path: str, token: str, stale_ms: u64, retry_ms: u64, my_hostname: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+priv fn release_lock_inner(lock_path: str, token: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
     let guard_path = guard_path_of(lock_path)
     let guarded = try {
-        while !try_take_guard(guard_path, stale_ms, my_hostname)? {
+        while !try_take_guard(guard_path, stale_ms, my_hostname, my_pid)? {
             pause_jitter(retry_ms)
         }
         true
@@ -562,33 +566,41 @@ priv fn release_lock_inner(lock_path: str, token: str, stale_ms: u64, retry_ms: 
 }
 
 pub fn release_held_lock(held: HeldLock) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
-    release_lock_inner(held.lock_path, held.token, held.stale_ms, held.retry_ms, held.hostname)
+    release_lock_inner(held.lock_path, held.token, held.stale_ms, held.retry_ms, held.hostname, held.pid)
 }
 
 pub fn refresh_held_lock(held: HeldLock) -> bool needs { std.sys.Fs } {
     refresh_lock(held.lock_path, held.token)
 }
 
-/// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
-pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
-    let my_hostname = try {
-        std.sys.Env.hostname()?
+/// Acquire the exclusive file lock at `lock_path` using pre-cached hostname and PID.
+pub fn acquire_lock_cached(lock_path: str, opts: LockOptions, my_hostname: str, my_pid: u64) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+    // Draw 24 random bytes once: 16 for the lock token, 8 for the initial stage suffix.
+    let rand24 = try {
+        std.sys.Random.bytes(24u64)?
     } catch {
-        std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
+        std.os.Errno { code } => fail LockError { message: "Could not read random bytes (errno ${code})" },
     }
-    let rand_tok = random_hex(16u64)?
+    let rand_tok = bytes_to_hex(rand24.view_of()[0u64..16u64])
+    let init_suffix = bytes_to_hex(rand24.view_of()[16u64..24u64])
     let token = std.json.encode(LockPayload {
-        pid: current_pid(),
+        pid: my_pid,
         hostname: my_hostname.clone(),
         token: move rand_tok,
     })
     let deadline_ns = std.time.wall_ns() + (opts.timeout_ms.to_i64() * 1000000i64)
+    let first_attempt = true
 
     loop {
+        let stage_suffix = if first_attempt {
+            first_attempt = false
+            init_suffix.clone()
+        } else {
+            random_hex(8u64)?
+        }
         let created = try {
-            create_exclusive_with_content(lock_path, token)?
+            create_exclusive_with_content_suffix(lock_path, token, stage_suffix)?
         } catch {
-            LockError { message } => fail LockError { message: message },
             std.sys.IoError { kind, .. } => {
                 fail LockError { message: "Could not create lock ${lock_path}: ${kind.message()}" }
             }
@@ -598,7 +610,7 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
                 confirm_lock(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)?
             } catch {
                 std.sys.IoError { kind, .. } => {
-                    release_lock_inner(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname)
+                    release_lock_inner(lock_path, token, opts.stale_ms, opts.retry_ms, my_hostname, my_pid)
                     fail LockError { message: "Could not confirm lock ${lock_path}: ${kind.message()}" }
                 }
             }
@@ -608,7 +620,8 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
                     token: move token,
                     stale_ms: opts.stale_ms,
                     retry_ms: opts.retry_ms,
-                    hostname: move my_hostname,
+                    hostname: my_hostname.clone(),
+                    pid: my_pid,
                 }
             }
             continue
@@ -617,7 +630,7 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
         // Someone else holds the lock. Break it if abandoned.
         let broke = try {
             if is_lock_stale(lock_path, opts.stale_ms, my_hostname)? {
-                break_stale_lock(lock_path, opts.stale_ms, opts.retry_ms, my_hostname)?
+                break_stale_lock(lock_path, opts.stale_ms, opts.retry_ms, my_hostname, my_pid)?
             } else {
                 false
             }
@@ -643,4 +656,14 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
         }
         pause_jitter(opts.retry_ms)
     }
+}
+
+/// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
+pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+    let my_hostname = try {
+        std.sys.Env.hostname()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail LockError { message: "Could not read hostname: ${kind.message()}" },
+    }
+    acquire_lock_cached(lock_path, opts, my_hostname, current_pid())?
 }

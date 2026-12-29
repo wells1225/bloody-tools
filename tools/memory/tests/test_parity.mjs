@@ -155,6 +155,18 @@ function compareToolReply(label, offMsg, bloodMsg, allowDifferentErrorText = fal
 try {
   // --- Part A: Startup checks (no MEMORY_FILE_PATH, invalid limit env, missing dir, ~ expansion) ---
   {
+    const verRes = await new Promise((resolve) => {
+      const p = spawn(binPath, ["--version"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      let stdout = "";
+      p.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+      p.on("close", (code) => resolve({ code, stdout: stdout.trim() }));
+    });
+    record(
+      "startup: --version reports brisk-memory 0.1.0",
+      verRes.code === 0 && verRes.stdout.startsWith("brisk-memory 0.1.0") && verRes.stdout.includes("2.2.4"),
+      `code=${verRes.code} stdout=${verRes.stdout}`
+    );
+
     const noEnv = await new Promise((resolve) => {
       const env = { ...process.env };
       delete env.MEMORY_FILE_PATH;
@@ -237,7 +249,16 @@ try {
   const initOff = await off.init();
   const initBld = await bld.init();
   record("initialize: protocolVersion", initOff.result.protocolVersion === initBld.result.protocolVersion, `${initOff.result.protocolVersion} vs ${initBld.result.protocolVersion}`);
-  record("initialize: serverInfo", deepEqualJson(initOff.result.serverInfo, initBld.result.serverInfo), `${JSON.stringify(initOff.result.serverInfo)} vs ${JSON.stringify(initBld.result.serverInfo)}`);
+  record(
+    "initialize: serverInfo reports brisk-memory 0.1.0",
+    deepEqualJson(initBld.result.serverInfo, { name: "brisk-memory", version: "0.1.0" }),
+    JSON.stringify(initBld.result.serverInfo)
+  );
+  record(
+    "startup: stderr identifies brisk-memory",
+    bld.getStderr().includes("brisk-memory 0.1.0 running on stdio"),
+    bld.getStderr()
+  );
 
   // Compare tools/list exactly
   const toolsOff = (await off.ask("tools/list")).result.tools;
@@ -274,6 +295,7 @@ try {
     ["read_graph", { entityTypes: [] }],
     ["read_graph", { observationLimit: -1 }],
     ["read_graph", { observationLimit: 1.5 }],
+    ["read_graph", { observationLimit: "1e-1" }],
     ["search_nodes", { query: 42 }],
     ["search_nodes", { query: "a".repeat(2049) }],
     ["search_nodes", { query: "🚀".repeat(1025) }], // 1025 code points <= 2048 (accepted)
@@ -286,6 +308,86 @@ try {
     const rO = await off.call(tool, argsObj);
     const rB = await bld.call(tool, argsObj);
     compareToolReply(`bad-args[${i}:${tool}]`, rO, rB, true);
+  }
+
+  // JSON whole numbers written as floats/exponents (2.0, 2e0, 1.0, 1e1) must be accepted like official
+  {
+    const rawNumCases = [
+      '{"jsonrpc":"2.0","id":9001,"method":"tools/call","params":{"name":"read_graph","arguments":{"observationLimit":2.0}}}',
+      '{"jsonrpc":"2.0","id":9002,"method":"tools/call","params":{"name":"read_graph","arguments":{"observationLimit":2e0}}}',
+      '{"jsonrpc":"2.0","id":9003,"method":"tools/call","params":{"name":"search_nodes","arguments":{"query":"a","limit":1.0}}}',
+      '{"jsonrpc":"2.0","id":9004,"method":"tools/call","params":{"name":"search_nodes","arguments":{"query":"a","limit":1e1}}}',
+      '{"jsonrpc":"2.0","id":9005,"method":"tools/call","params":{"name":"read_graph","arguments":{"observationLimit":1.5}}}',
+      '{"jsonrpc":"2.0","id":9006,"method":"tools/call","params":{"name":"read_graph","arguments":{"observationLimit":1e-1}}}',
+    ];
+    for (let i = 0; i < rawNumCases.length; i++) {
+      const id = 9001 + i;
+      const sendRaw = (srv) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`timeout raw id=${id}`)), 5000);
+          const onData = (chunk) => {
+            for (const line of String(chunk).split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const m = JSON.parse(line);
+                if (m.id === id) {
+                  clearTimeout(timer);
+                  srv.proc.stdout.off("data", onData);
+                  resolve(m);
+                }
+              } catch {}
+            }
+          };
+          srv.proc.stdout.on("data", onData);
+          srv.proc.stdin.write(rawNumCases[i] + "\n");
+        });
+      const [rO, rB] = await Promise.all([sendRaw(off), sendRaw(bld)]);
+      compareToolReply(`json-int-syntax[${i}]`, rO, rB, true);
+    }
+  }
+
+  // Inbound lone surrogate escape must receive a proper JSON-RPC response with its id (no hang/timeout)
+  {
+    const rawSurrogate = '{"jsonrpc":"2.0","id":9101,"method":"tools/call","params":{"name":"open_nodes","arguments":{"names":["\\ud83d"]}}}';
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timeout on lone surrogate inbound request")), 5000);
+      const onData = (chunk) => {
+        for (const line of String(chunk).split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const m = JSON.parse(line);
+            if (m.id === 9101) {
+              clearTimeout(timer);
+              bld.proc.stdout.off("data", onData);
+              resolve(m);
+            }
+          } catch {}
+        }
+      };
+      bld.proc.stdout.on("data", onData);
+      bld.proc.stdin.write(rawSurrogate + "\n");
+    });
+    record(
+      "inbound lone surrogate gets id-matched reply",
+      reply.id === 9101 && !reply.error && !reply.result?.isError,
+      JSON.stringify(reply)
+    );
+  }
+
+  // Greek sigma folding: both οδος and οδοσ find ΟΔΟΣ, and σας finds ΣΑΣ
+  {
+    const gFile = path.join(tmpDir, "greek-bld.jsonl");
+    const gSrv = startServer("blood-greek", binPath, [], { MEMORY_FILE_PATH: gFile });
+    await gSrv.init();
+    await gSrv.call("create_entities", {
+      entities: [{ name: "ΟΔΟΣ", entityType: "Place", observations: ["Ἀθῆναι ΣΑΣ"] }],
+    });
+    for (const q of ["οδος", "οδοσ", "σας", "σασ"]) {
+      const res = await gSrv.call("search_nodes", { query: q });
+      const found = res.result?.structuredContent?.entities?.some((e) => e.name === "ΟΔΟΣ");
+      record(`greek-sigma[${q}] matches ΟΔΟΣ`, Boolean(found), JSON.stringify(res.result));
+    }
+    await gSrv.close();
   }
 
   // Seeded randomized fuzz corpus (320 operations across all 9 tools with rich Unicode / control / long strings)

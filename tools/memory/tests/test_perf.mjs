@@ -174,6 +174,25 @@ try {
       await s.close();
     }
 
+    // 3B. Small file create_entities (300 sequential saves)
+    const smallSaveLat = { blood: null, node: null };
+    for (const k of ["blood", "node"]) {
+      const sf = path.join(tmpDir, `small-save-${k}.jsonl`);
+      const s = startServer(specs[k][0], specs[k][1], sf);
+      await s.ready();
+      const times = [];
+      for (let i = 0; i < 300; i++) {
+        const t = performance.now();
+        const r = await s.call("create_entities", {
+          entities: [{ name: `n${i}`, entityType: "t", observations: ["x"] }],
+        });
+        times.push(performance.now() - t);
+        assert.equal(r.result?.isError ?? false, false);
+      }
+      smallSaveLat[k] = { med: med(times), p95: p95(times) };
+      await s.close();
+    }
+
     // 4. Synthetic 5 MB file latency per call (20 calls each)
     const bigFile = path.join(tmpDir, "big5mb.jsonl");
     const bigLines = [];
@@ -235,6 +254,10 @@ try {
         `${op.padEnd(22)} | blood ${emptyLat.blood[op].med.toFixed(2)} / ${emptyLat.blood[op].p95.toFixed(2)} ms | node ${emptyLat.node[op].med.toFixed(2)} / ${emptyLat.node[op].p95.toFixed(2)} ms`
       );
     }
+    console.log("=== SMALL FILE SAVE LATENCY (median / p95 ms, 300 create_entities) ===");
+    console.log(
+      `${"create_entities".padEnd(22)} | blood ${smallSaveLat.blood.med.toFixed(2)} / ${smallSaveLat.blood.p95.toFixed(2)} ms | node ${smallSaveLat.node.med.toFixed(2)} / ${smallSaveLat.node.p95.toFixed(2)} ms`
+    );
     console.log(`=== 5 MB FILE LATENCY (${(Buffer.byteLength(bigContent) / 1048576).toFixed(2)} MiB, ${idx} entities) ===`);
     for (const op of Object.keys(bigLat.blood)) {
       console.log(

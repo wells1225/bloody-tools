@@ -1,9 +1,14 @@
-/// MCP tool catalog, strict input validation, exact response formatting, and resource serving
-/// for brisk-memory (standing in for @modelcontextprotocol/server-memory 2.2.4).
+/// MCP tool catalog, strict input validation, exact response formatting, lone-surrogate
+/// inbound repair, and stdio serving for brisk-memory.
 namespace brisk_memory
+
+pub const SERVER_NAME: str = "brisk-memory"
+pub const SERVER_VERSION: str = "0.1.0"
+pub const COMPAT_OFFICIAL_VERSION: str = "2.2.4"
 
 pub const RESOURCE_URI: str = "memory://knowledge-graph"
 pub const SEARCH_QUERY_MAX_LENGTH: u64 = 2048u64
+pub const MAX_INBOUND_BYTES: u64 = 16_777_216u64
 
 priv struct BadArgs {
     message: str,
@@ -191,7 +196,7 @@ pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
     })?
 }
 
-// --- Strict argument decoding (matches Zod validation rules) ---
+// --- Strict argument decoding (matches Zod & JSON Schema integer rules) ---
 
 priv fn decode_arg_object(raw: str) -> std.json.Value fails { BadArgs } {
     let v = try {
@@ -237,33 +242,109 @@ priv fn req_str_array(obj: std.json.Value, key: str) -> Vec<str> fails { BadArgs
     }
 }
 
+/// Parse any JSON number text representing an exact safe integer (including `2.0`, `2e0`,
+/// `1.5e1`, `100e-2`, `-0.0`) using pure integer arithmetic, rejecting fractional values (`1.5`,
+/// `1e-1`) and values outside `[-9007199254740991, 9007199254740991]`.
 priv fn parse_json_safe_int(text: str, field: str) -> i64 fails { BadArgs } {
-    // Accept exact integer numbers (reject decimals like 1.5 or scientific notation unless exact integer).
     let bytes = std.bytes.of_str(text)
-    if bytes.is_empty() {
+    let n = bytes.len()
+    if n == 0u64 {
         fail BadArgs { message: "Field '${field}' must be an integer" }
     }
-    let start = if bytes[0u64] == 45u8 { 1u64 } else { 0u64 }
-    if start >= bytes.len() {
+    let pos = 0u64
+    let neg = false
+    if bytes[pos] == 45u8 {
+        neg = true
+        pos = pos + 1u64
+    }
+    let digits: Vec<u8> = []
+    let int_count = 0u64
+    while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+        digits.push(bytes[pos] - 48u8)
+        int_count = int_count + 1u64
+        pos = pos + 1u64
+    }
+    if int_count == 0u64 {
         fail BadArgs { message: "Field '${field}' must be an integer" }
     }
-    let i = start
-    while i < bytes.len() {
-        if bytes[i] < 48u8 || bytes[i] > 57u8 {
+    let frac_count = 0u64
+    if pos < n && bytes[pos] == 46u8 {
+        pos = pos + 1u64
+        while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+            digits.push(bytes[pos] - 48u8)
+            frac_count = frac_count + 1u64
+            pos = pos + 1u64
+        }
+        if frac_count == 0u64 {
             fail BadArgs { message: "Field '${field}' must be an integer" }
+        }
+    }
+    let exp_val: i64 = 0i64
+    if pos < n && (bytes[pos] == 101u8 || bytes[pos] == 69u8) {
+        pos = pos + 1u64
+        let exp_neg = false
+        if pos < n && (bytes[pos] == 45u8 || bytes[pos] == 43u8) {
+            exp_neg = bytes[pos] == 45u8
+            pos = pos + 1u64
+        }
+        let exp_digits = 0u64
+        let mag: i64 = 0i64
+        while pos < n && bytes[pos] >= 48u8 && bytes[pos] <= 57u8 {
+            if mag < 1000000i64 {
+                mag = mag * 10i64 + (bytes[pos] - 48u8).to_i64()
+            }
+            exp_digits = exp_digits + 1u64
+            pos = pos + 1u64
+        }
+        if exp_digits == 0u64 {
+            fail BadArgs { message: "Field '${field}' must be an integer" }
+        }
+        exp_val = if exp_neg { -mag } else { mag }
+    }
+    if pos != n {
+        fail BadArgs { message: "Field '${field}' must be an integer" }
+    }
+
+    // Trim leading zeros from digits; find last nonzero digit.
+    let first_nz: Option<u64> = .None
+    let last_nz = 0u64
+    let i = 0u64
+    while i < digits.len() {
+        if digits[i] != 0u8 {
+            if first_nz is .None {
+                first_nz = .Some(i)
+            }
+            last_nz = i
         }
         i = i + 1u64
     }
-    let val = try {
-        std.num.parse_i64(text)?
-    } catch {
-        std.Malformed { .. } => fail BadArgs { message: "Field '${field}' must be an integer" },
-        std.Overflow { .. } => fail BadArgs { message: "Field '${field}' is out of range" },
+    let .Some(nz_start) = first_nz else {
+        // Value is exact zero (0, -0, 0.0, 0e999, etc.).
+        return 0i64
     }
-    if val < -9007199254740991i64 || val > 9007199254740991i64 {
+
+    // Decimal point sits after `int_count` digits, shifted by `exp_val`.
+    let decimal_pos: i64 = int_count.to_i64() + exp_val
+    // If any nonzero digit lies at or past `decimal_pos`, the number is not an integer.
+    if last_nz.to_i64() >= decimal_pos {
+        fail BadArgs { message: "Field '${field}' must be an integer" }
+    }
+    // Number of integer digits from first nonzero digit to decimal point.
+    let total_int_digits: i64 = decimal_pos - nz_start.to_i64()
+    if total_int_digits > 16i64 {
         fail BadArgs { message: "Field '${field}' must be a safe integer" }
     }
-    val
+    let acc: i64 = 0i64
+    let k = nz_start.to_i64()
+    while k < decimal_pos {
+        let d: i64 = if k < digits.len().to_i64() { digits[k.to_u64()].to_i64() } else { 0i64 }
+        acc = acc * 10i64 + d
+        if acc > 9007199254740991i64 {
+            fail BadArgs { message: "Field '${field}' must be a safe integer" }
+        }
+        k = k + 1i64
+    }
+    if neg { -acc } else { acc }
 }
 
 priv fn opt_nonneg_int(obj: std.json.Value, key: str, min_val: u64) -> Option<u64> fails { BadArgs } {
@@ -418,7 +499,7 @@ priv fn char_count(s: str) -> u64 {
     n
 }
 
-// --- Exact JSON serialization for tool outputs (matching JSON.stringify(x, null, 2)) ---
+// --- Exact JSON serialization for tool outputs ---
 
 priv fn encode_entity_input(e: EntityInput) -> str {
     let out = std.bytes.Bytes.new()
@@ -578,7 +659,7 @@ priv fn skipped_relations_notice(skipped: [RelationInput]) -> str {
     "Skipped ${skipped.len()} ${noun}: ${listed}. ${pron1} already in the graph, so nothing was added for ${pron2}."
 }
 
-pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
+pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
     try {
         let obj = decode_arg_object(call.arguments_raw)?
         if call.name == "create_entities" {
@@ -689,14 +770,139 @@ pub fn handle_tool_call(store: GraphStore, call: mcp.Tool.Call) -> mcp.Tool.Resu
     }
 }
 
-pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Proc } fails { mcp.Error, mcp.stdio.Error } {
-    let catalog = build_catalog()?
-    let base_cfg = mcp.Session.Config.new("memory-server", "2.2.4")
-    let cfg = mcp.Session.Config { max_message_bytes: 16_777_216u64, ..base_cfg }
-    let session = mcp.Session.new(move cfg, move catalog)?
-    let runner = mcp.stdio.Runner.new()
-    std.sys.Stdio.eprintln("Knowledge Graph MCP Server running on stdio")
-    while runner.next(mut session)? is .Some(event) {
+// --- Inbound lone-surrogate repair (replaces unpaired \uD800..\uDFFF with \ufffd before mcp.Session.feed) ---
+
+priv fn hex_val(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u32())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u32())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+priv fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
+    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
+        return .None
+    }
+    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
+    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
+    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
+    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
+    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
+}
+
+priv fn has_surrogate_escape_hint(raw: [u8]) -> bool {
+    let n = raw.len()
+    if n < 6u64 {
+        return false
+    }
+    let i = 0u64
+    while i + 5u64 < n {
+        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
+            let c = raw[i + 2u64]
+            if c == 100u8 || c == 68u8 {
+                return true
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Repair unpaired UTF-16 surrogate escapes (`\uD800`..`\uDFFF`) inside JSON strings to `\ufffd`
+/// so `mcp.Session.feed` returns a normal JSON-RPC response with the request's `id` instead of an
+/// id-less parse error. Valid surrogate pairs (`\uD83D\uDE80`) are left unchanged.
+priv fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let in_str = false
+    let i = 0u64
+    while i < n {
+        let b = raw[i]
+        if !in_str {
+            if b == 34u8 {
+                in_str = true
+            }
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 34u8 {
+            in_str = false
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 92u8 {
+            if parse_u4_escape(raw, i) is .Some(cp) {
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    // High surrogate: check if immediately followed by a low surrogate.
+                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
+                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                            out.push_bytes(raw[i..i + 12u64])
+                            i = i + 12u64
+                            continue
+                        }
+                    }
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    // Unpaired low surrogate.
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                }
+            }
+            // Ordinary escape: copy backslash + next byte if present so `\"` and `\\` stay intact.
+            out.push_byte(b)
+            if i + 1u64 < n {
+                out.push_byte(raw[i + 1u64])
+                i = i + 2u64
+            } else {
+                i = i + 1u64
+            }
+            continue
+        }
+        out.push_byte(b)
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let items = session.take_outbound()
+    for msg in move items {
+        let frame = msg.bytes
+        frame.push_byte(10u8)
+        std.sys.Stdio.write_out(frame.view_of())?
+    }
+}
+
+priv fn dispatch_line(store: GraphStore, mut session: mcp.Session, raw_line: [u8]) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
+    // Strip optional trailing CR from CRLF stdio streams.
+    let end = raw_line.len()
+    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
+        end = end - 1u64
+    }
+    if end == 0u64 {
+        return
+    }
+    let slice = raw_line[0u64..end]
+    let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
+        session.reject_oversized()
+        Option.None
+    } else if has_surrogate_escape_hint(slice) {
+        let repaired = repair_lone_surrogates(slice)
+        session.feed(repaired.view_of())
+    } else {
+        session.feed(slice)
+    }
+    if ev is .Some(event) {
         match event {
             .CallTool { call } => {
                 let result = handle_tool_call(store, call)
@@ -735,6 +941,70 @@ pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.E
                 }
             }
             _ => {}
+        }
+    }
+    flush_outbound(mut session)?
+}
+
+pub fn serve_mcp(store: GraphStore) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { mcp.Error, std.sys.IoError } {
+    let catalog = build_catalog()?
+    let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+    let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
+    let session = mcp.Session.new(move cfg, move catalog)?
+    std.sys.Stdio.eprintln("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
+
+    let max_buf = MAX_INBOUND_BYTES + 2u64
+    let pending = std.bytes.Bytes.with_capacity(8192u64)
+    let chunk = std.bytes.Bytes.with_capacity(8192u64)
+    let oversized_line = false
+
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0u64 {
+            if oversized_line {
+                session.reject_oversized()
+                flush_outbound(mut session)?
+            } else if pending.len() > 0u64 {
+                dispatch_line(store, mut session, pending.view_of())?
+            }
+            break
+        }
+        let data = chunk.view_of()
+        let start = 0u64
+        let i = 0u64
+        while i < data.len() {
+            if data[i] == 10u8 {
+                if oversized_line {
+                    session.reject_oversized()
+                    flush_outbound(mut session)?
+                    oversized_line = false
+                    pending.clear()
+                } else if pending.len() == 0u64 {
+                    dispatch_line(store, mut session, data[start..i])?
+                } else {
+                    if pending.len() + (i - start) > max_buf {
+                        session.reject_oversized()
+                        flush_outbound(mut session)?
+                        pending.clear()
+                    } else {
+                        pending.push_bytes(data[start..i])
+                        dispatch_line(store, mut session, pending.view_of())?
+                        pending.clear()
+                    }
+                }
+                start = i + 1u64
+            }
+            i = i + 1u64
+        }
+        if start < data.len() {
+            let rem = data.len() - start
+            if oversized_line || pending.len() + rem > max_buf {
+                oversized_line = true
+                pending.clear()
+            } else {
+                pending.push_bytes(data[start..data.len()])
+            }
         }
     }
 }
