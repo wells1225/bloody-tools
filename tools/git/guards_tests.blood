@@ -1,0 +1,112 @@
+/// Unit tests for leading-dash flag-injection guards in brisk-git.
+namespace brisk_git
+
+priv fn expect_target_err(target: str, expected: str) {
+    let msg: Option<str> = try {
+        check_diff_target_flags(target)?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert msg == Option.Some(expected.clone())
+}
+
+priv fn expect_target_ok(target: str) {
+    let ok = try {
+        check_diff_target_flags(target)?
+        true
+    } catch {
+        GuardError { .. } => false,
+    }
+    assert ok
+}
+
+test "diff target flag-injection guards match official texts for whole values and ranges" {
+    expect_target_err("-p", "Invalid target: '-p' - cannot start with '-'")
+    expect_target_err("--output=x", "Invalid target: '--output=x' - cannot start with '-'")
+    expect_target_err("-a..b", "Invalid target: '-a..b' - cannot start with '-'")
+    expect_target_err("a..-x", "Invalid target: 'a..-x' - range endpoint '-x' cannot start with '-'")
+    expect_target_err("main..--output=x", "Invalid target: 'main..--output=x' - range endpoint '--output=x' cannot start with '-'")
+    expect_target_err("a...-x", "Invalid target: 'a...-x' - range endpoint '-x' cannot start with '-'")
+    expect_target_err("..-x", "Invalid target: '..-x' - range endpoint '-x' cannot start with '-'")
+
+    expect_target_ok("HEAD")
+    expect_target_ok("HEAD~1")
+    expect_target_ok("main..feature")
+    expect_target_ok("main...feature")
+    expect_target_ok("..HEAD")
+    expect_target_ok("main..")
+    expect_target_ok(":/fix..bug")
+    expect_target_ok("feature-1..feature-2")
+}
+
+test "log, show, and branch flag-injection guards match official texts" {
+    let s1: Option<str> = try {
+        check_log_timestamp_flag("start_timestamp", "--exec=evil")?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert s1 == Option.Some("Invalid start_timestamp: '--exec=evil' - cannot start with '-'")
+
+    let s2: Option<str> = try {
+        check_log_timestamp_flag("end_timestamp", "-n")?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert s2 == Option.Some("Invalid end_timestamp: '-n' - cannot start with '-'")
+
+    let sh: Option<str> = try {
+        check_show_revision_flag("--format=evil")?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert sh == Option.Some("Invalid revision: '--format=evil' - cannot start with '-'")
+
+    let b1: Option<str> = try {
+        check_branch_filter_flag("contains", "--exec=evil")?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert b1 == Option.Some("Invalid contains value: '--exec=evil' - cannot start with '-'")
+
+    let b2: Option<str> = try {
+        check_branch_filter_flag("not_contains", "-v")?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert b2 == Option.Some("Invalid not_contains value: '-v' - cannot start with '-'")
+}
+
+test "guards refuse NUL bytes in targets, timestamps, revisions, and branch filters" {
+    let nul = std.sys.decode_utf8_lossy([97u8, 0u8, 98u8])
+    expect_target_err(nul, "Invalid target: contains NUL byte")
+
+    let t_err: Option<str> = try {
+        check_log_timestamp_flag("start_timestamp", nul)?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert t_err == Option.Some("Invalid start_timestamp: contains NUL byte")
+
+    let r_err: Option<str> = try {
+        check_show_revision_flag(nul)?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert r_err == Option.Some("Invalid revision: contains NUL byte")
+
+    let b_err: Option<str> = try {
+        check_branch_filter_flag("contains", nul)?
+        Option.None
+    } catch {
+        GuardError { message } => Option.Some(move message),
+    }
+    assert b_err == Option.Some("Invalid contains value: contains NUL byte")
+}

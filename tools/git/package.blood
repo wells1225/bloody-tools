@@ -1,0 +1,9 @@
+Package {
+    name: "brisk_git"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
+    ]
+}

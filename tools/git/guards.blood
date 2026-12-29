@@ -1,0 +1,91 @@
+/// Leading-dash flag-injection guards for brisk-git's read tools.
+/// Every check runs before any `git` process is started, using the exact refusal texts of
+/// `mcp-server-git` 2026.12.25 for both whole values and both endpoints of a revision range.
+namespace brisk_git
+
+pub struct GuardError {
+    message: str,
+}
+
+priv fn contains_nul(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    std.bytes.find_byte(b, 0u64, b.len(), 0u8) < b.len()
+}
+
+priv fn find_first_dotdot(s: str) -> Option<u64> {
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    if n < 2u64 {
+        return .None
+    }
+    let i = 0u64
+    while i + 1u64 < n {
+        if b[i] == 46u8 && b[i + 1u64] == 46u8 {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+/// Split `target` at its first `..` or `...` into `(left, right)` if present.
+pub fn split_diff_range(target: str) -> Option<(str, str)> {
+    let .Some(start) = find_first_dotdot(target) else {
+        return .None
+    }
+    let b = std.bytes.of_str(target)
+    let n = b.len()
+    let end = if start + 2u64 < n && b[start + 2u64] == 46u8 {
+        start + 3u64
+    } else {
+        start + 2u64
+    }
+    .Some((target[0u64..start].clone(), target[end..n].clone()))
+}
+
+/// Refuse diff targets starting with `-` (whole value or either range endpoint) or containing NUL.
+pub fn check_diff_target_flags(target: str) fails { GuardError } {
+    if target.starts_with("-") {
+        fail GuardError { message: "Invalid target: '${target}' - cannot start with '-'" }
+    }
+    if split_diff_range(target) is .Some((_, right)) {
+        if right.starts_with("-") {
+            fail GuardError {
+                message: "Invalid target: '${target}' - range endpoint '${right}' cannot start with '-'",
+            }
+        }
+    }
+    if contains_nul(target) {
+        fail GuardError { message: "Invalid target: contains NUL byte" }
+    }
+}
+
+/// Refuse log timestamp filters (`start_timestamp` / `end_timestamp`) starting with `-` or containing NUL.
+pub fn check_log_timestamp_flag(param_name: str, value: str) fails { GuardError } {
+    if value.starts_with("-") {
+        fail GuardError { message: "Invalid ${param_name}: '${value}' - cannot start with '-'" }
+    }
+    if contains_nul(value) {
+        fail GuardError { message: "Invalid ${param_name}: contains NUL byte" }
+    }
+}
+
+/// Refuse `git_show` revisions starting with `-` or containing NUL.
+pub fn check_show_revision_flag(revision: str) fails { GuardError } {
+    if revision.starts_with("-") {
+        fail GuardError { message: "Invalid revision: '${revision}' - cannot start with '-'" }
+    }
+    if contains_nul(revision) {
+        fail GuardError { message: "Invalid revision: contains NUL byte" }
+    }
+}
+
+/// Refuse `git_branch` `contains` / `not_contains` filters starting with `-` or containing NUL.
+pub fn check_branch_filter_flag(param_name: str, value: str) fails { GuardError } {
+    if value.starts_with("-") {
+        fail GuardError { message: "Invalid ${param_name} value: '${value}' - cannot start with '-'" }
+    }
+    if contains_nul(value) {
+        fail GuardError { message: "Invalid ${param_name} value: contains NUL byte" }
+    }
+}
