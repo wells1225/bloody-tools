@@ -46,7 +46,7 @@ Without `BLOOD_CPU=generic`, Blood targets newer processors only (`x86-64-v3`).
 7. **Unpaired UTF-16 surrogate escapes:** Unpaired `\uD800`..`\uDFFF` escapes in inbound JSON strings (such as a `branchId`) are replaced with `U+FFFD` (`\ufffd`) so the request receives a normal id-matched reply instead of an id-less parse error.
 8. **Lenient number forms omitted:** Single-element arrays such as `[3]` or `["3"]` (which JavaScript coerces via `Number([3]) === 3`) and sub-precision decimal strings that round to an integer in IEEE 754 `f64` (such as `"1.0000000000000000000001"` or `"0.99999999999999999999"`) are refused instead of coerced.
 9. **Validation error wording:** Bad calls return `isError: true` and leave history and branches unchanged, though the error text differs from Zod's messages.
-10. **Closed stdout exit code:** Closing stdout ends cleanly with exit code `0` on Windows, Linux, and macOS (including the macOS closed-socket `EINVAL` case from `F_SETNOSIGPIPE`), whereas the official Node server exits `1` on end of input.
+10. **Closed stdout exit code:** At normal end of input both servers exit `0`. When stdout is closed while replies are written, `brisk-thinking` exits cleanly with `0` on Windows, Linux, and macOS (including the macOS closed-socket `EINVAL` case from `F_SETNOSIGPIPE`), whereas the official Node server exits `1`.
 
 ## Measured performance (Windows x64)
 
