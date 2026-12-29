@@ -1,6 +1,6 @@
 # Brisk Memory (`brisk-memory`)
 
-`brisk-memory` is a standalone Blood implementation of the MCP knowledge-graph server specified by `@modelcontextprotocol/server-memory` 2.2.4 over stdio, requiring no Node.js runtime. Source lives in `tools/memory/` and builds with Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)).
+`brisk-memory` is a standalone Blood implementation of the MCP knowledge-graph server specified by `@modelcontextprotocol/server-memory` 2.2.4 over stdio, requiring no Node.js runtime. Source lives in `tools/memory/` (workspace root `tools/workspace.blood`; standalone lock-test harness in `tools/memory-lock-test/`, never linked into `brisk-memory`) and builds with Blood `0.0.23` (by [Anomaly](https://github.com/anomalyco/blood)).
 
 ## Covered tools and resource
 
@@ -23,24 +23,29 @@ Environment variables:
 
 ## Data safety, symlinks, and file locking
 
-- **Preservation:** Malformed lines, non-object JSON lines, invalid entity/relation records, unknown record types, and extra fields on valid entities or relations are preserved unchanged on every save.
-- **Strict UTF-8:** If the memory file contains invalid UTF-8 bytes, `brisk-memory` refuses the read/write with an error and leaves the file untouched rather than silently replacing bytes with `U+FFFD`.
-- **Safe atomic saving:** Writes go to an exclusive sibling temp file (`<file>.<32hex>.tmp`), flush with `SyncMode.Ordered`, verify temp file identity (`FileId`) before closing, and atomically rename over the target (retrying briefly on Windows when another process holds the target open).
+- **Untouched records and unreadable lines preserved verbatim:** The file is split on byte `0x0A` before UTF-8 validation. Any line containing invalid UTF-8 bytes, malformed JSON, non-object JSON, unknown record types, invalid entity/relation shapes, or JSON nested deeper than `128` containers is kept verbatim as raw bytes and written back unchanged on every save while all other records remain readable and editable. Untouched valid entity and relation lines are also written back from their original bytes unchanged (preserving escapes such as lone UTF-16 surrogates `\ud83d` and exact numeric formatting). When an entity is edited in place (`add_observations` or `delete_observations`), its extra fields are written back from their original raw JSON slices unchanged.
+- **Safe atomic saving:** Writes go to an exclusive sibling temp file (`<file>.<32hex>.tmp`), flush with `SyncMode.Ordered`, verify temp file identity (`FileId`) before closing, and atomically rename over the target (retrying briefly on Windows when another process holds the target open). In a Windows stress test with 2 busy readers continuously calling `read_graph` on a 1,500-entity file while a writer runs 200 sequential saves, `brisk-memory` failed `0/200` writes with either Blood or official readers.
+- **Orphaned temp files after a hard kill:** If a process is hard-killed mid-save before the rename finishes, a `*.tmp` file can remain next to the memory file; it is safe to delete manually once no writer holds the lock.
 - **Permissions and read-only files:** Read-only targets are refused before replacement so they remain read-only and unchanged. On Linux and macOS, existing files retain their permission bits (`mode & 0o777`).
 - **Symbolic links:** Matches `@modelcontextprotocol/server-memory` 2.2.4 — loads follow the symlink and read target contents and permission bits through the open handle; saves verify target writability and atomically rename the temp file over the symlink path itself (replacing the link with a regular file keeping the target's mode bits).
 - **Cross-process locking:** Every mutation acquires `<file>.lock` coordinated by `<file>.lock.break` using the official JSON payload (`{ pid, hostname, token }`), real OS PID liveness checks (`OpenProcess` + `WaitForSingleObject` on Windows; `kill(pid, 0)` on Linux and macOS), and 30-second staleness for locks from other hosts or unreadable locks. Both `.lock` and `.lock.break` are created via staged write + atomic hard link (`link_os`, falling back to `O_EXCL` if hard links are unsupported) so a hard kill cannot leave a 0-byte lock or guard file behind. `brisk-memory` and `@modelcontextprotocol/server-memory` 2.2.4 can safely share one memory file.
 
 ## Differences from `@modelcontextprotocol/server-memory` 2.2.4
 
-1. **`MEMORY_FILE_PATH` is required and legacy `memory.json` migration is omitted:** Starting without `MEMORY_FILE_PATH` exits nonzero with an explanatory stderr message instead of falling back to a package-directory `memory.jsonl` or migrating `memory.json`.
-2. **Stdio transport only:** `--transport streamable-http` is not included.
-3. **No resource subscriptions:** `resources/list` and `resources/read` work for `memory://knowledge-graph`, while `resources/subscribe`, `resources/unsubscribe`, and `notifications/resources/updated` are omitted (Blood `mcp` 0.0.23 has no per-resource update notification API).
-4. **Supported MCP protocol versions:** Blood `mcp` 0.0.23 negotiates `2025-06-18`, `2025-11-25`, and `2026-07-28` (Brisk uses `2025-11-25`). Older protocol versions answered by the official server (`2024-11-05`, `2025-03-26`) are not supported.
-5. **Invalid UTF-8 is refused rather than replaced:** Preserves original bytes on disk instead of replacing invalid UTF-8 sequences with `U+FFFD`.
-6. **New file mode on Unix:** Newly created files default to `0600` (private to the user) rather than `0666 & ~umask`. Existing files keep their permission bits.
-7. **Argument validation error messages:** Invalid arguments are refused under the same schema and boundary rules with `isError: true`, though the error text differs from Zod's messages.
-8. **Inbound message size limit:** Configured to 16 MiB per JSON-RPC frame (`max_message_bytes`).
-9. **No background heartbeat thread:** The lock mtime is refreshed during `confirm_lock` waits and Windows rename retries rather than via a background `setInterval` timer (individual operations complete in milliseconds).
+1. **Server identity:** `initialize` reports `serverInfo` `{ "name": "brisk-memory", "version": "0.1.0" }`, stderr logs `brisk-memory 0.1.0 running on stdio`, and `--version` prints `brisk-memory 0.1.0 (compatible with @modelcontextprotocol/server-memory 2.2.4)`.
+2. **`MEMORY_FILE_PATH` is required and legacy `memory.json` migration is omitted:** Starting without `MEMORY_FILE_PATH` exits nonzero with an explanatory stderr message instead of falling back to a package-directory `memory.jsonl` or migrating `memory.json`.
+3. **Relative `MEMORY_FILE_PATH` resolution:** A relative `MEMORY_FILE_PATH` resolves from the current working directory. The official server resolves it from its own package directory.
+4. **Stdio transport only:** `--transport streamable-http` is not included.
+5. **No resource subscriptions:** `resources/list` and `resources/read` work for `memory://knowledge-graph`, while `resources/subscribe`, `resources/unsubscribe`, and `notifications/resources/updated` are omitted (Blood `mcp` 0.0.23 has no per-resource update notification API).
+6. **Supported MCP protocol versions:** Blood `mcp` 0.0.23 negotiates `2025-06-18`, `2025-11-25`, and `2026-07-28` (Brisk uses `2025-11-25`). Older protocol versions answered by the official server (`2024-11-05`, `2025-03-26`) are not supported.
+7. **Invalid UTF-8 lines kept as raw bytes:** Rather than replacing invalid UTF-8 bytes with `U+FFFD` when reading the whole file, `brisk-memory` splits on byte `0x0A` first, treats only lines with invalid UTF-8 as unreadable, keeps their exact raw bytes unchanged across saves, and serves all other lines normally.
+8. **Lone UTF-16 surrogate escapes:** Blood `str` values are valid UTF-8. On disk, untouched records and extra fields keep lone surrogate escapes (such as `\ud83d`) verbatim. When a record with a lone surrogate in its own `name`, `entityType`, or `observations` is returned by a read tool or edited in place, or when a client sends an unpaired surrogate escape in inbound JSON-RPC arguments, the unpaired surrogate is replaced with `U+FFFD` (`\ufffd`) so the request receives a normal id-matched response instead of stalling.
+9. **JSON nesting limit on extra fields:** Blood's `std.json.decode` enforces a maximum nesting depth of `128` containers (`std.json.MAX_DEPTH`). Records with extra fields nested deeper than `128` levels are treated as unreadable and kept intact verbatim on disk without blocking valid records.
+10. **Greek sigma search folding:** `search_nodes` folds Greek final sigma (`ς`, `U+03C2`) to `σ` (`U+03C3`) on both the query and stored text, so both `οδος` and `οδοσ` match `ΟΔΟΣ` (the official server matches `οδος` only).
+11. **New file mode on Unix:** Newly created files default to `0600` (private to the user) rather than `0666 & ~umask`. Existing files keep their permission bits.
+12. **Validation error wording:** Invalid arguments are refused under the same schema and boundary rules (including JSON whole numbers such as `2.0` and `2e0`) with `isError: true`, though the error text differs from Zod's messages.
+13. **Inbound message size limit:** Messages over `16 MiB` (`max_message_bytes`) receive a JSON-RPC `-32600` error and the server continues running. The official server stops at `10 MiB`.
+14. **No background heartbeat thread:** The lock mtime is refreshed during `confirm_lock` waits and Windows rename retries rather than via a background `setInterval` timer (individual operations complete in milliseconds).
 
 ## Measured performance (Windows x64)
 
@@ -48,22 +53,25 @@ Measured with `tools/memory/tests/test_perf.mjs` (private memory of the whole pr
 
 | Server | Ready (median) | Waiting (10 s) | After 5,000 calls |
 | --- | ---: | ---: | ---: |
-| `brisk-memory` (Blood 0.0.23) | 15.7 ms | 2.34 MiB | 3.48 MiB (0.59 s) |
-| Official 2.2.4 (plain `node`) | 187.0 ms | 33.40 MiB | 107.45 MiB (2.93 s) |
-| Official 2.2.4 (`npx`) | 794.8 ms | 115.22 MiB | — |
+| `brisk-memory` (Blood 0.0.23) | 17.6 ms | 2.34 MiB | 3.47 MiB (0.71 s) |
+| Official 2.2.4 (plain `node`) | 212.9 ms | 33.08 MiB | 107.79 MiB (3.21 s) |
+| Official 2.2.4 (`npx`) | 918.8 ms | 115.26 MiB | — |
 
 Latency per call (median / p95):
 
 | Operation | `brisk-memory` | Official (plain `node`) |
 | --- | ---: | ---: |
-| Empty file: `read_graph` | 0.07 / 0.20 ms | 0.36 / 0.59 ms |
-| Empty file: `search_nodes` | 0.07 / 0.15 ms | 0.36 / 0.46 ms |
-| Empty file: `open_nodes` | 0.07 / 0.17 ms | 0.32 / 0.45 ms |
-| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 32.50 / 36.58 ms | 34.03 / 54.34 ms |
-| 5.00 MiB file: `search_nodes(limit=10)` | 13.46 / 14.02 ms | 16.71 / 26.74 ms |
-| 5.00 MiB file: `open_nodes(1)` | 12.64 / 13.00 ms | 12.93 / 14.93 ms |
-| 5.00 MiB file: `add_observations` (lock + save) | 27.90 / 30.19 ms | 27.62 / 32.33 ms |
+| Empty file: `read_graph` | 0.10 / 0.24 ms | 0.42 / 0.65 ms |
+| Empty file: `search_nodes` | 0.12 / 0.21 ms | 0.44 / 0.58 ms |
+| Empty file: `open_nodes` | 0.15 / 0.21 ms | 0.43 / 0.67 ms |
+| Small file: `create_entities` (300 saves) | 6.31 / 8.21 ms | 4.21 / 4.70 ms |
+| 5.00 MiB file (10,910 entities): `read_graph(obs=0)` | 33.11 / 47.75 ms | 39.78 / 58.24 ms |
+| 5.00 MiB file: `search_nodes(limit=10)` | 12.56 / 14.17 ms | 21.79 / 31.03 ms |
+| 5.00 MiB file: `open_nodes(1)` | 12.22 / 14.76 ms | 15.08 / 18.26 ms |
+| 5.00 MiB file: `add_observations` (lock + save) | 27.88 / 44.54 ms | 30.68 / 38.80 ms |
+
+Small-file saves take ~1.5–2.1 ms longer than the official server because `brisk-memory` flushes the temporary file to disk (`SyncMode.Ordered`) before renaming (the official server skips flushing and can lose the file in a power cut) and creates `.lock` and `.lock.break` via staged hard links so a hard kill cannot leave a 0-byte lock or guard file.
 
 ## Notices
 
-Upstream license notices for Anomaly's Blood libraries (`std`, `jsonrpc`, `mcp`, `mcp.stdio`) and attribution for `@modelcontextprotocol/server-memory` 2.2.4 live in `tools/memory/NOTICES.txt`.
+Upstream license notices for Anomaly's Blood libraries (`std`, `jsonrpc`, `mcp`), Unicode License V3 (for `std/unicode.blood`), musl libc (for Linux static musl binaries), and attribution for `@modelcontextprotocol/server-memory` 2.2.4 live in `tools/memory/NOTICES.txt`.
