@@ -26,7 +26,7 @@ Command line:
 
 Environment variables:
 
-- `MEMORY_FILE_PATH` (required unless `--file PATH` is passed): path to the JSONL graph file. Supports leading `~` (`~` and `~/...` on all platforms; `~\...` on Windows). Parent directory must already exist; missing directories fail with an error naming the folder and are never created.
+- `MEMORY_FILE_PATH` (required unless `--file PATH` is passed): path to the JSONL graph file. Supports leading `~` (`~` and `~/...` on all platforms; `~\...` on Windows). Parent directory must already exist; missing directories fail with an error naming the folder and are never created. The notes path must be a normal file; a named pipe with no writer makes both servers wait forever.
 - `MEMORY_MAX_ENTITIES`, `MEMORY_MAX_RELATIONS`, `MEMORY_MAX_FILE_BYTES` (optional): positive whole numbers (`1` to `9007199254740991`). Invalid values stop startup.
 
 Build requirement:
@@ -39,7 +39,7 @@ Build requirement:
 - **Safe atomic saving:** Writes go to an exclusive sibling temp file (`<file>.<32hex>.tmp`), flush with `SyncMode.Ordered`, verify temp file identity (`FileId`) before closing, and atomically rename over the target (retrying briefly on Windows when another process holds the target open). In a Windows stress test with 2 busy readers continuously calling `read_graph` on a 1,500-entity file while a writer runs 200 sequential saves, `brisk-memory` failed `0/200` writes with either Blood or official readers.
 - **Orphaned temp files after a hard kill (`SIGKILL`):** If a process is hard-killed mid-save before the rename finishes, a `*.tmp` file can remain next to the memory file; it is safe to delete manually once no writer holds the lock.
 - **Graceful stop on `SIGTERM` / `SIGINT` (Linux and macOS):** `brisk-memory` opens one `std.sys.Signals` watcher for `SIGTERM` and `SIGINT` at startup and keeps it open for the life of the process on a dedicated thread synchronized with a single shared atomic state. While waiting for input, reading notes, or writing an ordinary reply, one signal exits immediately with `143` (`SIGTERM`) or `130` (`SIGINT`), even if the launcher had `SIGINT` ignored. While waiting for another process's lock, `brisk-memory` stops waiting between retries without touching the other lock or leaving any files behind, replies that nothing was saved, and exits `143` or `130`. While saving, it finishes the in-flight save, releases the lock, sends the reply, starts nothing else, and exits `143` or `130` (or at most one second after the save if the client stopped reading stdout).
-- **Closed or unread `stderr`:** All warnings and startup lines write via `write_err_bytes_no_sigpipe` and ignore errors so a closed `stderr` pipe never kills or interrupts a save. Both unreadable-line warnings and stale-lock warnings are capped for the lifetime of the process (at most 5 warnings plus one notice that further warnings are suppressed), so an unread `stderr` pipe never fills or blocks across thousands of calls.
+- **Closed or unread `stderr`:** No warning is written while `.lock` or `.lock.break` is held or while the state is `SAVING` (enforced by omitting `std.sys.Stdio` from the lock-acquisition and graph-operation functions). Warnings are collected in memory (capped for the lifetime of the process at 5 unreadable-line warnings plus 1 notice and 5 stale-lock warnings plus 1 notice) and flushed via `write_err_bytes_no_sigpipe` (ignoring errors) only after the lock is released, `SAVING` ends, and the reply is flushed. Even if `stderr` is closed or already completely full and unread, the client still receives its reply, the note is saved with no leftover lock/temp files, and one `SIGTERM`/`SIGINT` exits cleanly (`143`/`130`).
 - **Permissions and read-only files:** Read-only targets are refused before replacement so they remain read-only and unchanged. On Linux and macOS, a new notes file is private to the user (`0600`), while the official server follows the umask (`0644` or `0664`); existing files retain their permission bits (`mode & 0o777`).
 - **Symbolic links:** Saving through a link to a file replaces the link with a normal file (in both `brisk-memory` and `@modelcontextprotocol/server-memory` 2.2.4), so the file it pointed to gets no new notes. A linked folder is fine — link the folder or pass the real file path.
 - **Cross-process locking:** Every mutation acquires `<file>.lock` coordinated by `<file>.lock.break` using the official JSON payload (`{ pid, hostname, token }`), real OS PID liveness checks (`OpenProcess` + `WaitForSingleObject` on Windows; `kill(pid, 0)` on Linux and macOS), and 30-second staleness for locks from other hosts or unreadable locks. Both `.lock` and `.lock.break` are created via staged write + atomic hard link (`link_os`, falling back to `O_EXCL` if hard links are unsupported) so a hard kill cannot leave a 0-byte lock or guard file behind. `brisk-memory` and `@modelcontextprotocol/server-memory` 2.2.4 can safely share one memory file.
@@ -88,14 +88,15 @@ Small-file saves take about 7 ms (up to 10 ms seen when run from a temporary fol
 
 ## Measured performance (Linux x86-64 and macOS Apple silicon)
 
-Measured at commit `d767f38` (to be updated after the next platform run). Linux numbers are from Ubuntu 26.04.1 (private memory); macOS numbers are from Apple silicon (memory footprint). The macOS binary requires macOS 15.
+Measured at commit `36c860e`. Linux numbers are from Ubuntu 26.04.1 (private memory); macOS numbers are from macOS 27.2.1 on Apple silicon (memory footprint). The macOS binary requires macOS 15.
 
-| Metric | Linux (Ubuntu 26.04.1): ours / official | macOS (Apple silicon): ours / official |
+| Metric | Linux (Ubuntu 26.04.1): ours / official | macOS 27.2.1 (Apple silicon): ours / official |
 | --- | --- | --- |
-| Idle memory | 1.2 / 34.7 MiB (private) | 1.4 / 42 MB (footprint) |
-| After a 5 MiB file is read or changed | 1.7 to 1.8 / 94 to 276 MiB | 41 / 157 MB |
-| Ready | 1.6 / 128.5 ms | 2.9 to 4.4 / 66 to 70 ms |
-| Small save | 1.51 / 1.06 ms | 1.26 to 1.41 / 0.68 to 0.74 ms |
+| Idle memory | 1.24 / 34.8 MiB (private) | 1.4 / 42 MB (footprint) |
+| After a 5 MiB file is read | 1.71 / 94.2 MiB | 39 / 126 MB |
+| Ready | 1.1 / 127 ms | 2.2 / 66 ms |
+| Small save | 1.41 to 1.56 / 1.02 to 1.08 ms | 1.23 to 1.33 / 0.67 to 0.70 ms |
+| Threads when idle | 2 / 7 | 2 / 7 |
 
 macOS keeps freed memory with the process, so the post-5 MiB footprint row is higher there than on Linux.
 

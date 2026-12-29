@@ -24,10 +24,10 @@ pub struct LockError {
 
 pub const MAX_PROCESS_WARNINGS: u64 = 5u64
 
-@derive(Copy)
 pub struct WarnBudget {
     emitted: u64 = 0u64,
     notice_sent: bool = false,
+    pending: Vec<str> = [],
 }
 
 /// Write one diagnostic line to stderr without triggering SIGPIPE, ignoring write errors so a
@@ -41,16 +41,31 @@ pub fn warn_stderr(msg: str) needs { std.sys.Stdio } {
     }
 }
 
-/// Emit at most MAX_PROCESS_WARNINGS lines for the life of the process, followed by one notice
-/// that further warnings of that kind are suppressed, so an unread stderr pipe can never fill.
-pub fn warn_budget_emit(mut budget: WarnBudget, msg: str, suppressed_notice: str) needs { std.sys.Stdio } {
+/// Record a warning in `budget.pending` without touching `Stdio` (so locks and SAVING state
+/// never block on a full stderr pipe). The lifetime cap of MAX_PROCESS_WARNINGS + 1 notice is
+/// enforced at collection time, keeping `pending` strictly bounded.
+pub fn warn_budget_collect(mut budget: WarnBudget, msg: str, suppressed_notice: str) {
     if budget.emitted < MAX_PROCESS_WARNINGS {
-        warn_stderr(msg)
+        budget.pending.push(msg.clone())
         budget.emitted = budget.emitted + 1u64
     } else if !budget.notice_sent {
         budget.notice_sent = true
-        warn_stderr(suppressed_notice)
+        budget.pending.push(suppressed_notice.clone())
     }
+}
+
+/// Write all collected warnings to stderr (after locks are released and the reply is flushed)
+/// and empty `budget.pending`.
+pub fn warn_budget_flush(mut budget: WarnBudget) needs { std.sys.Stdio } {
+    if budget.pending.len() == 0u64 {
+        return
+    }
+    let i = 0u64
+    while i < budget.pending.len() {
+        warn_stderr(budget.pending[i])
+        i = i + 1u64
+    }
+    budget.pending.clear()
 }
 
 // --- Single-watcher POSIX signal coordination (shared atomic state only) ---
@@ -604,7 +619,7 @@ priv fn restore_lock(aside_path: str, lock_path: str, guard_taken_ns: i64, stale
     }
 }
 
-priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64, mut stale_warns: WarnBudget) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { std.sys.IoError, LockError } {
+priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostname: str, my_pid: u64, mut stale_warns: WarnBudget) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError, LockError } {
     let guard_path = guard_path_of(lock_path)
     let guard_taken_ns = std.time.wall_ns()
     if !try_take_guard(guard_path, stale_ms, my_hostname, my_pid)? {
@@ -629,7 +644,7 @@ priv fn break_stale_lock(lock_path: str, stale_ms: u64, retry_ms: u64, my_hostna
         restore_lock(aside_path, lock_path, guard_taken_ns, stale_ms, retry_ms)?
         return false
     }
-    warn_budget_emit(
+    warn_budget_collect(
         mut stale_warns,
         "Breaking stale memory file lock ${lock_path}",
         "Further stale-lock warnings will not be shown for the rest of this session.",
@@ -736,6 +751,8 @@ pub fn refresh_held_lock(held: HeldLock) -> bool needs { std.sys.Fs } {
 /// Acquire the exclusive file lock at `lock_path` using pre-cached hostname and PID.
 /// Checks `stop` (shared atomic state) between retries so SIGTERM/SIGINT while waiting for
 /// another process's lock stops waiting immediately without leaving any lock, guard, or staged file.
+/// Has no `std.sys.Stdio` effect: warnings are collected into `stale_warns` and flushed only after
+/// locks are released and the reply is sent.
 pub fn acquire_lock_cached(
     lock_path: str,
     opts: LockOptions,
@@ -743,7 +760,7 @@ pub fn acquire_lock_cached(
     my_pid: u64,
     mut stale_warns: WarnBudget,
     stop: StopState,
-) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
+) -> HeldLock needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { LockError } {
     // Draw 24 random bytes once: 16 for the lock token, 8 for the initial stage suffix.
     let rand24 = try {
         std.sys.Random.bytes(24u64)?
@@ -833,7 +850,8 @@ pub fn acquire_lock_cached(
     }
 }
 
-/// Acquire the exclusive file lock at `lock_path`. Pair with `defer release_held_lock(held)`.
+/// Acquire the exclusive file lock at `lock_path` (used by the standalone lock-test helper).
+/// Flushes any collected stale-lock warnings after `acquire_lock_cached` returns.
 pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } fails { LockError } {
     let my_hostname = try {
         std.sys.Env.hostname()?
@@ -848,6 +866,7 @@ pub fn acquire_lock(lock_path: str, opts: LockOptions) -> HeldLock needs { std.s
         LockError { message } => .Err(LockError { message: move message }),
     }
     stop_state_release(move stop)
+    warn_budget_flush(mut budget)
     match move res {
         .Ok(h) => h,
         .Err(e) => fail e,

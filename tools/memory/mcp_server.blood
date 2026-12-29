@@ -659,7 +659,7 @@ priv fn skipped_relations_notice(skipped: [RelationInput]) -> str {
     "Skipped ${skipped.len()} ${noun}: ${listed}. ${pron1} already in the graph, so nothing was added for ${pron2}."
 }
 
-pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, stop: StopState) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, Proc } {
+pub fn handle_tool_call(mut store: GraphStore, call: mcp.Tool.Call, stop: StopState) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
     try {
         let obj = decode_arg_object(call.arguments_raw)?
         if call.name == "create_entities" {
@@ -956,6 +956,11 @@ priv fn run_signal_waiter(move watcher: std.sys.SignalWatcher, move state: std.s
     }
 }
 
+priv fn flush_store_warnings(mut store: GraphStore) needs { std.sys.Stdio } {
+    warn_budget_flush(mut store.stale_lock_warns)
+    warn_budget_flush(mut store.unreadable_warns)
+}
+
 priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line: [u8], stop: StopState) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } fails { std.sys.IoError } {
     // Strip optional trailing CR from CRLF stdio streams.
     let end = raw_line.len()
@@ -991,6 +996,10 @@ priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line:
                     } catch {
                         std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
                     }
+                    // Write collected warnings only AFTER locks are released, stop_state_leave_saving
+                    // has run, and the reply has been flushed (bounded by 800 ms on REPLYING, or
+                    // interruptible at once on IDLE).
+                    flush_store_warnings(mut store)
                     if sig_exit is .Some(code) {
                         return .Some(code)
                     }
@@ -1037,7 +1046,16 @@ priv fn dispatch_line(mut store: GraphStore, mut session: mcp.Session, raw_line:
             _ => {}
         }
     }
-    flush_outbound(mut session)?
+    let flush_err: Option<std.sys.IoError> = try {
+        flush_outbound(mut session)?
+        Option.None
+    } catch {
+        std.sys.IoError { kind, path } => Option.Some(std.sys.IoError { kind: kind, path: move path }),
+    }
+    flush_store_warnings(mut store)
+    if flush_err is .Some(err) {
+        fail err
+    }
     .None
 }
 
