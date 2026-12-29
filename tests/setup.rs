@@ -13,7 +13,11 @@ struct Sandbox(tempfile::TempDir);
 
 impl Sandbox {
     fn new() -> Self {
-        let sandbox = Self(tempfile::tempdir().unwrap());
+        let temp = env::temp_dir();
+        // macOS reaches its temporary folder through a link.
+        #[cfg(unix)]
+        let temp = temp.canonicalize().unwrap();
+        let sandbox = Self(tempfile::tempdir_in(temp).unwrap());
         for dir in ["work", "claude", "codex"] {
             fs::create_dir(sandbox.path(dir)).unwrap();
         }

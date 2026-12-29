@@ -48,7 +48,12 @@ install_brisk() {
             exit 1
         fi
         # Move into the parent so a concurrent install cannot nest one copy inside another.
-        mv -n "$stage/$version" "$base/" || complete "$dest"
+        if ! mv -n "$stage/$version" "$base/" 2>"$stage/move-error"; then
+            if ! complete "$dest"; then
+                cat "$stage/move-error" >&2
+                exit 1
+            fi
+        fi
         if [ ! -d "$stage/$version" ]; then installed=yes; fi
     fi
     if [ "$installed" = yes ]; then
