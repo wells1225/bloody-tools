@@ -24,10 +24,11 @@ impl Sandbox {
         self.0.path().join(name)
     }
 
-    fn run(&self, args: &[&str], input: &str) -> Output {
+    fn command(&self) -> Command {
         let bin =
             env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());
-        let mut child = Command::new(bin)
+        let mut command = Command::new(bin);
+        command
             .current_dir(self.0.path())
             .env("HOME", self.0.path())
             .env("USERPROFILE", self.0.path())
@@ -37,7 +38,13 @@ impl Sandbox {
             .env("CODEX_HOME", self.path("codex"))
             .env("PATH", self.path("bin"))
             .env_remove("BRISK_MISSING_TEST")
-            .args(["--root", "work"])
+            .args(["--root", "work"]);
+        command
+    }
+
+    fn run(&self, args: &[&str], input: &str) -> Output {
+        let mut child = self
+            .command()
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -148,6 +155,35 @@ env = {{ E = "SENTINEL-codex" }}
             .unwrap()
             .contains("remote")
     );
+}
+
+fn workspace_and_errors() {
+    let sandbox = Sandbox::new();
+    let config =
+        json!({"mcpServers":{"demo":{"command":env::current_exe().unwrap(),"args":["--peer"]}}});
+    fs::write(sandbox.path("claude/.claude.json"), config.to_string()).unwrap();
+    let report = sandbox.setup(&[]);
+    let root = report["root"].as_str().unwrap();
+    assert!(Path::new(root).is_absolute());
+    assert!(same_file::is_same_file(root, sandbox.path("work")).unwrap());
+
+    let path = sandbox.path("merged.txt");
+    let merged = fs::File::create(&path).unwrap();
+    let status = sandbox
+        .command()
+        .args(["setup", "--pick", "demo=echo", "--out", "work/catalogs"])
+        .stdin(Stdio::null())
+        .stdout(merged.try_clone().unwrap())
+        .stderr(merged)
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    let output = fs::read_to_string(path).unwrap();
+    let first = output.lines().next().unwrap();
+    assert!(first.contains(root) && first.contains("--root"));
+    let (listing, error) = output.split_once("brisk: denied:").unwrap();
+    assert!(listing.contains("demo"));
+    assert!(error.contains("--root PROJECT"));
 }
 
 fn setup_and_use() {
@@ -479,6 +515,7 @@ fn main() {
     }
     argument_screening();
     codex_entries();
+    workspace_and_errors();
     setup_and_use();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");

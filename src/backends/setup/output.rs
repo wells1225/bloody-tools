@@ -44,7 +44,7 @@ fn outside(path: &Path, root: &Path) -> Result<PathBuf> {
             .any(|a| same_file::is_same_file(a, root).unwrap_or(false))
     {
         return Err(Error::denied(
-            "Choose an output directory outside the workspace root",
+            "Choose an output directory outside the workspace root. Use --root PROJECT to select your project or --out DIR to move the output.",
         ));
     }
     Ok(canonical)

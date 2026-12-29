@@ -526,6 +526,7 @@ pub fn main() -> ExitCode {
             if opts.json || opts.words.first().is_some_and(|s| s == "call") {
                 let _ = writeln!(out, "{}", e.wire());
             } else {
+                let _ = out.flush();
                 eprintln!("brisk: {}: {}", e.code, e.message)
             }
             code

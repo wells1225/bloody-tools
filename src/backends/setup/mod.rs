@@ -228,7 +228,13 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     let inventory = Inventory::load(root, &opts.files);
     let list = opts.inspect.is_empty() && opts.picks.is_empty();
     let interactive = list && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let workspace = sources::client_path(root).to_string_lossy();
     if !json {
+        writeln!(
+            w,
+            "Workspace: {} (change with --root PROJECT)",
+            clean(&workspace)
+        )?;
         show_list(w, &inventory)?;
     }
     let mut selected = opts.inspect;
@@ -340,7 +346,7 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
         writeln!(
             w,
             "{}",
-            json!({"ok":!failed,"servers":rows,"notices":inventory.notices,"written":written,
+            json!({"ok":!failed,"root":workspace,"servers":rows,"notices":inventory.notices,"written":written,
                 "hints":"Read-only and destructive hints are claims by the server."})
         )?;
     }
