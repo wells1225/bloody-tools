@@ -1,0 +1,880 @@
+/// Entrypoint, MCP catalog, argument decoding, stdio framing, and CLI handling for brisk-time.
+/// Single-threaded, no files written, no locks, no signal handler.
+namespace brisk_time
+
+pub const SERVER_NAME: str = "brisk-time"
+pub const SERVER_VERSION: str = "0.1.0"
+pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
+pub const MAX_INBOUND_BYTES: u64 = 10_485_760u64
+
+priv const USAGE: str = "Usage: brisk-time [--local-timezone NAME] [--transport stdio] [--version]"
+
+priv const TIME_RESULT_OUTPUT_SCHEMA: str = "{\"properties\":{\"timezone\":{\"type\":\"string\"},\"datetime\":{\"type\":\"string\"},\"day_of_week\":{\"type\":\"string\"},\"is_dst\":{\"type\":\"boolean\"}},\"required\":[\"timezone\",\"datetime\",\"day_of_week\",\"is_dst\"],\"title\":\"TimeResult\",\"type\":\"object\"}"
+
+priv const CONVERT_TIME_OUTPUT_SCHEMA: str = "{\"$$defs\":{\"LaterOccurrence\":{\"description\":\"The second reading of an ambiguous source time (#5196).\",\"properties\":{\"note\":{\"type\":\"string\"},\"source\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"target\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"time_difference\":{\"type\":\"string\"}},\"required\":[\"note\",\"source\",\"target\",\"time_difference\"],\"title\":\"LaterOccurrence\",\"type\":\"object\"},\"TimeResult\":{\"properties\":{\"timezone\":{\"type\":\"string\"},\"datetime\":{\"type\":\"string\"},\"day_of_week\":{\"type\":\"string\"},\"is_dst\":{\"type\":\"boolean\"}},\"required\":[\"timezone\",\"datetime\",\"day_of_week\",\"is_dst\"],\"title\":\"TimeResult\",\"type\":\"object\"}},\"properties\":{\"source\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"target\":{\"$$ref\":\"#/$$defs/TimeResult\"},\"time_difference\":{\"type\":\"string\"},\"later_occurrence\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/LaterOccurrence\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Set only when the source time occurs twice on this date because a clock change repeats it (a DST fall-back): the same conversion at its second occurrence. source and target are the first.\"}},\"required\":[\"source\",\"target\",\"time_difference\"],\"title\":\"TimeConversionResult\",\"type\":\"object\"}"
+
+priv fn warn_stderr(msg: str) needs { std.sys.Stdio } {
+    let line = "${msg}\n"
+    try {
+        std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn write_stdout_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn read_only_annotations() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(true),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+}
+
+priv fn build_catalog(local_tz: str) -> mcp.Catalog fails { mcp.Error } {
+    let get_cur_input = "{\"properties\":{\"timezone\":{\"default\":\"${local_tz}\",\"description\":\"IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, '${local_tz}', when omitted.\",\"type\":\"string\"}},\"type\":\"object\"}"
+
+    let convert_input = "{\"properties\":{\"source_timezone\":{\"default\":\"${local_tz}\",\"description\":\"Source IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, '${local_tz}', when omitted.\",\"type\":\"string\"},\"time\":{\"description\":\"Time to convert in 24-hour format: HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits)\",\"type\":\"string\"},\"target_timezone\":{\"default\":\"${local_tz}\",\"description\":\"Target IANA timezone name (e.g., 'Asia/Tokyo', 'America/San_Francisco'). Optional: defaults to the server's local timezone, '${local_tz}', when omitted.\",\"type\":\"string\"},\"date\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"description\":\"Calendar date of the time in the source timezone, as YYYY-MM-DD (e.g., '2027-03-15'). Optional: defaults to the current date in the source timezone when omitted. Set it when the time is on another day, since UTC offsets change with daylight saving.\"}},\"required\":[\"time\"],\"type\":\"object\"}"
+
+    let ago_input = "{\"properties\":{\"timezone\":{\"default\":\"${local_tz}\",\"description\":\"IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, '${local_tz}', when omitted.\",\"type\":\"string\"},\"days_ago\":{\"default\":0,\"description\":\"Whole days before now\",\"minimum\":0,\"type\":\"integer\"},\"hours_ago\":{\"default\":0,\"description\":\"Whole hours before now\",\"minimum\":0,\"type\":\"integer\"},\"minutes_ago\":{\"default\":0,\"description\":\"Whole minutes before now\",\"minimum\":0,\"type\":\"integer\"},\"seconds_ago\":{\"default\":0,\"description\":\"Whole seconds before now\",\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"}"
+
+    let t1 = mcp.Tool.new(
+        "get_current_time",
+        "Get current time in a specific timezone",
+        mcp.Schema.parse(get_cur_input)?,
+    )
+        .with_output_schema(mcp.Schema.parse(TIME_RESULT_OUTPUT_SCHEMA)?)
+        .with_annotations(read_only_annotations())
+
+    let t2 = mcp.Tool.new(
+        "convert_time",
+        "Convert time between timezones",
+        mcp.Schema.parse(convert_input)?,
+    )
+        .with_output_schema(mcp.Schema.parse(CONVERT_TIME_OUTPUT_SCHEMA)?)
+        .with_annotations(read_only_annotations())
+
+    let t3 = mcp.Tool.new(
+        "get_time_ago",
+        "Get the time a given number of days, hours, minutes and seconds ago in a specific timezone",
+        mcp.Schema.parse(ago_input)?,
+    )
+        .with_output_schema(mcp.Schema.parse(TIME_RESULT_OUTPUT_SCHEMA)?)
+        .with_annotations(read_only_annotations())
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: [move t1, move t2, move t3],
+        resources: .Disabled,
+    })?
+}
+
+// --- Inbound JSON argument scanner (strict types matching pydantic models) ---
+
+priv struct BadArgs {
+    message: str,
+}
+
+priv fn skip_ws(b: [u8], mut at: u64) {
+    while at < b.len() {
+        let c = b[at]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            at = at + 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn skip_json_value(b: [u8], mut at: u64) fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() {
+        fail BadArgs { message: "Unexpected end of JSON arguments" }
+    }
+    let c = b[at]
+    if c == 34u8 {
+        let _ = parse_json_string(b, mut at)?
+    } else if c == 123u8 {
+        at = at + 1u64
+        skip_ws(b, mut at)
+        if at < b.len() && b[at] == 125u8 {
+            at = at + 1u64
+            return
+        }
+        loop {
+            skip_ws(b, mut at)
+            let _ = parse_json_string(b, mut at)?
+            skip_ws(b, mut at)
+            if at >= b.len() || b[at] != 58u8 {
+                fail BadArgs { message: "Malformed JSON object" }
+            }
+            at = at + 1u64
+            skip_json_value(b, mut at)?
+            skip_ws(b, mut at)
+            if at < b.len() && b[at] == 44u8 {
+                at = at + 1u64
+            } else if at < b.len() && b[at] == 125u8 {
+                at = at + 1u64
+                break
+            } else {
+                fail BadArgs { message: "Malformed JSON object" }
+            }
+        }
+    } else if c == 91u8 {
+        at = at + 1u64
+        skip_ws(b, mut at)
+        if at < b.len() && b[at] == 93u8 {
+            at = at + 1u64
+            return
+        }
+        loop {
+            skip_json_value(b, mut at)?
+            skip_ws(b, mut at)
+            if at < b.len() && b[at] == 44u8 {
+                at = at + 1u64
+            } else if at < b.len() && b[at] == 93u8 {
+                at = at + 1u64
+                break
+            } else {
+                fail BadArgs { message: "Malformed JSON array" }
+            }
+        }
+    } else if c == 116u8 {
+        if at + 4u64 > b.len() || b[at + 1u64] != 114u8 || b[at + 2u64] != 117u8 || b[at + 3u64] != 101u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 4u64
+    } else if c == 102u8 {
+        if at + 5u64 > b.len() || b[at + 1u64] != 97u8 || b[at + 2u64] != 108u8 || b[at + 3u64] != 115u8 || b[at + 4u64] != 101u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 5u64
+    } else if c == 110u8 {
+        if at + 4u64 > b.len() || b[at + 1u64] != 117u8 || b[at + 2u64] != 108u8 || b[at + 3u64] != 108u8 {
+            fail BadArgs { message: "Malformed JSON literal" }
+        }
+        at = at + 4u64
+    } else {
+        // Number
+        let start = at
+        while at < b.len() {
+            let d = b[at]
+            if (d >= 48u8 && d <= 57u8) || d == 45u8 || d == 43u8 || d == 46u8 || d == 101u8 || d == 69u8 {
+                at = at + 1u64
+            } else {
+                break
+            }
+        }
+        if at == start {
+            fail BadArgs { message: "Malformed JSON value" }
+        }
+    }
+}
+
+priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn parse_json_string(b: [u8], mut at: u64) -> str fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() || b[at] != 34u8 {
+        fail BadArgs { message: "Input should be a valid string" }
+    }
+    at = at + 1u64
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    while at < b.len() {
+        let c = b[at]
+        if c == 34u8 {
+            at = at + 1u64
+            return try {
+                std.bytes.Bytes.into_str(move out)?
+            } catch {
+                std.Malformed { .. } => fail BadArgs { message: "Invalid UTF-8 in string argument" },
+            }
+        }
+        if c == 92u8 {
+            at = at + 1u64
+            if at >= b.len() {
+                fail BadArgs { message: "Unterminated escape in JSON string" }
+            }
+            let esc = b[at]
+            if esc == 34u8 { out.push_byte(34u8); at = at + 1u64 }
+            else if esc == 92u8 { out.push_byte(92u8); at = at + 1u64 }
+            else if esc == 47u8 { out.push_byte(47u8); at = at + 1u64 }
+            else if esc == 98u8 { out.push_byte(8u8); at = at + 1u64 }
+            else if esc == 102u8 { out.push_byte(12u8); at = at + 1u64 }
+            else if esc == 110u8 { out.push_byte(10u8); at = at + 1u64 }
+            else if esc == 114u8 { out.push_byte(13u8); at = at + 1u64 }
+            else if esc == 116u8 { out.push_byte(9u8); at = at + 1u64 }
+            else if esc == 117u8 {
+                let .Some(cp) = parse_u4_escape(b, at - 1u64) else {
+                    fail BadArgs { message: "Invalid unicode escape in JSON string" }
+                }
+                at = at + 5u64
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    if parse_u4_escape(b, at) is .Some(lo) {
+                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                            let full = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+                            push_utf8_cp(mut out, full)
+                            at = at + 6u64
+                            continue
+                        }
+                    }
+                    push_utf8_cp(mut out, 0xFFFDu32)
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    push_utf8_cp(mut out, 0xFFFDu32)
+                } else {
+                    push_utf8_cp(mut out, cp)
+                }
+            } else {
+                fail BadArgs { message: "Invalid escape in JSON string" }
+            }
+        } else {
+            out.push_byte(c)
+            at = at + 1u64
+        }
+    }
+    fail BadArgs { message: "Unterminated JSON string" }
+}
+
+/// Parse a strict non-negative JSON integer (`strict=True, ge=0`).
+/// Rejects floats (`3.0`, `1e2`), booleans (`true`), strings (`"3"`), null, and negatives (`-1`).
+/// Arbitrarily large non-negative integers succeed with `overflowed = true` so callers return
+/// the official out-of-range tool error instead of wrapping or crashing.
+priv struct StrictUInt {
+    value: u64,
+    overflowed: bool,
+}
+
+priv fn parse_strict_nonneg_int(b: [u8], mut at: u64, field_name: str) -> StrictUInt fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() {
+        fail BadArgs { message: "${field_name}: Input should be a valid integer" }
+    }
+    let start = at
+    let neg = false
+    if b[at] == 45u8 {
+        neg = true
+        at = at + 1u64
+    }
+    let digits_start = at
+    let val = 0u64
+    let overflowed = false
+    let nonzero = false
+    while at < b.len() && b[at] >= 48u8 && b[at] <= 57u8 {
+        let d = (b[at] - 48u8).to_u64()
+        if d != 0u64 {
+            nonzero = true
+        }
+        if !overflowed {
+            if val > 1_000_000_000_000u64 {
+                overflowed = true
+            } else {
+                val = val * 10u64 + d
+            }
+        }
+        at = at + 1u64
+    }
+    if at == digits_start {
+        fail BadArgs { message: "${field_name}: Input should be a valid integer" }
+    }
+    // Reject float forms like 3.0 or 1e2 (pydantic strict=True rejects float for int).
+    if at < b.len() && (b[at] == 46u8 || b[at] == 101u8 || b[at] == 69u8) {
+        fail BadArgs { message: "${field_name}: Input should be a valid integer" }
+    }
+    if neg && nonzero {
+        fail BadArgs { message: "${field_name}: Input should be greater than or equal to 0" }
+    }
+    let _ = start
+    StrictUInt { value: val, overflowed: overflowed }
+}
+
+priv fn parse_required_string_field(b: [u8], mut at: u64, field_name: str) -> str fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() || b[at] != 34u8 {
+        fail BadArgs { message: "${field_name}: Input should be a valid string" }
+    }
+    parse_json_string(b, mut at)?
+}
+
+priv fn parse_nullable_string_field(b: [u8], mut at: u64, field_name: str) -> Option<str> fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at + 4u64 <= b.len() && b[at] == 110u8 && b[at + 1u64] == 117u8 && b[at + 2u64] == 108u8 && b[at + 3u64] == 108u8 {
+        at = at + 4u64
+        return .None
+    }
+    .Some(parse_required_string_field(b, mut at, field_name)?)
+}
+
+priv fn expect_obj_start(b: [u8], mut at: u64) -> bool fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at >= b.len() {
+        return false
+    }
+    if b[at] != 123u8 {
+        fail BadArgs { message: "Arguments must be a JSON object" }
+    }
+    at = at + 1u64
+    skip_ws(b, mut at)
+    if at < b.len() && b[at] == 125u8 {
+        at = at + 1u64
+        return false
+    }
+    true
+}
+
+priv fn next_obj_entry(b: [u8], mut at: u64) -> bool fails { BadArgs } {
+    skip_ws(b, mut at)
+    if at < b.len() && b[at] == 44u8 {
+        at = at + 1u64
+        return true
+    }
+    if at < b.len() && b[at] == 125u8 {
+        at = at + 1u64
+        return false
+    }
+    fail BadArgs { message: "Malformed JSON arguments object" }
+}
+
+priv fn read_obj_key(b: [u8], mut at: u64) -> str fails { BadArgs } {
+    let key = parse_json_string(b, mut at)?
+    skip_ws(b, mut at)
+    if at >= b.len() || b[at] != 58u8 {
+        fail BadArgs { message: "Malformed JSON arguments object" }
+    }
+    at = at + 1u64
+    key
+}
+
+priv fn make_tool_ok(move compact_json: str) -> mcp.Tool.Result {
+    let obj = try {
+        mcp.JsonObject.parse(compact_json)?
+    } catch {
+        mcp.Error { message, .. } => return mcp.Tool.Result.error("Internal JSON error: ${message}"),
+    }
+    mcp.Tool.Result {
+        content: [.Text(move compact_json)],
+        structured: .Some(move obj),
+        status: .Ok,
+    }
+}
+
+priv fn handle_get_current_time(local_tz: str, raw: str, now_utc_sec: i64) -> mcp.Tool.Result {
+    let b: [u8] = raw
+    let at = 0u64
+    let tz_val = local_tz.clone()
+    try {
+        if expect_obj_start(b, mut at)? {
+            loop {
+                let key = read_obj_key(b, mut at)?
+                if key == "timezone" {
+                    tz_val = parse_required_string_field(b, mut at, "timezone")?
+                } else {
+                    skip_json_value(b, mut at)?
+                }
+                if !next_obj_entry(b, mut at)? {
+                    break
+                }
+            }
+        }
+    } catch {
+        BadArgs { message } => return mcp.Tool.Result.error("Error executing tool get_current_time: ${message}"),
+    }
+
+    try {
+        let json_out = run_get_current_time(tz_val, now_utc_sec)?
+        make_tool_ok(move json_out)
+    } catch {
+        ToolFail { message } => mcp.Tool.Result.error("Error executing tool get_current_time: ${message}"),
+    }
+}
+
+priv fn handle_convert_time(local_tz: str, raw: str, now_utc_sec: i64) -> mcp.Tool.Result {
+    let b: [u8] = raw
+    let at = 0u64
+    let src_tz = local_tz.clone()
+    let tgt_tz = local_tz.clone()
+    let time_opt: Option<str> = .None
+    let date_opt: Option<str> = .None
+
+    try {
+        if expect_obj_start(b, mut at)? {
+            loop {
+                let key = read_obj_key(b, mut at)?
+                if key == "source_timezone" {
+                    src_tz = parse_required_string_field(b, mut at, "source_timezone")?
+                } else if key == "target_timezone" {
+                    tgt_tz = parse_required_string_field(b, mut at, "target_timezone")?
+                } else if key == "time" {
+                    time_opt = .Some(parse_required_string_field(b, mut at, "time")?)
+                } else if key == "date" {
+                    date_opt = parse_nullable_string_field(b, mut at, "date")?
+                } else {
+                    skip_json_value(b, mut at)?
+                }
+                if !next_obj_entry(b, mut at)? {
+                    break
+                }
+            }
+        }
+    } catch {
+        BadArgs { message } => return mcp.Tool.Result.error("Error executing tool convert_time: ${message}"),
+    }
+
+    let .Some(time_val) = move time_opt else {
+        return mcp.Tool.Result.error("Error executing tool convert_time: time: Field required")
+    }
+
+    try {
+        let json_out = run_convert_time(src_tz, time_val, tgt_tz, date_opt, now_utc_sec)?
+        make_tool_ok(move json_out)
+    } catch {
+        ToolFail { message } => mcp.Tool.Result.error("Error executing tool convert_time: ${message}"),
+    }
+}
+
+priv fn add_scaled_span(total: u64, overflow: bool, part: StrictUInt, factor: u64) -> (u64, bool) {
+    if overflow || part.overflowed {
+        return (0u64, true)
+    }
+    if part.value > 400_000_000_000u64 / factor {
+        return (0u64, true)
+    }
+    let add = part.value * factor
+    if total > 400_000_000_000u64 - add {
+        return (0u64, true)
+    }
+    (total + add, false)
+}
+
+priv fn handle_get_time_ago(local_tz: str, raw: str, now_utc_sec: i64) -> mcp.Tool.Result {
+    let b: [u8] = raw
+    let at = 0u64
+    let tz_val = local_tz.clone()
+    let days = StrictUInt { value: 0u64, overflowed: false }
+    let hours = StrictUInt { value: 0u64, overflowed: false }
+    let minutes = StrictUInt { value: 0u64, overflowed: false }
+    let seconds = StrictUInt { value: 0u64, overflowed: false }
+
+    try {
+        if expect_obj_start(b, mut at)? {
+            loop {
+                let key = read_obj_key(b, mut at)?
+                if key == "timezone" {
+                    tz_val = parse_required_string_field(b, mut at, "timezone")?
+                } else if key == "days_ago" {
+                    days = parse_strict_nonneg_int(b, mut at, "days_ago")?
+                } else if key == "hours_ago" {
+                    hours = parse_strict_nonneg_int(b, mut at, "hours_ago")?
+                } else if key == "minutes_ago" {
+                    minutes = parse_strict_nonneg_int(b, mut at, "minutes_ago")?
+                } else if key == "seconds_ago" {
+                    seconds = parse_strict_nonneg_int(b, mut at, "seconds_ago")?
+                } else {
+                    skip_json_value(b, mut at)?
+                }
+                if !next_obj_entry(b, mut at)? {
+                    break
+                }
+            }
+        }
+    } catch {
+        BadArgs { message } => return mcp.Tool.Result.error("Error executing tool get_time_ago: ${message}"),
+    }
+
+    let (t1, o1) = add_scaled_span(0u64, false, days, 86_400u64)
+    let (t2, o2) = add_scaled_span(t1, o1, hours, 3_600u64)
+    let (t3, o3) = add_scaled_span(t2, o2, minutes, 60u64)
+    let (total_sec, span_ovf) = add_scaled_span(t3, o3, seconds, 1u64)
+
+    try {
+        let json_out = run_get_time_ago(tz_val, now_utc_sec, span_ovf, total_sec)?
+        make_tool_ok(move json_out)
+    } catch {
+        ToolFail { message } => mcp.Tool.Result.error("Error executing tool get_time_ago: ${message}"),
+    }
+}
+
+priv fn handle_tool_call(local_tz: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Clock } {
+    let now_utc_sec = floor_div_i64(std.sys.Clock.wall().ns, 1_000_000_000i64)
+    if call.name == "get_current_time" {
+        handle_get_current_time(local_tz, call.arguments_raw, now_utc_sec)
+    } else if call.name == "convert_time" {
+        handle_convert_time(local_tz, call.arguments_raw, now_utc_sec)
+    } else if call.name == "get_time_ago" {
+        handle_get_time_ago(local_tz, call.arguments_raw, now_utc_sec)
+    } else {
+        mcp.Tool.Result.error("Unknown tool: ${call.name}")
+    }
+}
+
+// --- Inbound lone-surrogate repair (copied from brisk-thinking so later sharing is tiny) ---
+
+priv fn hex_val(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u32())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u32())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+priv fn parse_u4_escape(raw: [u8], at: u64) -> Option<u32> {
+    if at + 6u64 > raw.len() || raw[at] != 92u8 || raw[at + 1u64] != 117u8 {
+        return .None
+    }
+    let .Some(h0) = hex_val(raw[at + 2u64]) else { return .None }
+    let .Some(h1) = hex_val(raw[at + 3u64]) else { return .None }
+    let .Some(h2) = hex_val(raw[at + 4u64]) else { return .None }
+    let .Some(h3) = hex_val(raw[at + 5u64]) else { return .None }
+    .Some((h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
+}
+
+priv fn has_surrogate_escape_hint(raw: [u8]) -> bool {
+    let n = raw.len()
+    if n < 6u64 {
+        return false
+    }
+    let i = 0u64
+    while i + 5u64 < n {
+        if raw[i] == 92u8 && raw[i + 1u64] == 117u8 {
+            let c = raw[i + 2u64]
+            if c == 100u8 || c == 68u8 {
+                return true
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn repair_lone_surrogates(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let in_str = false
+    let i = 0u64
+    while i < n {
+        let b = raw[i]
+        if !in_str {
+            if b == 34u8 {
+                in_str = true
+            }
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 34u8 {
+            in_str = false
+            out.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 92u8 {
+            if parse_u4_escape(raw, i) is .Some(cp) {
+                if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
+                    if parse_u4_escape(raw, i + 6u64) is .Some(lo) {
+                        if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                            out.push_bytes(raw[i..i + 12u64])
+                            i = i + 12u64
+                            continue
+                        }
+                    }
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                } else if cp >= 0xDC00u32 && cp <= 0xDFFFu32 {
+                    out.push_str("\\ufffd")
+                    i = i + 6u64
+                    continue
+                }
+            }
+            out.push_byte(b)
+            if i + 1u64 < n {
+                out.push_byte(raw[i + 1u64])
+                i = i + 2u64
+            } else {
+                i = i + 1u64
+            }
+            continue
+        }
+        out.push_byte(b)
+        i = i + 1u64
+    }
+    out
+}
+
+/// Write every queued outbound JSON-RPC message to stdout.
+/// Any failed write to stdout means the client is gone (quiet exit 0), except WouldBlock
+/// which remains a transport error (message + non-zero exit).
+priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let items = session.take_outbound()
+    for msg in move items {
+        let frame = msg.bytes
+        frame.push_byte(10u8)
+        try {
+            std.sys.Stdio.write_out_no_sigpipe(frame.view_of())?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .WouldBlock {
+                    fail std.sys.IoError { kind: kind, path: move path }
+                }
+                fail std.sys.IoError { kind: .BrokenPipe, path: move path }
+            }
+        }
+    }
+}
+
+priv fn dispatch_line(local_tz: str, mut session: mcp.Session, raw_line: [u8]) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let end = raw_line.len()
+    if end > 0u64 && raw_line[end - 1u64] == 13u8 {
+        end = end - 1u64
+    }
+    if end == 0u64 {
+        return
+    }
+    let slice = raw_line[0u64..end]
+    let ev: Option<mcp.Event> = if slice.len() > session.max_message_bytes() {
+        session.reject_oversized()
+        Option.None
+    } else if has_surrogate_escape_hint(slice) {
+        let repaired = repair_lone_surrogates(slice)
+        session.feed(repaired.view_of())
+    } else {
+        session.feed(slice)
+    }
+    if ev is .Some(event) {
+        match event {
+            .CallTool { call } => {
+                let result = handle_tool_call(local_tz, call)
+                let _ = session.reply_tool(call.id, move result)
+            }
+            _ => {}
+        }
+    }
+    flush_outbound(mut session)?
+}
+
+// --- CLI parsing ---
+
+priv enum CliAction {
+    Version,
+    Run { local_tz_override: Option<str> },
+    Error { message: str },
+}
+
+priv fn validate_transport(val: str) -> Option<str> {
+    if val == "stdio" {
+        .None
+    } else if val == "streamable-http" {
+        .Some("HTTP transport (streamable-http) is not supported by brisk-time; use stdio.")
+    } else if val.trim().is_empty() {
+        .Some("--transport needs a value: stdio. ${USAGE}")
+    } else {
+        .Some("Unknown transport '${val}': only stdio is supported. ${USAGE}")
+    }
+}
+
+priv fn parse_cli_args(args: [str]) -> CliAction {
+    let show_version = false
+    let seen_transport = false
+    let local_tz_override: Option<str> = .None
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--version" || arg == "-V" {
+            if show_version {
+                return .Error { message: "Repeated option '${arg}'. ${USAGE}" }
+            }
+            show_version = true
+            i = i + 1u64
+        } else if arg == "--transport" {
+            if i + 1u64 >= args.len() {
+                return .Error { message: "--transport needs a value: stdio. ${USAGE}" }
+            }
+            if validate_transport(args[i + 1u64]) is .Some(msg) {
+                return .Error { message: move msg }
+            }
+            seen_transport = true
+            i = i + 2u64
+        } else if arg.starts_with("--transport=") {
+            let val = arg[12u64..arg.len()]
+            if validate_transport(val) is .Some(msg) {
+                return .Error { message: move msg }
+            }
+            seen_transport = true
+            i = i + 1u64
+        } else if arg == "--local-timezone" {
+            if i + 1u64 >= args.len() {
+                return .Error { message: "--local-timezone needs a value. ${USAGE}" }
+            }
+            local_tz_override = .Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else if arg.starts_with("--local-timezone=") {
+            let val = arg[17u64..arg.len()]
+            local_tz_override = .Some(val.clone())
+            i = i + 1u64
+        } else {
+            return .Error { message: "Unknown option '${arg}'. ${USAGE}" }
+        }
+    }
+    if show_version {
+        if seen_transport || (local_tz_override is .Some(_)) {
+            return .Error { message: "'--version' cannot be combined with other options. ${USAGE}" }
+        }
+        return .Version
+    }
+    .Run { local_tz_override: move local_tz_override }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    let local_tz_override = match parse_cli_args(args.view_of()) {
+        .Version => {
+            write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-time ${COMPAT_OFFICIAL_VERSION})")
+            return 0u8
+        }
+        .Error { message } => {
+            warn_stderr(message)
+            return 1u8
+        }
+        .Run { local_tz_override } => local_tz_override,
+    }
+
+    let local_tz = match move local_tz_override {
+        .Some(tz_name) => {
+            if tz_name.len() == 0u64 {
+                // Match server.py: `if local_timezone:` treats empty string as omitted.
+                if std.os.target() is .Windows {
+                    provide { WinTz } { detect_local_timezone_windows() }
+                } else {
+                    detect_local_timezone_posix()
+                }
+            } else if find_zone_id(tz_name) is .Some(_) {
+                move tz_name
+            } else {
+                let q = python_repr_str(tz_name)
+                warn_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name")
+                return 1u8
+            }
+        }
+        .None => {
+            if std.os.target() is .Windows {
+                provide { WinTz } { detect_local_timezone_windows() }
+            } else {
+                detect_local_timezone_posix()
+            }
+        }
+    }
+
+    let session_opt: Option<mcp.Session> = try {
+        let catalog = build_catalog(local_tz)?
+        let base_cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+        let cfg = mcp.Session.Config { max_message_bytes: MAX_INBOUND_BYTES, ..base_cfg }
+        Option.Some(mcp.Session.new(move cfg, move catalog)?)
+    } catch {
+        mcp.Error { message, .. } => {
+            warn_stderr("MCP error: ${message}")
+            Option.None
+        }
+    }
+    let .Some(session) = move session_opt else {
+        return 1u8
+    }
+
+    // Write nothing to stderr on a healthy piped start (avoids blocking on a full unread pipe).
+    if std.sys.Stdio.is_tty(2i32) {
+        warn_stderr("${SERVER_NAME} ${SERVER_VERSION} running on stdio")
+    }
+
+    let max_buf = MAX_INBOUND_BYTES + 2u64
+    let pending = std.bytes.Bytes.with_capacity(8192u64)
+    let chunk = std.bytes.Bytes.with_capacity(8192u64)
+    let oversized_line = false
+
+    try {
+        loop {
+            chunk.clear()
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0u64 {
+                if oversized_line {
+                    session.reject_oversized()
+                    flush_outbound(mut session)?
+                } else if pending.len() > 0u64 {
+                    dispatch_line(local_tz, mut session, pending.view_of())?
+                }
+                break
+            }
+            let data = chunk.view_of()
+            let start = 0u64
+            let i = 0u64
+            while i < data.len() {
+                if data[i] == 10u8 {
+                    if oversized_line {
+                        session.reject_oversized()
+                        flush_outbound(mut session)?
+                        oversized_line = false
+                        pending.clear()
+                    } else if pending.len() == 0u64 {
+                        dispatch_line(local_tz, mut session, data[start..i])?
+                    } else {
+                        if pending.len() + (i - start) > max_buf {
+                            session.reject_oversized()
+                            flush_outbound(mut session)?
+                            pending.clear()
+                        } else {
+                            pending.push_bytes(data[start..i])
+                            dispatch_line(local_tz, mut session, pending.view_of())?
+                            pending.clear()
+                        }
+                    }
+                    start = i + 1u64
+                }
+                i = i + 1u64
+            }
+            if start < data.len() {
+                let rem = data.len() - start
+                if oversized_line || pending.len() + rem > max_buf {
+                    oversized_line = true
+                    pending.clear()
+                } else {
+                    pending.push_bytes(data[start..data.len()])
+                }
+            }
+        }
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .BrokenPipe {
+                0u8
+            } else {
+                warn_stderr("Transport error: ${kind.message()}")
+                1u8
+            }
+        }
+    }
+}

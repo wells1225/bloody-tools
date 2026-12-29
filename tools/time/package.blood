@@ -1,0 +1,14 @@
+Package {
+    name: "brisk_time"
+    version: "0.1.0"
+    entry: "brisk_time.main"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "GetDynamicTimeZoneInformation"
+        ]
+    }
+}

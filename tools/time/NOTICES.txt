@@ -1,0 +1,97 @@
+Third-party notices for brisk-time
+
+1. Blood standard library and first-party packages (jsonrpc, mcp)
+   Source: https://github.com/anomalyco/blood (v0.0.23)
+   Copyright (c) 2026 Anomaly
+   License: MIT License
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. musl libc (statically linked into Linux x86-64 musl binaries only)
+   Source: https://musl.libc.org/
+   Copyright (c) 2005-2020 Rich Felker, et al.
+   License: MIT License (same terms as Section 1 above)
+
+3. mcp-server-time (version 2026.12.25)
+   Source: https://github.com/modelcontextprotocol/servers/tree/main/src/time
+   brisk-time is made for Brisk and implements the MCP tool names, descriptions,
+   input and output schemas, annotations, error texts, and timezone conversion
+   behavior specified by mcp-server-time 2026.12.25. Tool and schema description
+   strings are copied from the upstream server.
+   Copyright (c) 2024-2026 Model Context Protocol a Series of LF Projects, LLC.
+   License: MIT License (same terms as Section 1 above)
+
+4. IANA Time Zone Database (release 2026f, sourced via PyPI tzdata 2026.6)
+   Source: https://www.iana.org/time-zones
+   Status: Public domain.
+   The PyPI tzdata packaging wrapper (Copyright (c) 2020 Paul Ganssle (Google),
+   Copyright (c) 2026 Stan Ulbrych) is licensed under the Apache License,
+   Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the underlying
+   IANA time zone data files embedded in tools/time/tzdata_gen.blood are in the
+   public domain.
+
+5. tzlocal (version 5.4.5, windows_tz.win_tz Windows-to-IANA mapping)
+   Source: https://github.com/regebro/tzlocal
+   Copyright 2011-2017 Lennart Regebro
+   License: MIT License (same terms as Section 1 above)
+
+6. Unicode CLDR (windowsZones.xml mapping, carried via tzlocal windows_tz.win_tz)
+   Source: https://unicode.org/cldr/
+   Copyright (c) 1991-2026 Unicode, Inc.
+   License: Unicode License V3
+
+   UNICODE LICENSE V3
+
+   COPYRIGHT AND PERMISSION NOTICE
+
+   Copyright (c) 1991-2026 Unicode, Inc.
+
+   NOTICE TO USER: Carefully read the following legal agreement. BY
+   DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+   SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+   TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+   DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+   Permission is hereby granted, free of charge, to any person obtaining a
+   copy of data files and any associated documentation (the "Data Files") or
+   software and any associated documentation (the "Software") to deal in the
+   Data Files or Software without restriction, including without limitation the
+   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+   sell copies of the Data Files or Software, and to permit persons to whom the
+   Data Files or Software are furnished to do so, provided that either (a)
+   this copyright and permission notice appear with all copies of the Data
+   Files or Software, or (b) this copyright and permission notice appear in
+   associated Documentation.
+
+   THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+   THIRD PARTY RIGHTS.
+
+   IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+   BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+   OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+   WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+   ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+   FILES OR SOFTWARE.
+
+   Except as contained in this notice, the name of a copyright holder shall
+   not be used in advertising or otherwise to promote the sale, use or other
+   dealings in these Data Files or Software without prior written
+   authorization of the copyright holder.

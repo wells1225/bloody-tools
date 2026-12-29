@@ -1,0 +1,1065 @@
+/// Embedded IANA timezone lookup, POSIX TZ footer evaluation, calendar arithmetic,
+/// is_dst matching mcp-server-time 2026.12.25, and JSON request/response helpers.
+namespace brisk_time
+
+pub const MIN_VALID_SEC: i64 = -62_135_596_800i64   // 0001-01-01T00:00:00
+pub const MAX_VALID_SEC: i64 = 253_402_300_799i64   // 9999-12-31T23:59:59
+priv const I64_MIN_SENTINEL: i64 = -9_000_000_000_000_000_000i64
+priv const I64_MAX_SENTINEL: i64 = 9_000_000_000_000_000_000i64
+priv const NEIGHBOUR_SEARCH_DAYS: i64 = 366i64
+
+pub struct Period {
+    pub off: i32,
+    pub dst: i32,
+}
+
+pub struct Segment {
+    pub start: i64,
+    pub end: i64,
+    pub off: i32,
+    pub dst: i32,
+}
+
+pub struct CivilDate {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+pub struct ParsedTime {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub microsecond: u32,
+}
+
+pub struct WallMatch {
+    pub utc_sec: i64,
+    pub off: i32,
+    pub dst: i32,
+}
+
+pub enum WallResolve {
+    RangeError,
+    Skipped,
+    Single { first: WallMatch },
+    Ambiguous { first: WallMatch, second: WallMatch },
+}
+
+pub struct ToolFail {
+    pub message: str,
+}
+
+// --- Little-endian readers over read-only .rodata slices ---
+
+priv fn rd_u16_le(buf: [u8], at: u64) -> u16 {
+    buf[at].to_u16() | (buf[at + 1u64].to_u16() << 8u16)
+}
+
+priv fn rd_u32_le(buf: [u8], at: u64) -> u32 {
+    buf[at].to_u32()
+        | (buf[at + 1u64].to_u32() << 8u32)
+        | (buf[at + 2u64].to_u32() << 16u32)
+        | (buf[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn rd_i32_le(buf: [u8], at: u64) -> i32 {
+    rd_u32_le(buf, at).to_i32()
+}
+
+priv fn rd_i64_le(buf: [u8], at: u64) -> i64 {
+    let lo = rd_u32_le(buf, at).to_u64()
+    let hi = rd_u32_le(buf, at + 4u64).to_u64()
+    (lo | (hi << 32u64)).to_i64()
+}
+
+// --- Binary search over sorted .rodata tables ---
+
+pub fn find_zone_id(name: str) -> Option<u16> {
+    let lo = 0u64
+    let hi = TZ_COUNT
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        match std.bytes.cmp(TZ_NAMES[mid], name) {
+            .Less => lo = mid + 1u64,
+            .Greater => hi = mid,
+            .Equal => return .Some(TZ_ZONE_IDS[mid]),
+        }
+    }
+    .None
+}
+
+pub fn find_win_tz(key_name: str) -> Option<str> {
+    let lo = 0u64
+    let hi = WIN_TZ_COUNT
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        match std.bytes.cmp(WIN_TZ_NAMES[mid], key_name) {
+            .Less => lo = mid + 1u64,
+            .Greater => hi = mid,
+            .Equal => return .Some(WIN_TZ_IANA[mid].clone()),
+        }
+    }
+    .None
+}
+
+// --- Calendar and Euclidean integer arithmetic ---
+
+pub fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+pub fn floor_mod_i64(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0i64 { r + b } else { r }
+}
+
+pub fn is_leap_year(y: i32) -> bool {
+    (y % 4i32 == 0i32) && ((y % 100i32 != 0i32) || (y % 400i32 == 0i32))
+}
+
+pub fn days_in_month(y: i32, m: u8) -> u8 {
+    if m == 2u8 {
+        if is_leap_year(y) { 29u8 } else { 28u8 }
+    } else if m == 4u8 || m == 6u8 || m == 9u8 || m == 11u8 {
+        30u8
+    } else {
+        31u8
+    }
+}
+
+pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = year.to_i64() - (if month <= 2u8 { 1i64 } else { 0i64 })
+    let era = floor_div_i64(y, 400i64)
+    let yoe = y - era * 400i64
+    let m_adj = if month > 2u8 { month.to_i64() - 3i64 } else { month.to_i64() + 9i64 }
+    let doy = (153i64 * m_adj + 2i64) / 5i64 + day.to_i64() - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146_097i64 + doe - 719_468i64
+}
+
+pub fn civil_from_days(days_since_epoch: i64) -> CivilDate {
+    let z = days_since_epoch + 719_468i64
+    let era = floor_div_i64(z, 146_097i64)
+    let doe = z - era * 146_097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36_524i64 - doe / 146_096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let y_final = y + (if m <= 2i64 { 1i64 } else { 0i64 })
+    CivilDate {
+        year: y_final.to_i32(),
+        month: m.to_u8(),
+        day: d.to_u8(),
+    }
+}
+
+pub fn weekday_name(days_since_epoch: i64) -> str {
+    let dow = floor_mod_i64(days_since_epoch + 4i64, 7i64)
+    if dow == 0i64 {
+        "Sunday"
+    } else if dow == 1i64 {
+        "Monday"
+    } else if dow == 2i64 {
+        "Tuesday"
+    } else if dow == 3i64 {
+        "Wednesday"
+    } else if dow == 4i64 {
+        "Thursday"
+    } else if dow == 5i64 {
+        "Friday"
+    } else {
+        "Saturday"
+    }
+}
+
+// --- TZif table and POSIX footer evaluation ---
+
+priv fn read_period_type(type_id: u16) -> Period {
+    let at = type_id.to_u64() * 8u64
+    Period {
+        off: rd_i32_le(PERIOD_TYPES, at),
+        dst: rd_i32_le(PERIOD_TYPES, at + 4u64),
+    }
+}
+
+priv fn read_trans_time(idx: u64) -> i64 {
+    rd_i64_le(TRANS_BLOB, idx * 10u64)
+}
+
+priv fn read_trans_type(idx: u64) -> u16 {
+    rd_u16_le(TRANS_BLOB, idx * 10u64 + 8u64)
+}
+
+priv fn mwd_wall_sec(year: i32, month: u8, week: u8, weekday: u8, time_sec: i32) -> i64 {
+    let first = days_from_civil(year, month, 1u8)
+    let dow0 = floor_mod_i64(first + 4i64, 7i64)
+    let delta = floor_mod_i64(weekday.to_i64() - dow0, 7i64)
+    let day = 1i64 + delta + (week.to_i64() - 1i64) * 7i64
+    let dim = days_in_month(year, month).to_i64()
+    if week == 5u8 && day > dim {
+        day = day - 7i64
+    }
+    days_from_civil(year, month, day.to_u8()) * 86_400i64 + time_sec.to_i64()
+}
+
+/// Evaluate the POSIX TZ footer rule at `utc_sec`, returning the exact segment `[start, end)`
+/// with constant `(off, dst)` clamped below by `min_start`.
+priv fn eval_footer_segment(rule_id: u16, utc_sec: i64, min_start: i64) -> Segment {
+    let base = rule_id.to_u64() * 28u64
+    let std_off = rd_i32_le(FOOTER_RULES, base)
+    let has_dst = FOOTER_RULES[base + 20u64]
+    if has_dst == 0u8 {
+        return Segment {
+            start: min_start,
+            end: I64_MAX_SENTINEL,
+            off: std_off,
+            dst: 0i32,
+        }
+    }
+    let dst_off = rd_i32_le(FOOTER_RULES, base + 4u64)
+    let dst_save = rd_i32_le(FOOTER_RULES, base + 8u64)
+    let st_sec = rd_i32_le(FOOTER_RULES, base + 12u64)
+    let et_sec = rd_i32_le(FOOTER_RULES, base + 16u64)
+    let sm = FOOTER_RULES[base + 21u64]
+    let sw = FOOTER_RULES[base + 22u64]
+    let sd = FOOTER_RULES[base + 23u64]
+    let em = FOOTER_RULES[base + 24u64]
+    let ew = FOOTER_RULES[base + 25u64]
+    let ed = FOOTER_RULES[base + 26u64]
+
+    let y_center = civil_from_days(floor_div_i64(utc_sec, 86_400i64)).year
+    // Gather the 6 transitions across y_center - 1, y_center, y_center + 1 and find
+    // the tightest bracket [prev_t, next_t) around utc_sec.
+    let best_prev_t = I64_MIN_SENTINEL
+    let best_prev_dst = false
+    let best_next_t = I64_MAX_SENTINEL
+
+    let dy = -1i32
+    while dy <= 1i32 {
+        let y = y_center + dy
+        let s_utc = mwd_wall_sec(y, sm, sw, sd, st_sec) - std_off.to_i64()
+        let e_utc = mwd_wall_sec(y, em, ew, ed, et_sec) - dst_off.to_i64()
+        if s_utc <= utc_sec {
+            if s_utc > best_prev_t {
+                best_prev_t = s_utc
+                best_prev_dst = true
+            }
+        } else if s_utc < best_next_t {
+            best_next_t = s_utc
+        }
+        if e_utc <= utc_sec {
+            if e_utc > best_prev_t {
+                best_prev_t = e_utc
+                best_prev_dst = false
+            }
+        } else if e_utc < best_next_t {
+            best_next_t = e_utc
+        }
+        dy = dy + 1i32
+    }
+
+    let seg_start = if best_prev_t < min_start { min_start } else { best_prev_t }
+    if best_prev_dst {
+        Segment {
+            start: seg_start,
+            end: best_next_t,
+            off: dst_off,
+            dst: dst_save,
+        }
+    } else {
+        Segment {
+            start: seg_start,
+            end: best_next_t,
+            off: std_off,
+            dst: 0i32,
+        }
+    }
+}
+
+/// Resolve the exact UTC segment `[start, end)` containing `utc_sec` for `zone_id`.
+pub fn resolve_utc_segment(zone_id: u16, utc_sec: i64) -> Segment {
+    let m_at = zone_id.to_u64() * 10u64
+    let trans_start = rd_u32_le(ZONE_META, m_at).to_u64()
+    let trans_count = rd_u16_le(ZONE_META, m_at + 4u64).to_u64()
+    let init_type_id = rd_u16_le(ZONE_META, m_at + 6u64)
+    let footer_rule_id = rd_u16_le(ZONE_META, m_at + 8u64)
+
+    if trans_count == 0u64 {
+        return eval_footer_segment(footer_rule_id, utc_sec, I64_MIN_SENTINEL)
+    }
+
+    let first_t = read_trans_time(trans_start)
+    if utc_sec < first_t {
+        let p = read_period_type(init_type_id)
+        return Segment {
+            start: I64_MIN_SENTINEL,
+            end: first_t,
+            off: p.off,
+            dst: p.dst,
+        }
+    }
+
+    let last_t = read_trans_time(trans_start + trans_count - 1u64)
+    if utc_sec >= last_t {
+        return eval_footer_segment(footer_rule_id, utc_sec, last_t)
+    }
+
+    // Binary search for largest idx in 0..trans_count-1 with trans_time(idx) <= utc_sec.
+    let lo = 0u64
+    let hi = trans_count - 1u64
+    while lo + 1u64 < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if read_trans_time(trans_start + mid) <= utc_sec {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let seg_start = read_trans_time(trans_start + lo)
+    let seg_end = read_trans_time(trans_start + lo + 1u64)
+    let p = read_period_type(read_trans_type(trans_start + lo))
+    Segment {
+        start: seg_start,
+        end: seg_end,
+        off: p.off,
+        dst: p.dst,
+    }
+}
+
+pub fn resolve_utc(zone_id: u16, utc_sec: i64) -> Period {
+    let seg = resolve_utc_segment(zone_id, utc_sec)
+    Period { off: seg.off, dst: seg.dst }
+}
+
+/// Exact match to server.py:neighbouring_period(at, direction), accelerated by jumping
+/// directly past the current constant segment to the first daily step outside it.
+priv fn neighbouring_period(zone_id: u16, utc_sec: i64, here: Segment, dir: i64) -> Option<Period> {
+    let max_span = NEIGHBOUR_SEARCH_DAYS * 86_400i64
+    let start_day = 1i64
+    if dir < 0i64 {
+        if here.start <= I64_MIN_SENTINEL + 86_400i64 {
+            return .None
+        }
+        let dist = utc_sec - here.start
+        if dist >= max_span {
+            return .None
+        }
+        start_day = dist / 86_400i64 + 1i64
+    } else {
+        if here.end >= I64_MAX_SENTINEL - 86_400i64 {
+            return .None
+        }
+        let dist = here.end - utc_sec
+        if dist > max_span {
+            return .None
+        }
+        start_day = (dist + 86_399i64) / 86_400i64
+        if start_day < 1i64 {
+            start_day = 1i64
+        }
+    }
+
+    let day = start_day
+    while day <= NEIGHBOUR_SEARCH_DAYS {
+        let cand = utc_sec + dir * day * 86_400i64
+        if cand < MIN_VALID_SEC || cand > MAX_VALID_SEC {
+            return .None
+        }
+        let seg = resolve_utc_segment(zone_id, cand)
+        let local = cand + seg.off.to_i64()
+        if local < MIN_VALID_SEC || local > MAX_VALID_SEC {
+            return .None
+        }
+        if seg.off != here.off || seg.dst != here.dst {
+            return .Some(Period { off: seg.off, dst: seg.dst })
+        }
+        // Still same (off, dst) in a consecutive segment: jump to end of this segment.
+        if dir < 0i64 {
+            if seg.start <= I64_MIN_SENTINEL + 86_400i64 {
+                return .None
+            }
+            let d2 = (utc_sec - seg.start) / 86_400i64 + 1i64
+            if d2 > day { day = d2 } else { day = day + 1i64 }
+        } else {
+            if seg.end >= I64_MAX_SENTINEL - 86_400i64 {
+                return .None
+            }
+            let d2 = (seg.end - utc_sec + 86_399i64) / 86_400i64
+            if d2 > day { day = d2 } else { day = day + 1i64 }
+        }
+    }
+    .None
+}
+
+/// Exact match to server.py:is_dst(at), handling negative-DST zones (Dublin, Casablanca,
+/// El_Aaiun, Windhoek, Vilnius 1998, Pyongyang 2018, and historical WWII periods).
+pub fn is_dst_at(zone_id: u16, utc_sec: i64) -> bool {
+    let here = resolve_utc_segment(zone_id, utc_sec)
+    if here.dst > 0i32 {
+        return true
+    }
+
+    let prev = neighbouring_period(zone_id, utc_sec, here, -1i64)
+    let next = neighbouring_period(zone_id, utc_sec, here, 1i64)
+
+    if here.dst < 0i32 {
+        let standard = here.off - here.dst
+        if prev is .Some(p) {
+            if p.off == standard {
+                return false
+            }
+        }
+        if next is .Some(n) {
+            if n.off == standard {
+                return false
+            }
+        }
+        return true
+    }
+
+    // here.dst == 0
+    let .Some(p) = prev else { return false }
+    let .Some(n) = next else { return false }
+    if p.off >= here.off || n.off >= here.off {
+        return false
+    }
+    let p_match = (p.dst < 0i32) && ((p.off - p.dst) == here.off)
+    let n_match = (n.dst < 0i32) && ((n.off - n.dst) == here.off)
+    p_match || n_match
+}
+
+/// Resolve a naive local wall-clock instant `wall_sec` in `source_zone_id` and validate
+/// range against UTC and `target_zone_id`, matching server.py:convert_time().
+pub fn resolve_local_wall(source_zone_id: u16, target_zone_id: u16, wall_sec: i64) -> WallResolve {
+    let scan_lo = wall_sec - 86_400i64
+    let scan_hi = wall_sec + 86_400i64
+
+    let matches: Vec<WallMatch> = []
+    let t = scan_lo
+    let gap_before_off = 0i32
+    let have_gap_off = false
+    let prev_off = 0i32
+    let have_prev = false
+
+    while t <= scan_hi {
+        let seg = resolve_utc_segment(source_zone_id, t)
+        let cand_u = wall_sec - seg.off.to_i64()
+        if cand_u >= seg.start && cand_u < seg.end {
+            matches.push(WallMatch {
+                utc_sec: cand_u,
+                off: seg.off,
+                dst: seg.dst,
+            })
+        } else if have_prev && !have_gap_off {
+            // Check if wall_sec fell in the skipped gap at seg.start:
+            // wall_sec >= seg.start + prev_off && wall_sec < seg.start + seg.off
+            if wall_sec >= seg.start + prev_off.to_i64() && wall_sec < seg.start + seg.off.to_i64() {
+                gap_before_off = prev_off
+                have_gap_off = true
+            }
+        }
+        prev_off = seg.off
+        have_prev = true
+        if seg.end > scan_hi || seg.end >= I64_MAX_SENTINEL {
+            break
+        }
+        t = seg.end
+    }
+
+    if matches.len() == 0u64 {
+        // server.py checks year 1..9999 overflow on fold=0 before checking skipped round-trip.
+        let off_use = if have_gap_off { gap_before_off } else { prev_off }
+        let u0 = wall_sec - off_use.to_i64()
+        if u0 < MIN_VALID_SEC || u0 > MAX_VALID_SEC {
+            return .RangeError
+        }
+        let tp = resolve_utc(target_zone_id, u0)
+        let t_local = u0 + tp.off.to_i64()
+        if t_local < MIN_VALID_SEC || t_local > MAX_VALID_SEC {
+            return .RangeError
+        }
+        return .Skipped
+    }
+
+    let first = matches[0u64]
+    if first.utc_sec < MIN_VALID_SEC || first.utc_sec > MAX_VALID_SEC {
+        return .RangeError
+    }
+    let tp0 = resolve_utc(target_zone_id, first.utc_sec)
+    let t0_local = first.utc_sec + tp0.off.to_i64()
+    if t0_local < MIN_VALID_SEC || t0_local > MAX_VALID_SEC {
+        return .RangeError
+    }
+
+    if matches.len() >= 2u64 {
+        let second = matches[matches.len() - 1u64]
+        if second.off != first.off {
+            if second.utc_sec < MIN_VALID_SEC || second.utc_sec > MAX_VALID_SEC {
+                return .RangeError
+            }
+            let tp1 = resolve_utc(target_zone_id, second.utc_sec)
+            let t1_local = second.utc_sec + tp1.off.to_i64()
+            if t1_local < MIN_VALID_SEC || t1_local > MAX_VALID_SEC {
+                return .RangeError
+            }
+            return .Ambiguous { first: first, second: second }
+        }
+    }
+
+    .Single { first: first }
+}
+
+// --- Parsing and formatting matching server.py ---
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn parse_1_or_2_digits(bytes: [u8], mut at: u64) -> Option<u8> {
+    if at >= bytes.len() || !is_ascii_digit(bytes[at]) {
+        return .None
+    }
+    let v = (bytes[at] - 48u8).to_u32()
+    at = at + 1u64
+    if at < bytes.len() && is_ascii_digit(bytes[at]) {
+        v = v * 10u32 + (bytes[at] - 48u8).to_u32()
+        at = at + 1u64
+    }
+    .Some(v.to_u8())
+}
+
+/// Exact match to server.py:parse_time (`%H:%M`, `%H:%M:%S`, `%H:%M:%S.%f`).
+pub fn parse_time_str(s: str) -> ParsedTime fails { ToolFail } {
+    let b: [u8] = s
+    let n = b.len()
+    let at = 0u64
+
+    let .Some(h) = parse_1_or_2_digits(b, mut at) else {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    if h > 23u8 || at >= n || b[at] != 58u8 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    at = at + 1u64
+
+    let .Some(m) = parse_1_or_2_digits(b, mut at) else {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    if m > 59u8 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+
+    if at == n {
+        return ParsedTime { hour: h, minute: m, second: 0u8, microsecond: 0u32 }
+    }
+
+    if b[at] != 58u8 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    at = at + 1u64
+
+    let .Some(sec) = parse_1_or_2_digits(b, mut at) else {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    if sec > 59u8 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+
+    if at == n {
+        return ParsedTime { hour: h, minute: m, second: sec, microsecond: 0u32 }
+    }
+
+    if b[at] != 46u8 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    at = at + 1u64
+
+    let rem = n - at
+    if rem < 1u64 || rem > 6u64 {
+        fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+    }
+    let us = 0u32
+    let digits = 0u64
+    while at < n {
+        if !is_ascii_digit(b[at]) {
+            fail ToolFail { message: "Invalid time format. Expected HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits) [24-hour format]" }
+        }
+        us = us * 10u32 + (b[at] - 48u8).to_u32()
+        at = at + 1u64
+        digits = digits + 1u64
+    }
+    while digits < 6u64 {
+        us = us * 10u32
+        digits = digits + 1u64
+    }
+
+    ParsedTime { hour: h, minute: m, second: sec, microsecond: us }
+}
+
+/// Exact match to server.py:parse_date (`YYYY-MM-DD`, years 0001..9999).
+pub fn parse_date_str(s: str) -> CivilDate fails { ToolFail } {
+    let b: [u8] = s
+    if b.len() == 10u64 && b[4u64] == 45u8 && b[7u64] == 45u8
+        && is_ascii_digit(b[0u64]) && is_ascii_digit(b[1u64]) && is_ascii_digit(b[2u64]) && is_ascii_digit(b[3u64])
+        && is_ascii_digit(b[5u64]) && is_ascii_digit(b[6u64])
+        && is_ascii_digit(b[8u64]) && is_ascii_digit(b[9u64])
+    {
+        let y = ((b[0u64] - 48u8).to_i32() * 1000i32)
+            + ((b[1u64] - 48u8).to_i32() * 100i32)
+            + ((b[2u64] - 48u8).to_i32() * 10i32)
+            + (b[3u64] - 48u8).to_i32()
+        let m = (b[5u64] - 48u8) * 10u8 + (b[6u64] - 48u8)
+        let d = (b[8u64] - 48u8) * 10u8 + (b[9u64] - 48u8)
+        if y >= 1i32 && y <= 9999i32 && m >= 1u8 && m <= 12u8 && d >= 1u8 && d <= days_in_month(y, m) {
+            return CivilDate { year: y, month: m, day: d }
+        }
+    }
+    let quoted = python_repr_str(s)
+    fail ToolFail { message: "Invalid date: ${quoted} is not a calendar date. Expected YYYY-MM-DD" }
+}
+
+/// Match Python 3 `repr(s)` quoting and ASCII escapes for error messages.
+pub fn python_repr_str(s: str) -> str {
+    let b: [u8] = s
+    let has_sq = false
+    let has_dq = false
+    let i = 0u64
+    while i < b.len() {
+        if b[i] == 39u8 { has_sq = true }
+        else if b[i] == 34u8 { has_dq = true }
+        i = i + 1u64
+    }
+    let quote = if has_sq && !has_dq { 34u8 } else { 39u8 }
+
+    let out = std.bytes.Bytes.with_capacity(b.len() + 8u64)
+    out.push_byte(quote)
+    let j = 0u64
+    while j < b.len() {
+        let c = b[j]
+        if c == 92u8 {
+            out.push_str("\\\\")
+        } else if c == quote {
+            out.push_byte(92u8)
+            out.push_byte(quote)
+        } else if c == 9u8 {
+            out.push_str("\\t")
+        } else if c == 10u8 {
+            out.push_str("\\n")
+        } else if c == 13u8 {
+            out.push_str("\\r")
+        } else if c < 32u8 || c == 127u8 {
+            out.push_str("\\x")
+            push_hex_byte_lower(mut out, c)
+        } else {
+            out.push_byte(c)
+        }
+        j = j + 1u64
+    }
+    out.push_byte(quote)
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "''",
+    }
+}
+
+priv fn push_hex_byte_lower(mut out: std.bytes.Bytes, v: u8) {
+    let hi = (v >> 4u8) & 15u8
+    let lo = v & 15u8
+    out.push_byte(if hi < 10u8 { 48u8 + hi } else { 87u8 + hi })
+    out.push_byte(if lo < 10u8 { 48u8 + lo } else { 87u8 + lo })
+}
+
+priv fn push_2d(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(48u8 + ((v / 10u32) % 10u32).to_u8())
+    out.push_byte(48u8 + (v % 10u32).to_u8())
+}
+
+priv fn push_3d(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(48u8 + ((v / 100u32) % 10u32).to_u8())
+    out.push_byte(48u8 + ((v / 10u32) % 10u32).to_u8())
+    out.push_byte(48u8 + (v % 10u32).to_u8())
+}
+
+priv fn push_4d(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(48u8 + ((v / 1000u32) % 10u32).to_u8())
+    out.push_byte(48u8 + ((v / 100u32) % 10u32).to_u8())
+    out.push_byte(48u8 + ((v / 10u32) % 10u32).to_u8())
+    out.push_byte(48u8 + (v % 10u32).to_u8())
+}
+
+priv fn push_6d(mut out: std.bytes.Bytes, v: u32) {
+    push_3d(mut out, v / 1000u32)
+    push_3d(mut out, v % 1000u32)
+}
+
+pub fn format_date_iso(d: CivilDate) -> str {
+    let out = std.bytes.Bytes.with_capacity(10u64)
+    push_4d(mut out, d.year.to_u32())
+    out.push_byte(45u8)
+    push_2d(mut out, d.month.to_u32())
+    out.push_byte(45u8)
+    push_2d(mut out, d.day.to_u32())
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "0001-01-01",
+    }
+}
+
+/// Exact match to server.py:iso_timestamp(at).
+pub fn format_iso_timestamp(local_sec: i64, us: u32, off_sec: i32) -> str {
+    let days = floor_div_i64(local_sec, 86_400i64)
+    let rem = floor_mod_i64(local_sec, 86_400i64)
+    let d = civil_from_days(days)
+    let hh = (rem / 3600i64).to_u32()
+    let mm = ((rem % 3600i64) / 60i64).to_u32()
+    let ss = (rem % 60i64).to_u32()
+
+    let out = std.bytes.Bytes.with_capacity(36u64)
+    push_4d(mut out, d.year.to_u32())
+    out.push_byte(45u8)
+    push_2d(mut out, d.month.to_u32())
+    out.push_byte(45u8)
+    push_2d(mut out, d.day.to_u32())
+    out.push_byte(84u8) // 'T'
+    push_2d(mut out, hh)
+    out.push_byte(58u8) // ':'
+    push_2d(mut out, mm)
+    out.push_byte(58u8)
+    push_2d(mut out, ss)
+
+    if us != 0u32 {
+        out.push_byte(46u8) // '.'
+        if us % 1000u32 == 0u32 {
+            push_3d(mut out, us / 1000u32)
+        } else {
+            push_6d(mut out, us)
+        }
+    }
+
+    let abs_off = if off_sec < 0i32 {
+        out.push_byte(45u8) // '-'
+        (-off_sec).to_u32()
+    } else {
+        out.push_byte(43u8) // '+'
+        off_sec.to_u32()
+    }
+    let oh = abs_off / 3600u32
+    let om = (abs_off % 3600u32) / 60u32
+    let os = abs_off % 60u32
+    push_2d(mut out, oh)
+    out.push_byte(58u8)
+    push_2d(mut out, om)
+    if os != 0u32 {
+        out.push_byte(58u8)
+        push_2d(mut out, os)
+    }
+
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "",
+    }
+}
+
+/// Exact match to Python's `f"{diff_sec/3600:+.1f}h"` / `f"{diff_sec/3600:+.2f}".rstrip("0").rstrip(".") + "h"`,
+/// including IEEE-754 f64 bit-exact tie-breaking on exact `.xx5` centihour midpoints.
+pub fn format_time_diff(diff_sec: i32) -> str {
+    let d64 = diff_sec.to_i64()
+    let out = std.bytes.Bytes.with_capacity(12u64)
+    if d64 % 3600i64 == 0i64 {
+        let h = d64 / 3600i64
+        if h < 0i64 {
+            out.push_byte(45u8)
+            out.push_u64((-h).to_u64())
+        } else {
+            out.push_byte(43u8)
+            out.push_u64(h.to_u64())
+        }
+        out.push_str(".0h")
+    } else {
+        let abs_s = if d64 < 0i64 {
+            out.push_byte(45u8)
+            (-d64).to_u64()
+        } else {
+            out.push_byte(43u8)
+            d64.to_u64()
+        }
+        let q = abs_s / 36u64
+        let r = abs_s % 36u64
+        if r * 2u64 > 36u64 {
+            q = q + 1u64
+        } else if r * 2u64 == 36u64 {
+            // Exact decimal midpoint (2*q + 1)/200; compare actual f64(abs_s / 3600.0) bits.
+            let x = abs_s.to_f64() / 3600.0
+            let bits = std.f64.to_bits(x)
+            let exp_biased = ((bits >> 52u64) & 0x7FFu64).to_i64()
+            let shift = (1075i64 - exp_biased).to_u64()
+            let mant = (1u64 << 52u64) | (bits & ((1u64 << 52u64) - 1u64))
+            let lhs = 200u64 * mant
+            let rhs = (2u64 * q + 1u64) << shift
+            if lhs > rhs || (lhs == rhs && (q & 1u64) == 1u64) {
+                q = q + 1u64
+            }
+        }
+        let whole = q / 100u64
+        let frac = q % 100u64
+        out.push_u64(whole)
+        if frac != 0u64 {
+            out.push_byte(46u8)
+            if frac % 10u64 == 0u64 {
+                out.push_u64(frac / 10u64)
+            } else {
+                push_2d(mut out, frac.to_u32())
+            }
+        }
+        out.push_byte(104u8) // 'h'
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "+0.0h",
+    }
+}
+
+// --- Compact JSON serialization ---
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let b: [u8] = s
+    let i = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 34u8 {
+            out.push_str("\\\"")
+        } else if c == 92u8 {
+            out.push_str("\\\\")
+        } else if c == 8u8 {
+            out.push_str("\\b")
+        } else if c == 12u8 {
+            out.push_str("\\f")
+        } else if c == 10u8 {
+            out.push_str("\\n")
+        } else if c == 13u8 {
+            out.push_str("\\r")
+        } else if c == 9u8 {
+            out.push_str("\\t")
+        } else if c < 32u8 {
+            out.push_str("\\u00")
+            push_hex_byte_lower(mut out, c)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    out.push_byte(34u8)
+}
+
+pub fn push_time_result_json(
+    mut out: std.bytes.Bytes,
+    tz_name: str,
+    dt_iso: str,
+    dow: str,
+    dst_flag: bool,
+) {
+    out.push_str("{\"timezone\":")
+    push_json_str(mut out, tz_name)
+    out.push_str(",\"datetime\":")
+    push_json_str(mut out, dt_iso)
+    out.push_str(",\"day_of_week\":")
+    push_json_str(mut out, dow)
+    out.push_str(",\"is_dst\":")
+    if dst_flag {
+        out.push_str("true}")
+    } else {
+        out.push_str("false}")
+    }
+}
+
+pub fn build_time_result_json(tz_name: str, zone_id: u16, utc_sec: i64, us: u32) -> str {
+    let p = resolve_utc(zone_id, utc_sec)
+    let local_sec = utc_sec + p.off.to_i64()
+    let dt_iso = format_iso_timestamp(local_sec, us, p.off)
+    let dow = weekday_name(floor_div_i64(local_sec, 86_400i64))
+    let dst_flag = is_dst_at(zone_id, utc_sec)
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    push_time_result_json(mut out, tz_name, dt_iso, dow, dst_flag)
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "{}",
+    }
+}
+
+// --- High-level tool implementations ---
+
+priv fn lookup_required_tz(arg_name: str, tz_name: str) -> u16 fails { ToolFail } {
+    if tz_name.len() == 0u64 {
+        fail ToolFail { message: "Missing required argument: ${arg_name}" }
+    }
+    match find_zone_id(tz_name) {
+        .Some(id) => id,
+        .None => {
+            let q = python_repr_str(tz_name)
+            fail ToolFail { message: "Invalid timezone: ${q} is not a known IANA timezone name" }
+        }
+    }
+}
+
+pub fn run_get_current_time(tz_name: str, now_utc_sec: i64) -> str fails { ToolFail } {
+    let zone_id = lookup_required_tz("timezone", tz_name)?
+    build_time_result_json(tz_name, zone_id, now_utc_sec, 0u32)
+}
+
+pub fn run_get_time_ago(
+    tz_name: str,
+    now_utc_sec: i64,
+    span_overflow: bool,
+    total_span_sec: u64,
+) -> str fails { ToolFail } {
+    let zone_id = lookup_required_tz("timezone", tz_name)?
+    if span_overflow || total_span_sec > 400_000_000_000u64 {
+        fail ToolFail { message: "Time offset out of range: the result would be before year 1" }
+    }
+    let past_utc = now_utc_sec - total_span_sec.to_i64()
+    if past_utc < MIN_VALID_SEC || past_utc > MAX_VALID_SEC {
+        fail ToolFail { message: "Time offset out of range: the result would be before year 1" }
+    }
+    let p = resolve_utc(zone_id, past_utc)
+    let local_sec = past_utc + p.off.to_i64()
+    if local_sec < MIN_VALID_SEC || local_sec > MAX_VALID_SEC {
+        fail ToolFail { message: "Time offset out of range: the result would be before year 1" }
+    }
+    let dt_iso = format_iso_timestamp(local_sec, 0u32, p.off)
+    let dow = weekday_name(floor_div_i64(local_sec, 86_400i64))
+    let dst_flag = is_dst_at(zone_id, past_utc)
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    push_time_result_json(mut out, tz_name, dt_iso, dow, dst_flag)
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        std.Malformed { .. } => "{}",
+    }
+}
+
+pub fn run_convert_time(
+    source_tz: str,
+    time_str: str,
+    target_tz: str,
+    date_opt: Option<str>,
+    now_utc_sec: i64,
+) -> str fails { ToolFail } {
+    let src_id = lookup_required_tz("source_timezone", source_tz)?
+    let tgt_id = lookup_required_tz("target_timezone", target_tz)?
+    let pt = parse_time_str(time_str)?
+
+    let src_date = match date_opt {
+        .Some(ds) => parse_date_str(ds)?,
+        .None => {
+            let p_now = resolve_utc(src_id, now_utc_sec)
+            let local_now = now_utc_sec + p_now.off.to_i64()
+            civil_from_days(floor_div_i64(local_now, 86_400i64))
+        }
+    }
+
+    let date_iso = format_date_iso(src_date)
+    let wall_sec = days_from_civil(src_date.year, src_date.month, src_date.day) * 86_400i64
+        + pt.hour.to_i64() * 3600i64
+        + pt.minute.to_i64() * 60i64
+        + pt.second.to_i64()
+
+    match resolve_local_wall(src_id, tgt_id, wall_sec) {
+        .RangeError => {
+            fail ToolFail {
+                message: "Invalid date: ${time_str} on ${date_iso} in ${source_tz} cannot be converted to ${target_tz} (years 1 to 9999 are supported)",
+            }
+        }
+        .Skipped => {
+            fail ToolFail {
+                message: "Invalid time: ${time_str} does not exist in ${source_tz} on ${date_iso} (skipped by a clock change)",
+            }
+        }
+        .Single { first } => {
+            let src_local = first.utc_sec + first.off.to_i64()
+            let src_iso = format_iso_timestamp(src_local, pt.microsecond, first.off)
+            let src_dow = weekday_name(floor_div_i64(src_local, 86_400i64))
+            let src_dst = is_dst_at(src_id, first.utc_sec)
+
+            let tp = resolve_utc(tgt_id, first.utc_sec)
+            let tgt_local = first.utc_sec + tp.off.to_i64()
+            let tgt_iso = format_iso_timestamp(tgt_local, pt.microsecond, tp.off)
+            let tgt_dow = weekday_name(floor_div_i64(tgt_local, 86_400i64))
+            let tgt_dst = is_dst_at(tgt_id, first.utc_sec)
+            let diff_str = format_time_diff(tp.off - first.off)
+
+            let out = std.bytes.Bytes.with_capacity(280u64)
+            out.push_str("{\"source\":")
+            push_time_result_json(mut out, source_tz, src_iso, src_dow, src_dst)
+            out.push_str(",\"target\":")
+            push_time_result_json(mut out, target_tz, tgt_iso, tgt_dow, tgt_dst)
+            out.push_str(",\"time_difference\":")
+            push_json_str(mut out, diff_str)
+            out.push_str(",\"later_occurrence\":null}")
+            try {
+                std.bytes.Bytes.into_str(move out)?
+            } catch {
+                std.Malformed { .. } => "{}",
+            }
+        }
+        .Ambiguous { first, second } => {
+            let src_local = first.utc_sec + first.off.to_i64()
+            let src_iso = format_iso_timestamp(src_local, pt.microsecond, first.off)
+            let src_dow = weekday_name(floor_div_i64(src_local, 86_400i64))
+            let src_dst = is_dst_at(src_id, first.utc_sec)
+
+            let tp0 = resolve_utc(tgt_id, first.utc_sec)
+            let tgt_local = first.utc_sec + tp0.off.to_i64()
+            let tgt_iso = format_iso_timestamp(tgt_local, pt.microsecond, tp0.off)
+            let tgt_dow = weekday_name(floor_div_i64(tgt_local, 86_400i64))
+            let tgt_dst = is_dst_at(tgt_id, first.utc_sec)
+            let diff0 = format_time_diff(tp0.off - first.off)
+
+            let src2_local = second.utc_sec + second.off.to_i64()
+            let src2_iso = format_iso_timestamp(src2_local, pt.microsecond, second.off)
+            let src2_dow = weekday_name(floor_div_i64(src2_local, 86_400i64))
+            let src2_dst = is_dst_at(src_id, second.utc_sec)
+
+            let tp1 = resolve_utc(tgt_id, second.utc_sec)
+            let tgt2_local = second.utc_sec + tp1.off.to_i64()
+            let tgt2_iso = format_iso_timestamp(tgt2_local, pt.microsecond, tp1.off)
+            let tgt2_dow = weekday_name(floor_div_i64(tgt2_local, 86_400i64))
+            let tgt2_dst = is_dst_at(tgt_id, second.utc_sec)
+            let diff1 = format_time_diff(tp1.off - second.off)
+
+            let note = "${time_str} occurs twice in ${source_tz} on ${date_iso} because a clock change repeats it: first at ${src_iso}, then at ${src2_iso}. source and target are the first occurrence; this is the second."
+
+            let out = std.bytes.Bytes.with_capacity(640u64)
+            out.push_str("{\"source\":")
+            push_time_result_json(mut out, source_tz, src_iso, src_dow, src_dst)
+            out.push_str(",\"target\":")
+            push_time_result_json(mut out, target_tz, tgt_iso, tgt_dow, tgt_dst)
+            out.push_str(",\"time_difference\":")
+            push_json_str(mut out, diff0)
+            out.push_str(",\"later_occurrence\":{\"note\":")
+            push_json_str(mut out, note)
+            out.push_str(",\"source\":")
+            push_time_result_json(mut out, source_tz, src2_iso, src2_dow, src2_dst)
+            out.push_str(",\"target\":")
+            push_time_result_json(mut out, target_tz, tgt2_iso, tgt2_dow, tgt2_dst)
+            out.push_str(",\"time_difference\":")
+            push_json_str(mut out, diff1)
+            out.push_str("}}")
+            try {
+                std.bytes.Bytes.into_str(move out)?
+            } catch {
+                std.Malformed { .. } => "{}",
+            }
+        }
+    }
+}
