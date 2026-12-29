@@ -574,7 +574,20 @@ fn launchers() {
 
 fn standalone_connection() {
     let sandbox = Sandbox::new();
+    let human = |args: &[&str]| String::from_utf8(sandbox.run(args, "").stdout).unwrap();
+    let welcome = human(&["setup"]);
+    assert!(welcome.contains("works without other servers"));
+    assert!(!welcome.contains("file not found"));
+    assert!(!welcome.contains("mcpServers") && !welcome.contains("[mcp_servers"));
+    assert!(welcome.contains("Claude Code\nclaude mcp add"));
+    assert!(welcome.contains("Codex\ncodex mcp add"));
+    assert!(welcome.contains("--json"));
+    assert!(human(&["setup", "--from", "missing.json"]).contains("missing.json: file not found"));
+    fs::write(sandbox.path("claude/.claude.json"), "{").unwrap();
+    assert!(human(&["setup"]).contains("Claude Code: invalid JSON config"));
+    fs::remove_file(sandbox.path("claude/.claude.json")).unwrap();
     let report = sandbox.setup(&[]);
+    assert_eq!(report["notices"].as_array().unwrap().len(), 2);
     assert_eq!(report["servers"], json!([]));
     assert!(report["written"].is_null());
     let entries = &report["standalone"];

@@ -81,7 +81,22 @@ fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
             .unwrap()
     };
     let welcome = String::from_utf8(run(&[]).stdout).unwrap();
-    assert!(welcome.contains("brisk setup") && welcome.lines().count() <= 7);
+    assert!(welcome.lines().count() <= 7);
+    for action in ["ls", "setup", "help"] {
+        assert!(welcome.contains(&format!(
+            "{}' {action}",
+            exe.file_name().unwrap().to_str().unwrap()
+        )));
+    }
+    let on_path = Command::new(&exe)
+        .env("PATH", exe.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(on_path.stdout)
+            .unwrap()
+            .contains("brisk setup")
+    );
     let check = |args: &[&str], tool: &str| {
         let out = run(&[args, &["--json", tool, "missing"]].concat());
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
