@@ -422,6 +422,38 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     }
 }
 
+fn setup_live_limit() {
+    let sandbox = Sandbox::new();
+    let exe = env::current_exe().unwrap();
+    let mut servers = json!({});
+    for alias in ["a", "b", "c", "d", "e"] {
+        servers[alias] = json!({"command":exe,"args":["--peer",alias]});
+    }
+    fs::write(
+        sandbox.path("claude/.claude.json"),
+        json!({"mcpServers":servers}).to_string(),
+    )
+    .unwrap();
+    let picks = [
+        "--pick=a=echo",
+        "--pick=b=echo",
+        "--pick=c=echo",
+        "--pick=d=echo",
+        "--pick=e=echo",
+    ];
+    for (count, expected) in [(1, None), (2, Some(json!(2))), (5, Some(json!(4)))] {
+        let report = sandbox.setup(&picks[..count]);
+        assert_eq!(report["ok"], true, "{report}");
+        let written = &report["written"];
+        for field in ["manifest", "catalog"] {
+            let bytes = fs::read(written[field].as_str().unwrap()).unwrap();
+            let saved: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved.get("max_live"), expected.as_ref());
+        }
+        assert!(written["steps"].to_string().contains("max_live"));
+    }
+}
+
 fn no_partial_files() {
     let sandbox = Sandbox::new();
     fs::write(
@@ -562,6 +594,7 @@ fn main() {
     workspace_and_errors();
     text_descriptions();
     setup_and_use();
+    setup_live_limit();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");
     no_partial_files();

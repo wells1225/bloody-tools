@@ -49,7 +49,27 @@ impl SchemaBudget {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     version: u8,
+    #[serde(
+        default = "one",
+        deserialize_with = "live_limit",
+        skip_serializing_if = "is_one"
+    )]
+    max_live: usize,
     servers: BTreeMap<String, Server>,
+}
+
+fn one() -> usize {
+    1
+}
+fn is_one(limit: &usize) -> bool {
+    *limit == 1
+}
+fn live_limit<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<usize, D::Error> {
+    // Route wrong types through the same field-specific error as out-of-range values.
+    Ok(Value::deserialize(de)?
+        .as_u64()
+        .and_then(|n| n.try_into().ok())
+        .unwrap_or(0))
 }
 
 fn idle() -> u64 {
@@ -292,6 +312,9 @@ impl Manifest {
                 e.column()
             ))
         })?;
+        if !(1..=8).contains(&manifest.max_live) {
+            return Err(config_error("Use a whole number from 1 to 8 for max_live"));
+        }
         if manifest.version != 1 || !(1..=16).contains(&manifest.servers.len()) {
             return Err(config_error(
                 "Use version 1 with 1 to 16 configured servers",

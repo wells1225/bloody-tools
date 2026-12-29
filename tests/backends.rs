@@ -215,6 +215,57 @@ fn bounded_catalog() {
     assert!(trace(&f).is_empty());
 }
 
+fn manifest_live_limit() {
+    let f = Fixture::new();
+    profile(&f);
+    let read = |name: &str| fs::read(f.0.path().join(name)).unwrap();
+    let mut source: Value = serde_json::from_slice(&read("servers.json")).unwrap();
+    let original = read("catalog.json");
+    let mut catalog: Value = serde_json::from_slice(&original).unwrap();
+    assert!(catalog.get("max_live").is_none());
+    for invalid in [
+        json!(0),
+        json!(9),
+        json!(-1),
+        json!(1.5),
+        json!("2"),
+        Value::Null,
+    ] {
+        source["max_live"] = invalid.clone();
+        catalog["max_live"] = invalid;
+        f.file("invalid.json", source.to_string());
+        f.file("invalid-catalog.json", catalog.to_string());
+        for args in [
+            ["index", "invalid.json", "out.json"],
+            ["--catalog", "invalid-catalog.json", "tools"],
+        ] {
+            let reply = f.value(&args);
+            assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+            assert!(
+                reply["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("max_live")
+            );
+        }
+    }
+    for n in [1, 2, 8] {
+        source["max_live"] = n.into();
+        f.file("valid.json", source.to_string());
+        let dest = format!("out-{n}.json");
+        assert_eq!(f.value(&["index", "valid.json", &dest])["indexed"], 3);
+        let bytes = read(&dest);
+        if n == 1 {
+            assert_eq!(bytes, original);
+        } else {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["max_live"],
+                n
+            );
+        }
+    }
+}
+
 fn switching() {
     let f = Fixture::new();
     f.file("cache dir/marker", "");
@@ -516,6 +567,7 @@ fn main() {
     failures(&f);
     println!("ok: identity, contract drift, frame limit, timeout, no replay");
     bounded_catalog();
+    manifest_live_limit();
     println!("ok: aggregate size and complexity limits across discovery pages and saved catalogs");
     gateway::test();
     println!("ok: cached gateway, categorized discovery, live checks, session isolation");

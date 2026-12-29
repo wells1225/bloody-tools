@@ -185,7 +185,7 @@ pub(super) fn write(
         "1. Connect Brisk with the entry above for your client.".into(),
         "2. Check that a picked tool works through Brisk.".into(),
         format!("3. Keep a private copy of the original entries, then remove them: {originals}. You save memory only after removing them."),
-        "A server closes after its idle time or when you use another server. Servers that keep a login or an open page between calls are a poor fit.".into(),
+        "Servers stay open while in use and close after their idle time. Set max_live to 1 in the manifest and re-index to use the least memory. Servers that keep a login or an open page between calls are a poor fit.".into(),
     ];
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
     let bytes = serde_json::to_vec_pretty(manifest)

@@ -270,10 +270,7 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     }
     let mut rows = Vec::new();
     let mut failed = false;
-    let mut manifest = Manifest {
-        version: 1,
-        servers: BTreeMap::new(),
-    };
+    let mut servers = BTreeMap::new();
     let destination = if !opts.picks.is_empty() || (interactive && !selected.is_empty()) {
         Some(output::destination(opts.out, root)?)
     } else {
@@ -320,9 +317,7 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
                     }
                 }
                 if !inspection.server.allow.is_empty() {
-                    manifest
-                        .servers
-                        .insert(candidate.alias.clone(), inspection.server);
+                    servers.insert(candidate.alias.clone(), inspection.server);
                 }
             } else {
                 failed = true;
@@ -335,11 +330,11 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     }
     let mut written = None;
     if let Some(dir) = destination
-        && !manifest.servers.is_empty()
+        && !servers.is_empty()
     {
         if interactive {
             writeln!(w, "\nWrite to {}", dir.display())?;
-            for (alias, server) in &manifest.servers {
+            for (alias, server) in &servers {
                 writeln!(w, "{alias} = {}", server.allow.join(", "))?;
             }
             if !choose::confirm(w)? {
@@ -347,6 +342,11 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
                 return Ok(0);
             }
         }
+        let manifest = Manifest {
+            version: 1,
+            max_live: servers.len().min(4),
+            servers,
+        };
         let pair = output::write(&dir, root, &manifest, &inventory)?;
         if !json {
             pair.print(w)?;
