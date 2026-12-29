@@ -317,6 +317,19 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let written = &result["written"];
     assert_eq!(written["indexed"], 2);
     assert_eq!(written["pass_env"], json!(["A", "B", "DEMO_NAME"]));
+    let env = &written["claude"]["mcpServers"]["brisk"]["env"];
+    assert_eq!(env.as_object().unwrap().len(), 3);
+    for name in ["A", "B", "DEMO_NAME"] {
+        assert_eq!(env[name], "<copy from the original entry>");
+    }
+    let advice = written["codex"].as_str().unwrap();
+    assert!(advice.contains("where Codex runs") && advice.contains("[mcp_servers.brisk.env]"));
+    assert!(
+        written["steps"][2]
+            .as_str()
+            .unwrap()
+            .contains("private copy")
+    );
     let snippet: toml::Table = toml::from_str(written["codex"].as_str().unwrap()).unwrap();
     assert_eq!(
         snippet["mcp_servers"]["brisk"]["args"][0].as_str(),
@@ -473,6 +486,11 @@ fn launchers() {
         serde_json::from_slice(&fs::read(report["written"]["manifest"].as_str().unwrap()).unwrap())
             .unwrap()
     };
+    assert!(
+        result["written"]["claude"]["mcpServers"]["brisk"]
+            .get("env")
+            .is_none()
+    );
     let runner = &read_manifest(&result)["servers"]["runner"];
     assert_eq!(runner["command"], json!(uvx));
     assert_eq!(runner["idle_ms"], 60000);

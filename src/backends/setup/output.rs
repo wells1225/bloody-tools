@@ -160,13 +160,19 @@ pub(super) fn write(
         .values()
         .flat_map(|s| s.pass_env.iter().cloned())
         .collect();
-    let claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
-    let codex = format!(
+    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
+    let mut codex = format!(
         "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
         json!(command),
         json!(args),
         json!(pass_env)
     );
+    if !pass_env.is_empty() {
+        for name in &pass_env {
+            claude["mcpServers"]["brisk"]["env"][name] = json!("<copy from the original entry>");
+        }
+        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
+    }
     let originals = inventory
         .servers
         .iter()
@@ -178,7 +184,7 @@ pub(super) fn write(
     let steps = vec![
         "1. Connect Brisk with the entry above for your client.".into(),
         "2. Check that a picked tool works through Brisk.".into(),
-        format!("3. Remove the original entries: {originals}. You save memory only after removing them."),
+        format!("3. Keep a private copy of the original entries, then remove them: {originals}. You save memory only after removing them."),
         "A server closes after its idle time or when you use another server. Servers that keep a login or an open page between calls are a poor fit.".into(),
     ];
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
