@@ -1589,21 +1589,53 @@ priv fn push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
     }
 }
 
-/// Unicode lowercase for case-insensitive search. Maps Turkish dotted capital I (U+0130) to
-/// `i` + U+0307 (matching JS toLowerCase) and folds Greek final sigma (U+03C2 `ς`) to U+03C3 `σ`
-/// on both query and text so both `οδος` and `οδοσ` match `ΟΔΟΣ`.
-pub fn unicode_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for c in s.chars() {
-        if c == 0x0130u32 {
+/// Write the Unicode-lowercased UTF-8 bytes of `s` into `out` (clearing `out` first so one
+/// buffer can be reused across an entire `search_nodes` scan with zero allocations per field).
+/// Maps Turkish dotted capital I (U+0130) to `i` + U+0307 (matching JS toLowerCase) and folds
+/// Greek final sigma (U+03C2 `ς`) to U+03C3 `σ` so both `οδος` and `οδοσ` match `ΟΔΟΣ`.
+priv fn unicode_lower_into(s: str, mut out: std.bytes.Bytes) {
+    out.clear()
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    let i = 0u64
+    while i < n {
+        let b0 = b[i]
+        if b0 < 128u8 {
+            out.push_byte(if b0 >= 65u8 && b0 <= 90u8 { b0 + 32u8 } else { b0 })
+            i = i + 1u64
+            continue
+        }
+        let cp: u32 = if b0 < 0xE0u8 && i + 1u64 < n {
+            let v = ((b0.to_u32() & 0x1Fu32) << 6u32) | (b[i + 1u64].to_u32() & 0x3Fu32)
+            i = i + 2u64
+            v
+        } else if b0 < 0xF0u8 && i + 2u64 < n {
+            let v = ((b0.to_u32() & 0x0Fu32) << 12u32)
+                | ((b[i + 1u64].to_u32() & 0x3Fu32) << 6u32)
+                | (b[i + 2u64].to_u32() & 0x3Fu32)
+            i = i + 3u64
+            v
+        } else if i + 3u64 < n {
+            let v = ((b0.to_u32() & 0x07u32) << 18u32)
+                | ((b[i + 1u64].to_u32() & 0x3Fu32) << 12u32)
+                | ((b[i + 2u64].to_u32() & 0x3Fu32) << 6u32)
+                | (b[i + 3u64].to_u32() & 0x3Fu32)
+            i = i + 4u64
+            v
+        } else {
+            out.push_byte(b0)
+            i = i + 1u64
+            continue
+        }
+        if cp == 0x0130u32 {
             out.push_byte(0x69u8)
             out.push_byte(0xCCu8)
             out.push_byte(0x87u8)
-        } else if c == 0x03C2u32 {
+        } else if cp == 0x03C2u32 {
             // Fold Greek final sigma (ς) to σ so both spellings match Σ.
             push_utf8_scalar(mut out, 0x03C3u32)
         } else {
-            match std.text.Char.check(c) {
+            match std.text.Char.check(cp) {
                 .Some(ch) => {
                     let lc = std.text.lower_char(ch)
                     if lc == 0x03C2u32 {
@@ -1612,16 +1644,95 @@ pub fn unicode_lower(s: str) -> str {
                         push_utf8_scalar(mut out, lc)
                     }
                 }
-                .None => push_utf8_scalar(mut out, c),
+                .None => push_utf8_scalar(mut out, cp),
             }
         }
     }
+}
+
+/// Unicode lowercase for case-insensitive search. Maps Turkish dotted capital I (U+0130) to
+/// `i` + U+0307 (matching JS toLowerCase) and folds Greek final sigma (U+03C2 `ς`) to U+03C3 `σ`
+/// on both query and text so both `οδος` and `οδοσ` match `ΟΔΟΣ`.
+pub fn unicode_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    unicode_lower_into(s, mut out)
     try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn ascii_tail_matches_lower(fb: [u8], at: u64, q_bytes: [u8]) -> bool {
+    let i = 1u64
+    let n = q_bytes.len()
+    while i < n {
+        let b = fb[at + i - 1u64]
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if lb != q_bytes[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Zero-allocation case-insensitive substring check for an all-ASCII field against an already
+/// lowered non-empty ASCII query. Only ASCII `A`..`Z` (65..90) are folded; `@`, `[`, `` ` ``, `{`,
+/// digits, and NUL bytes are never folded.
+priv fn ascii_contains_lower(fb: [u8], q_bytes: [u8]) -> bool {
+    let q_len = q_bytes.len()
+    if fb.len() < q_len {
+        return false
+    }
+    let q0 = q_bytes[0u64]
+    let is_alpha = q0 >= 97u8 && q0 <= 122u8
+    let q0_upper = if is_alpha { q0 - 32u8 } else { q0 }
+    let search_end = fb.len() - q_len + 1u64
+    let pos = 0u64
+    while pos < search_end {
+        let hit = if is_alpha {
+            std.bytes.find_byte2(fb, pos, search_end, q0, q0_upper)
+        } else {
+            std.bytes.find_byte(fb, pos, search_end, q0)
+        }
+        if hit >= search_end {
+            return false
+        }
+        if q_len == 1u64 || ascii_tail_matches_lower(fb, hit + 1u64, q_bytes) {
+            return true
+        }
+        pos = hit + 1u64
+    }
+    false
+}
+
+/// Match one field against an already-lowered query (`q_bytes`, `q_is_ascii`), with zero heap
+/// allocations per field: all-ASCII fields scan in place with SIMD `find_byte`/`find_byte2`, and
+/// non-ASCII fields lower into the single caller-owned `scratch` buffer.
+priv fn field_matches_lower_query(field: str, q_bytes: [u8], q_is_ascii: bool, mut scratch: std.bytes.Bytes) -> bool {
+    let q_len = q_bytes.len()
+    if q_len == 0u64 {
+        return true
+    }
+    let fb = std.bytes.of_str(field)
+    if std.bytes.is_ascii(fb) {
+        if !q_is_ascii {
+            return false
+        }
+        return ascii_contains_lower(fb, q_bytes)
+    }
+    unicode_lower_into(field, mut scratch)
+    let sv = scratch.view_of()
+    let slen = sv.len()
+    if slen < q_len {
+        return false
+    }
+    std.bytes.find(sv, 0u64, slen, q_bytes) < slen
 }
 
 pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
     let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
     let q = unicode_lower(query)
+    let q_bytes = std.bytes.of_str(q)
+    let q_is_ascii = std.bytes.is_ascii(q_bytes)
+    let scratch = std.bytes.Bytes.with_capacity(512u64)
     let kept: Vec<EntityInput> = []
     let names: Set<str> = Set.new()
     for e in move loaded.entities {
@@ -1630,13 +1741,14 @@ pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, ob
                 break
             }
         }
-        let matched = unicode_lower(e.name).contains(q)
-            || unicode_lower(e.entity_type).contains(q)
+        let matched = q_bytes.len() == 0u64
+            || field_matches_lower_query(e.name, q_bytes, q_is_ascii, mut scratch)
+            || field_matches_lower_query(e.entity_type, q_bytes, q_is_ascii, mut scratch)
         let obs_matched = if matched {
             true
         } else {
             for obs in e.observations {
-                if unicode_lower(obs).contains(q) {
+                if field_matches_lower_query(obs, q_bytes, q_is_ascii, mut scratch) {
                     break true
                 }
             } else {

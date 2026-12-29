@@ -1,0 +1,122 @@
+/// Unit and randomized equivalence tests for `search_nodes` case-insensitive matching.
+/// Compares the fast zero-allocation-per-field `field_matches_lower_query` against the
+/// reference `unicode_lower(field).contains(unicode_lower(query))` on every trap case and
+/// on 4,000 deterministic pseudo-random (field, query) pairs.
+namespace brisk_memory
+
+priv fn old_matches(field: str, query: str) -> bool {
+    unicode_lower(field).contains(unicode_lower(query))
+}
+
+priv fn new_matches(field: str, query: str, mut scratch: std.bytes.Bytes) -> bool {
+    let q = unicode_lower(query)
+    let qb = std.bytes.of_str(q)
+    let qa = std.bytes.is_ascii(qb)
+    field_matches_lower_query(field, qb, qa, mut scratch)
+}
+
+priv fn check_pair(field: str, query: str, expected: bool, mut scratch: std.bytes.Bytes) {
+    let o = old_matches(field, query)
+    let n = new_matches(field, query, mut scratch)
+    assert o == expected
+    assert n == expected
+    assert n == o
+}
+
+test "search matcher handles all ASCII boundary, Kelvin, dotted-I, sigma, and NUL traps" {
+    let scratch = std.bytes.Bytes.with_capacity(128u64)
+
+    // Kelvin sign U+212A lowers to ASCII 'k': non-ASCII query -> ASCII lowered query
+    check_pair("kelvin", "\u{212A}", true, mut scratch)
+    check_pair("KELVIN", "\u{212A}", true, mut scratch)
+    check_pair("alpha", "\u{212A}", false, mut scratch)
+    check_pair("temp \u{212A} scale", "k", true, mut scratch)
+    check_pair("temp \u{212A} scale", "K", true, mut scratch)
+    check_pair("temp \u{212A} scale", "\u{212A}", true, mut scratch)
+
+    // Turkish dotted capital I (U+0130) lowers to 'i' + U+0307: non-ASCII field matches 'i'
+    check_pair("\u{0130}stanbul", "i", true, mut scratch)
+    check_pair("\u{0130}stanbul", "I", true, mut scratch)
+    check_pair("\u{0130}stanbul", "\u{0130}", true, mut scratch)
+    check_pair("istanbul", "\u{0130}", false, mut scratch)
+
+    // Empty query matches everything (empty, ASCII, non-ASCII)
+    check_pair("", "", true, mut scratch)
+    check_pair("hello", "", true, mut scratch)
+    check_pair("\u{03A3}\u{1F600}", "", true, mut scratch)
+
+    // Query longer than field
+    check_pair("", "a", false, mut scratch)
+    check_pair("ab", "abc", false, mut scratch)
+
+    // Match at first byte and at very last byte
+    check_pair("AbCdEf", "ab", true, mut scratch)
+    check_pair("AbCdEf", "ef", true, mut scratch)
+    check_pair("AbCdEf", "a", true, mut scratch)
+    check_pair("AbCdEf", "F", true, mut scratch)
+
+    // Neighbors of A..Z (64 '@', 91 '[') and a..z (96 '`', 123 '{') must NEVER fold
+    check_pair("@", "`", false, mut scratch)
+    check_pair("`", "@", false, mut scratch)
+    check_pair("[", "{", false, mut scratch)
+    check_pair("{", "[", false, mut scratch)
+    check_pair("a@b[c`d{e", "@", true, mut scratch)
+    check_pair("a@b[c`d{e", "[", true, mut scratch)
+    check_pair("a@b[c`d{e", "`", true, mut scratch)
+    check_pair("a@b[c`d{e", "{", true, mut scratch)
+    check_pair("a@b", "`", false, mut scratch)
+    check_pair("a[b", "{", false, mut scratch)
+
+    // Digits and embedded NUL bytes
+    check_pair("id0123456789", "0123456789", true, mut scratch)
+    check_pair("a\0B\0c", "\0b\0", true, mut scratch)
+    check_pair("a\0B\0c", "\0", true, mut scratch)
+    check_pair("aBc", "\0", false, mut scratch)
+
+    // Greek sigma rule stays
+    check_pair("\u{039F}\u{0394}\u{039F}\u{03A3}", "\u{03BF}\u{03B4}\u{03BF}\u{03C2}", true, mut scratch)
+    check_pair("\u{039F}\u{0394}\u{039F}\u{03A3}", "\u{03BF}\u{03B4}\u{03BF}\u{03C3}", true, mut scratch)
+    check_pair("\u{03A3}\u{0391}\u{03A3}", "\u{03C3}\u{03B1}\u{03C2}", true, mut scratch)
+}
+
+priv fn lcg_next(state: u64) -> u64 {
+    state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+}
+
+priv fn build_rand_str(alphabet: [str], len: u64, mut rng: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(len * 4u64)
+    let m = alphabet.len()
+    let i = 0u64
+    while i < len {
+        rng = lcg_next(rng)
+        let idx = (rng >> 33u64) % m
+        out.push_bytes(std.bytes.of_str(alphabet[idx]))
+        i = i + 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+test "search matcher equals unicode_lower reference on 4,000 random mixed strings" {
+    let alphabet: Vec<str> = [
+        "a", "A", "k", "K", "i", "I", "z", "Z",
+        "@", "[", "`", "{", "0", "9", "\0",
+        "\u{212A}", "\u{0130}", "\u{03A3}", "\u{03C2}", "\u{03C3}", "\u{1F600}",
+    ]
+    let alpha_v = alphabet.view_of()
+    let scratch = std.bytes.Bytes.with_capacity(128u64)
+    let rng = 0x123456789ABCDEF0u64
+
+    let round = 0u64
+    while round < 4000u64 {
+        rng = lcg_next(rng)
+        let flen = (rng >> 33u64) % 12u64
+        rng = lcg_next(rng)
+        let qlen = (rng >> 33u64) % 6u64
+        let field = build_rand_str(alpha_v, flen, mut rng)
+        let query = build_rand_str(alpha_v, qlen, mut rng)
+        let expected = old_matches(field, query)
+        let actual = new_matches(field, query, mut scratch)
+        assert actual == expected
+        round = round + 1u64
+    }
+}
