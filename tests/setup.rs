@@ -108,6 +108,48 @@ fn argument_screening() {
     }
 }
 
+fn codex_entries() {
+    let sandbox = Sandbox::new();
+    let command = json!(env::current_exe().unwrap());
+    let config = format!(
+        r#"
+[mcp_servers.bad]
+command = {command}
+args = "SENTINEL-invalid-args"
+env = {{ OTHER = "SENTINEL-value" }}
+[mcp_servers.local]
+command = {command}
+env_vars = ["A", {{ name = "B" }}, {{ name = "C", source = "local" }}]
+[mcp_servers.malformed]
+command = {command}
+env_vars = [{{ source = "local" }}]
+[mcp_servers.remote]
+command = {command}
+env_vars = [{{ name = "D", source = "remote" }}]
+[mcp_servers.valid]
+command = {command}
+env = {{ E = "SENTINEL-codex" }}
+"#
+    );
+    fs::write(sandbox.path("codex/config.toml"), config).unwrap();
+    let report = sandbox.setup(&[]);
+    for alias in ["bad", "malformed"] {
+        assert_eq!(
+            row(&report, alias)["reason"],
+            "invalid server configuration"
+        );
+    }
+    assert_eq!(row(&report, "local")["pass_env"], json!(["A", "B", "C"]));
+    assert_eq!(row(&report, "valid")["pass_env"], json!(["E"]));
+    assert_eq!(row(&report, "remote")["status"], "skipped");
+    assert!(
+        row(&report, "remote")["reason"]
+            .as_str()
+            .unwrap()
+            .contains("remote")
+    );
+}
+
 fn setup_and_use() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
@@ -436,6 +478,7 @@ fn main() {
         _ => {}
     }
     argument_screening();
+    codex_entries();
     setup_and_use();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");

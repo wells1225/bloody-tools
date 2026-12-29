@@ -13,11 +13,21 @@ pub(super) struct Entry {
     args: Vec<String>,
     cwd: Option<PathBuf>,
     env: BTreeMap<String, IgnoredAny>,
-    env_vars: Vec<String>,
+    env_vars: Vec<EnvVar>,
     enabled: Option<bool>,
     url: Option<IgnoredAny>,
     #[serde(rename = "type")]
     transport: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EnvVar {
+    Name(String),
+    Table {
+        name: String,
+        source: Option<String>,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -234,11 +244,19 @@ impl Entry {
         {
             return Err("cwd must be an existing absolute directory");
         }
-        let mut env = self
-            .env
-            .into_keys()
-            .chain(self.env_vars)
-            .collect::<Vec<_>>();
+        let mut env = self.env.into_keys().collect::<Vec<_>>();
+        for var in self.env_vars {
+            match var {
+                EnvVar::Name(name) => env.push(name),
+                EnvVar::Table { name, source } => match source.as_deref() {
+                    None | Some("local") => env.push(name),
+                    Some("remote") => {
+                        return Err("Brisk cannot forward remote environment variables");
+                    }
+                    _ => return Err("unknown environment variable source"),
+                },
+            }
+        }
         if env
             .iter()
             .any(|s| s.is_empty() || !s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()))

@@ -44,7 +44,16 @@ struct Claude<'a> {
 #[derive(Deserialize)]
 struct Codex {
     #[serde(default)]
-    mcp_servers: BTreeMap<String, Entry>,
+    mcp_servers: BTreeMap<String, CodexEntry>,
+}
+
+struct CodexEntry(Option<Entry>);
+
+impl<'de> Deserialize<'de> for CodexEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // TOML has parsed the document. Keep a field error local to its server.
+        Ok(Self(Entry::deserialize(deserializer).ok()))
+    }
 }
 
 fn alias(name: &str) -> String {
@@ -204,8 +213,8 @@ impl Inventory {
             codex.map(|p| p.join("config.toml")),
             |inv, data| {
                 let config: Codex = toml::from_str(data).map_err(|_| "invalid TOML config")?;
-                for (name, entry) in config.mcp_servers {
-                    inv.add("Codex", name, Ok(entry));
+                for (name, CodexEntry(entry)) in config.mcp_servers {
+                    inv.add("Codex", name, entry.ok_or("invalid server configuration"));
                 }
                 Ok(())
             },
