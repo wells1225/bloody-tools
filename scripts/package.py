@@ -4,11 +4,18 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
+
+if __package__:
+    from . import signing
+else:
+    import signing
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
@@ -17,7 +24,10 @@ TARGETS = {
     "linux-x86_64": "x86_64-unknown-linux-musl",
     "macos-arm64": "aarch64-apple-darwin",
 }
-TOOLS = ("bcsv", "btoml", "bsort", "bjq", "blood-browser")
+DATA_TOOLS = ("bcsv", "btoml", "bsort", "bjq")
+TOOLS = (*DATA_TOOLS, "blood-browser")
+BROWSER_RELEASE = "blood-browser-0.1.12"
+BROWSER_NOTE = f"blood/upstream/{BROWSER_RELEASE}-package.md"
 OWN_TOOLS = (
     ("brisk-memory", "memory"),
     ("brisk-thinking", "thinking"),
@@ -27,6 +37,7 @@ OWN_TOOLS = (
     ("brisk-markdown", "data"),
 )
 FORBIDDEN_TOOLS = ("brisk-memory-lock-test", "brisk-git")
+ALL_TOOLS = (*TOOLS, *(p for p, _ in OWN_TOOLS))
 
 
 def digest(path):
@@ -68,7 +79,7 @@ def parse_checksums(path):
 def upstream(folder, suffix, ext):
     sums = parse_checksums(folder / "SHA256SUMS")
     files = {"THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_bytes()}
-    for name in ("brisk-0.4.0", "blood-data-0.3.0", "blood-browser-0.1.12"):
+    for name in ("brisk-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
         path = folder / f"{name}-{suffix}"
         if sums.get(path.name) != digest(path):
             raise ValueError(f"Missing, repeated or incorrect checksum for {path.name}")
@@ -95,6 +106,22 @@ def upstream(folder, suffix, ext):
         if not files.get(member):
             raise ValueError(f"Missing {member} in {suffix}")
     return files
+
+
+def checked_sources(files, ext):
+    sources = json.loads(files.get("blood/sources.json", b"null"))
+    if not isinstance(sources, dict) or set(sources) != set(DATA_TOOLS):
+        raise ValueError("Expected the four data utilities in blood/sources.json")
+    for name in DATA_TOOLS:
+        row = sources[name]
+        program = files[f"blood/{name}{ext}"]
+        if (not isinstance(row, dict) or row.get("filename") != name + ext
+                or row.get("installed_sha256") != digest_bytes(program) or row.get("bytes") != len(program)):
+            raise ValueError(f"Incorrect installed data for {name} in blood/sources.json")
+    browser_hash = digest_bytes(files["blood/blood-browser" + ext]).encode("ascii")
+    if files.get(BROWSER_NOTE, b"").count(browser_hash) != 1:
+        raise ValueError(f"Incorrect browser checksum in {BROWSER_NOTE}")
+    return sources, browser_hash
 
 
 def own_tools(folder, system, ext, *, allow_flat=True):
@@ -155,10 +182,9 @@ def assert_no_forbidden(files):
 
 def write_archive(path, files, ext):
     assert_no_forbidden(files)
-    all_tools = (*TOOLS, *(p for p, _ in OWN_TOOLS))
     # Record SHA-256 checksums of all bundled executables in blood/SHA256SUMS.
     blood_sums = []
-    for tool in all_tools:
+    for tool in ALL_TOOLS:
         member = f"blood/{tool}{ext}"
         if member in files:
             blood_sums.append(f"{digest_bytes(files[member])}  {tool}{ext}\n")
@@ -170,7 +196,7 @@ def write_archive(path, files, ext):
             for name, data in sorted(files.items()):
                 archive.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED)
     else:
-        executables = {"brisk", *("blood/" + t for t in all_tools)}
+        executables = {"brisk", *("blood/" + t for t in ALL_TOOLS)}
         with gzip.GzipFile(str(path), "wb", mtime=0) as stream, tarfile.open(
             fileobj=stream, mode="w"
         ) as archive:
@@ -184,7 +210,7 @@ def write_archive(path, files, ext):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("public", type=Path, help="0.4.0 public directory with SHA256SUMS")
     parser.add_argument("systems", nargs="+", choices=TARGETS)
     parser.add_argument(
@@ -194,8 +220,15 @@ def main():
         help="Folder with SHA256SUMS and local builds of " + ", ".join(p for p, _ in OWN_TOOLS),
     )
     parser.add_argument("--verify-only", action="store_true", help="check inputs without local builds")
-    parser.add_argument("--out", type=Path, default=ROOT / "dist" / VERSION)
-    args = parser.parse_args()
+    parser.add_argument("--out", type=Path)
+    signing.add_arguments(parser)
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        parser.error("Unrecognized packaging arguments. See --help for supported options")
+    try:
+        signed = signing.validate(args)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     if args.own_tools is None:
         if not args.verify_only:
             parser.error("--own-tools DIR is required unless --verify-only is given")
@@ -203,7 +236,56 @@ def main():
             "WARNING: --own-tools omitted. Skipping verification of locally built Blood programs.",
             file=sys.stderr,
         )
+    if not signed:
+        assemble(args, args.out or ROOT / "dist" / VERSION)
+        return
+    try:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+            stage = Path(tmp) / "release"
+            assemble(args, stage)
+            signing.require_fresh(args.out)
+            stage.rename(args.out)
+    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        parser.error(str(exc))
+
+
+def installer_files():
+    scripts = {}
+    for name, version in (("install.ps1", f"$version = '{VERSION}'"), ("install.sh", f"version={VERSION}")):
+        script = (ROOT / name).read_text(encoding="utf-8")
+        if script.splitlines().count("    " + version) != 1:
+            raise ValueError(f"Update {name} to match Cargo.toml version {VERSION}")
+        scripts[name] = script.encode("utf-8")
+    return scripts
+
+
+def describe_signed_copy(files, ext, sources, old_browser_hash):
+    for row in sources.values():
+        data = files["blood/" + row["filename"]]
+        row.update(installed_sha256=digest_bytes(data), bytes=len(data))
+    files["blood/sources.json"] = (json.dumps(sources, indent=2) + "\n").encode("utf-8")
+    new_browser_hash = digest_bytes(files["blood/blood-browser" + ext]).encode("ascii")
+    files[BROWSER_NOTE] = files[BROWSER_NOTE].replace(old_browser_hash, new_browser_hash)
+
+    pages = ["README.md", "docs/apple-silicon.md", "docs/browser.md",
+             "blood/upstream/blood-data-0.3.0-package.md", BROWSER_NOTE]
+    if ext:
+        status = b"The Windows programs in this ZIP have timestamped Authenticode signatures."
+    else:
+        status = (b"The Mac programs in this archive have Developer ID signatures and Apple notarization. "
+                  b"Keep Gatekeeper and quarantine enabled.")
+        pages.extend(f"blood/upstream/{name}/README.md" for name in DATA_TOOLS)
+    notice = (b"> " + status + b" The checksum file is unsigned. "
+              b"References to unsigned or ad hoc signed programs below describe the original downloads.\n\n")
+    for path in pages:
+        if path in files:
+            files[path] = notice + files[path]
+
+
+def assemble(args, out):
     allow_flat = len(args.systems) == 1
+    scripts = None
     sums = []
     for system in args.systems:
         ext = ".exe" if system == "windows-x64" else ""
@@ -226,23 +308,26 @@ def main():
             for path in ROOT.glob(pattern):
                 if path.is_file():
                     files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
-        args.out.mkdir(parents=True, exist_ok=True)
-        path = args.out / f"brisk-{VERSION}-{suffix}"
+        path = out / f"brisk-{VERSION}-{suffix}"
+        if args.sign_windows or args.sign_macos:
+            scripts = installer_files()
+            members = [binary.name, *(f"blood/{tool}{ext}" for tool in ALL_TOOLS)]
+            sources, old_browser_hash = checked_sources(files, ext)
+            signing.sign(args, files, members, scripts, path.name)
+            describe_signed_copy(files, ext, sources, old_browser_hash)
+        out.mkdir(parents=True, exist_ok=True)
         write_archive(path, files, ext)
         checksum = digest(path)
         sums.append(f"{checksum}  {path.name}\n")
         print(path.name, path.stat().st_size, "bytes", checksum)
     if sums:
-        for name, version in (("install.ps1", f"$version = '{VERSION}'"), ("install.sh", f"version={VERSION}")):
-            path = args.out / name
-            script = (ROOT / name).read_text(encoding="utf-8")
-            if script.splitlines().count("    " + version) != 1:
-                raise ValueError(f"Update {name} to match Cargo.toml version {VERSION}")
-            path.write_text(script, encoding="utf-8", newline="\n")
+        for name, data in (scripts or installer_files()).items():
+            path = out / name
+            path.write_bytes(data)
             checksum = digest(path)
             sums.append(f"{checksum}  {name}\n")
             print(name, path.stat().st_size, "bytes", checksum)
-        (args.out / "SHA256SUMS").write_text("".join(sums), encoding="ascii", newline="\n")
+        (out / "SHA256SUMS").write_text("".join(sums), encoding="ascii", newline="\n")
 
 
 if __name__ == "__main__":

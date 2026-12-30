@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -41,15 +42,22 @@ def make_public_dir(public: Path, systems: tuple[str, ...]) -> None:
             f"{make_archive(a1, {'THIRD-PARTY.txt': b'tp', 'licenses/rust-std.html.gz': b'gz'})}  {a1.name}\n"
         )
         data_members = {"README.md": b"blood-data"}
+        sources = {}
         for t in ("bcsv", "btoml", "bsort", "bjq"):
             data_members[t + ext] = f"bin-{t}".encode()
+            sources[t] = {"filename": t + ext, "archive_sha256": "a" * 64,
+                          "installed_sha256": pkg.digest_bytes(data_members[t + ext]),
+                          "bytes": len(data_members[t + ext])}
             data_members[f"upstream/{t}/LICENSE"] = b"MIT"
+            data_members[f"upstream/{t}/README.md"] = b"Upstream instructions\n"
             data_members[f"upstream/{t}/UNICODE-LICENSE.txt"] = b"Unicode"
+        data_members["sources.json"] = json.dumps(sources).encode()
         a2 = public / f"blood-data-0.3.0-{suffix}"
         sums.append(f"{make_archive(a2, data_members)}  {a2.name}\n")
 
         browser_members = {
             "blood-browser" + ext: b"bin-browser",
+            "README.md": f"Check the extracted browser.\n{pkg.digest_bytes(b'bin-browser')}\n".encode(),
             "LICENSE": b"MIT",
             "NOTICES.txt": b"Browser notices",
         }

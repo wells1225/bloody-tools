@@ -13,10 +13,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
@@ -399,10 +401,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--client", choices=["claude", "codex", "both"])
+    parser.add_argument("--expect-signed", metavar="CERT_SHA1",
+                        help="Verify the publisher, timestamp and native trust before installation")
+    parser.add_argument("--receipt", type=Path,
+                        help="Write a new private assembly receipt after all native checks pass")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run without -O to enable checks")
     archive = args.archive.resolve(strict=True)
+    if args.expect_signed is not None or args.receipt:
+        if __package__:
+            from . import assemble_release as release
+        else:
+            import assemble_release as release
+
+        if args.receipt and (args.receipt.exists() or args.receipt.is_symlink()):
+            parser.error("Choose a new receipt path")
+        try:
+            proof = release.check_native(archive, args.expect_signed)
+        except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile) as exc:
+            parser.error(str(exc))
+        print(f"OK  verified {proof['verification']} for {archive.name}")
     clients = [c for c in ("claude", "codex") if shutil.which(c)]
     if args.client:
         requested = ["claude", "codex"] if args.client == "both" else [args.client]
@@ -416,6 +435,15 @@ def main():
         assert shells and shells[0][0] == "powershell.exe"
     for shell in shells:
         smoke(archive, clients, shell)
+    if args.receipt:
+        try:
+            if release.checked_manifest(archive.parent, proof["platform"]) != proof["manifest_sha256"]:
+                parser.error("Release changed during the smoke test")
+            with args.receipt.open("x", encoding="utf-8") as stream:
+                json.dump(proof, stream, indent=2)
+                stream.write("\n")
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
 
 def smoke(archive, clients, shell):

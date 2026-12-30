@@ -110,6 +110,8 @@ Two builds of the Windows executable from different extraction paths on the test
 
 ## Assemble and test a release
 
+For a signed release, follow [Sign and verify native packages](signing.md) after preparing the inputs below. The default packaging commands produce unsigned builds. Keep each native output in its own directory.
+
 Use Python 3.11 or later. Run these commands from the source root. Put the [0.4.0 core, data and browser archives](downloads.md#brisk-040) for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies each archive before reading it. It uses [THIRD-PARTY.txt](../THIRD-PARTY.txt) from this checkout and the Rust standard library notices in `licenses/` from the old core.
 
 Before publishing, compare the dependency names and versions in `cargo tree --locked --target TARGET --edges normal,build` with the notices for each target. Verify that the decompressed `licenses/rust-std.html.gz` matches `share/doc/rust/COPYRIGHT-library.html` under `rustc --print sysroot`. Run `python3 -B scripts/test_package.py` to check the archive contents and permissions.
