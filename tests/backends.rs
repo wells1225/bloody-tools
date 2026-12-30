@@ -737,34 +737,36 @@ fn requests_reach_the_right_server(_: &Fixture) {
         ],
     );
     assert_eq!(
-        rows[1]["result"]["messages"][0]["content"]["text"],
-        "greet {\"who\":\"Ada\"}",
+        rows[1]["result"]["messages"][0]["content"]["text"], "greet {\"who\":\"Ada\"}",
         "{}",
         rows[1]
     );
     assert_eq!(
-        rows[2]["result"]["messages"][0]["content"]["text"],
-        "draft {\"topic\":\"x\"}",
+        rows[2]["result"]["messages"][0]["content"]["text"], "draft {\"topic\":\"x\"}",
         "{}",
         rows[2]
     );
     assert_eq!(
-        rows[3]["result"]["contents"][0]["text"],
-        "read docs://b/readme",
+        rows[3]["result"]["contents"][0]["text"], "read docs://b/readme",
         "{}",
         rows[3]
     );
     assert_eq!(
-        rows[4]["result"]["contents"][0]["text"],
-        "read docs://a/readme",
+        rows[4]["result"]["contents"][0]["text"], "read docs://a/readme",
         "{}",
         rows[4]
     );
     let events = trace(&f);
     assert!(events.contains("prompts/get greet\n"), "{events}");
     assert!(events.contains("prompts/get draft\n"), "{events}");
-    assert!(events.contains("resources/read docs://b/readme\n"), "{events}");
-    assert!(events.contains("resources/read docs://a/readme\n"), "{events}");
+    assert!(
+        events.contains("resources/read docs://b/readme\n"),
+        "{events}"
+    );
+    assert!(
+        events.contains("resources/read docs://a/readme\n"),
+        "{events}"
+    );
 }
 
 fn exact_address_beats_pattern_and_longest_pattern_wins(_: &Fixture) {
@@ -792,7 +794,10 @@ fn exact_address_beats_pattern_and_longest_pattern_wins(_: &Fixture) {
         assert_eq!(row["result"]["contents"][0]["uri"], uri, "{row}");
     }
     let events = trace(&f);
-    assert!(events.contains("resources/read docs://readme\n"), "{events}");
+    assert!(
+        events.contains("resources/read docs://readme\n"),
+        "{events}"
+    );
     assert!(
         events.contains("resources/read docs://dir/file.txt\n"),
         "{events}"
@@ -914,7 +919,8 @@ fn bad_names_and_addresses_are_refused(_: &Fixture) {
     let tools_reply = f.value(&["index", "tools-source.json", "refused-tools.json"]);
     assert_eq!(offered_reply["error"]["code"], "catalog", "{offered_reply}");
     assert_eq!(
-        offered_reply["error"]["message"], tools_reply["error"]["message"]
+        offered_reply["error"]["message"],
+        tools_reply["error"]["message"]
     );
     f.file("mode", "extras");
     assert_eq!(
@@ -961,7 +967,11 @@ fn unknown_names_get_the_right_code(_: &Fixture) {
     assert_eq!(rows[3]["error"]["code"], -32602, "{}", rows[3]);
     assert_eq!(rows[4]["error"]["code"], -32602, "{}", rows[4]);
     assert_eq!(rows[5]["error"]["code"], -32002, "{}", rows[5]);
-    assert_eq!(rows[5]["error"]["message"], "Resource not found", "{}", rows[5]);
+    assert_eq!(
+        rows[5]["error"]["message"], "Resource not found",
+        "{}",
+        rows[5]
+    );
     assert!(
         trace(&f).is_empty(),
         "bad requests launched the backend: {}",

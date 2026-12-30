@@ -79,14 +79,12 @@ fn owns_uri(spec: &Value, uri: &str) -> bool {
         .iter()
         .any(|resource| resource["uri"] == uri)
         || spec_list(spec, "templates").iter().any(|template| {
-            template["uriTemplate"]
-                .as_str()
-                .is_some_and(|template| {
-                    let prefix = template
-                        .split_once('{')
-                        .map_or(template, |(before, _)| before);
-                    uri.starts_with(prefix)
-                })
+            template["uriTemplate"].as_str().is_some_and(|template| {
+                let prefix = template
+                    .split_once('{')
+                    .map_or(template, |(before, _)| before);
+                uri.starts_with(prefix)
+            })
         })
 }
 
@@ -169,7 +167,10 @@ pub fn peer() {
                 "resources": spec.get("resources").cloned().unwrap_or_else(|| json!([]))
             }),
             "resources/templates/list"
-                if matches!(mode.as_str(), "extras-missing-templates" | "extras-list-error") =>
+                if matches!(
+                    mode.as_str(),
+                    "extras-missing-templates" | "extras-list-error"
+                ) =>
             {
                 let code = if mode == "extras-missing-templates" {
                     -32601

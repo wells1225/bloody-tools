@@ -16,7 +16,9 @@ pub(super) struct Extras {
 }
 
 fn prefix(template: &str) -> &str {
-    template.split_once('{').map_or(template, |(before, _)| before)
+    template
+        .split_once('{')
+        .map_or(template, |(before, _)| before)
 }
 
 fn invalid(alias: &str, message: &str) -> Error {
@@ -61,9 +63,12 @@ fn check_arguments(alias: &str, arguments: Option<&Value>) -> Result<()> {
     let Some(arguments) = arguments else {
         return Ok(());
     };
-    let list = arguments
-        .as_array()
-        .ok_or_else(|| invalid(alias, "Prompt arguments must be a list of objects with a name"))?;
+    let list = arguments.as_array().ok_or_else(|| {
+        invalid(
+            alias,
+            "Prompt arguments must be a list of objects with a name",
+        )
+    })?;
     if !list.iter().all(|arg| {
         arg.as_object()
             .and_then(|o| o.get("name"))
@@ -195,13 +200,7 @@ impl Extras {
             item.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "uri"
-                        | "name"
-                        | "title"
-                        | "description"
-                        | "mimeType"
-                        | "size"
-                        | "annotations"
+                    "uri" | "name" | "title" | "description" | "mimeType" | "size" | "annotations"
                 )
             });
             if extras.resources.contains_key(&uri) {
@@ -224,12 +223,7 @@ impl Extras {
             item.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "uriTemplate"
-                        | "name"
-                        | "title"
-                        | "description"
-                        | "mimeType"
-                        | "annotations"
+                    "uriTemplate" | "name" | "title" | "description" | "mimeType" | "annotations"
                 )
             });
             if extras.templates.contains_key(&template) {
