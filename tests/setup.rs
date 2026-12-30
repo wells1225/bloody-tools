@@ -903,6 +903,8 @@ fn main() {
     match env::args().nth(1).as_deref() {
         Some("--peer") => return fixture::peer(),
         Some(path) if path.ends_with("npx-cli.js") => return fixture::peer(),
+        Some("-y") => return fixture::peer(),
+        Some(a) if a.starts_with("@modelcontextprotocol/") => return fixture::peer(),
         Some("mcp-server-time") => return fixture::peer(),
         Some(a) if a.starts_with("mcp-server-time==") => return fixture::peer(),
         Some("-m") if env::args().nth(2).as_deref() == Some("mcp_server_time") => {
