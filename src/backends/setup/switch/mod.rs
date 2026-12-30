@@ -399,12 +399,14 @@ pub(crate) fn run(
         }
     }
     let count: usize = rows.iter().map(|row| row.moves.len()).sum();
-    let question = match count {
-        1 => "Move this server into Brisk? Brisk starts it to read its list of tools.".into(),
+    let question: String = match count {
+        1 => "Move this server into Brisk? Brisk starts it in this folder, with its keys,".into(),
         _ => format!(
-            "Move these {count} servers into Brisk? Brisk starts each one to read its list of tools."
+            "Move these {count} servers into Brisk? Brisk starts each one in this folder, with its keys,"
         ),
     };
+    let question =
+        format!("{question} to read its list of tools. Say yes only if you trust this folder.");
     if count == 0 || !(opts.yes || can_ask && choose::confirm(w, &question)?) {
         if json {
             print_json(w, true, &rows, None)?;

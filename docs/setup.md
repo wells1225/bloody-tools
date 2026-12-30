@@ -44,7 +44,7 @@ Brisk includes three standalone Blood servers (built with [Blood](https://github
 ## Choose tools in a terminal
 
 1. Check the numbered servers and the workspace. Setup lists unsupported servers separately with a reason. Listing starts no programs.
-2. Enter the numbers of servers you trust. Brisk starts each one to list its tools. A package launcher such as `npx` may download and run code.
+2. Enter the numbers of servers you trust. Brisk starts each one in the current folder to list its tools, so use a folder you trust. A package launcher such as `npx` may download and run code.
 3. Choose which tools your agent may use through Brisk. At either question, enter a list such as `1,3-5`, use the full range shown for all, or press Enter to skip. Servers supply their own descriptions and hints. A read-only hint does not enforce read-only access.
 4. Press Enter to leave Blood Browser off. It has had no security audit. Allow it only for trusted pages.
 5. Check the selection and output directory. Confirm with `y`. Brisk starts the selected servers again to [index the approved tools](backends.md) and verify their identities.

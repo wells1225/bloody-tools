@@ -1,5 +1,5 @@
 //! Changes the settings files, keeps a private copy and undoes a switch.
-use super::places::Kind;
+use super::{super::sources, places::Kind};
 use crate::{
     Error, Result,
     backends::hidden::Hidden,
@@ -571,8 +571,25 @@ fn rollback(dir: &Path, journal: &mut Journal, touched: &[bool], first: Error) -
     first
 }
 
+/// A record can only lead to the settings that Claude Code and Codex use now.
+fn in_use(rec: &FileRecord) -> bool {
+    rec.slots.iter().all(|slot| {
+        let now = match slot.kind.as_str() {
+            "codex" => sources::codex_path(),
+            _ => sources::claude_path(),
+        };
+        now.is_some_and(|now| {
+            now == Path::new(&rec.path) || same_file::is_same_file(now, &rec.path).unwrap_or(false)
+        })
+    })
+}
+
 /// Undoes the newest switch that is not undone. Returns `None` when there is none.
 pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
+    undo_where(out, in_use)
+}
+
+fn undo_where(out: &Path, allowed: fn(&FileRecord) -> bool) -> Result<Option<Undone>> {
     let mut chosen = None;
     for (_, dir) in folders(out)?.into_iter().rev() {
         if let Some(journal) = load_journal(&dir)?
@@ -585,6 +602,12 @@ pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
     let Some((dir, mut journal)) = chosen else {
         return Ok(None);
     };
+    if let Some(rec) = journal.files.iter().find(|rec| !allowed(rec)) {
+        return Err(Error::invalid(format!(
+            "That switch changed {}, which is not the settings file in use now. If you had set CLAUDE_CONFIG_DIR or CODEX_HOME, set it again and undo once more.",
+            super::clean(&rec.path)
+        )));
+    }
     let mut undone = Undone::default();
     for rec in &journal.files {
         let (restored, left, clients) = undo_file(&dir, rec, &mut undone.warning)?;
@@ -625,6 +648,10 @@ pub(super) fn unfinished(out: &Path) -> Result<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn undo(out: &Path) -> Result<Option<Undone>> {
+        undo_where(out, |_| true)
+    }
 
     const CLAUDE: &str = "{\n  \"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-github\"}},\n    \"linear\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-linear\"}}\n  },\n  \"projects\": {\n    \"P\": {\n      \"mcpServers\": {\n        \"pj\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-pj\"}}\n      }\n    }\n  },\n  \"numStartups\": 1\n}\n";
     const CODEX: &str = "model = \"m\"\n\n[mcp_servers.docs]\ncommand = \"npx\"\nenv = { API_KEY = \"SENTINEL-docs\" }\n";

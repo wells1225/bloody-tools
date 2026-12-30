@@ -372,6 +372,9 @@ pub fn run() {
     one_client_fails_the_other_is_put_back();
     a_later_server_joins();
     servers_in_one_brisk_get_only_their_own_key();
+    a_new_key_does_not_replace_one_from_the_shell();
+    a_codex_hook_pattern_keeps_the_server();
+    undo_only_changes_the_settings_in_use();
     plain_text_says_what_to_do_next();
     an_unfinished_switch_is_found_first();
     undo_without_a_switch();
@@ -679,6 +682,88 @@ fn servers_in_one_brisk_get_only_their_own_key() {
     let expected = [("a", "A"), ("b", "B")]
         .map(|(name, key)| format!("{name} {key} {}", hash_hex(&format!("SENTINEL-{name}"))));
     assert_eq!(seen, expected, "{log}");
+}
+
+/// Setup prints an entry without the key when the key is only set in the shell.
+fn a_new_key_does_not_replace_one_from_the_shell() {
+    let sandbox = Sandbox::new();
+    let with_key = |name: &str, key: &str, value: &str| {
+        let mut server = peer(name, &["keys"]);
+        server["env"] = json!({key: value});
+        server
+    };
+    let old = with_key("old", "DEMO_API_KEY", "SENTINEL-old");
+    write_claude(&sandbox, &json!({"mcpServers": {"old": old}}));
+    let (_, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(report["changed"], true, "{report}");
+    let mut settings = claude(&sandbox);
+    let servers = settings["mcpServers"].as_object_mut().unwrap();
+    servers["brisk"].as_object_mut().unwrap().remove("env");
+    let new = with_key("new", "DEMO_API_KEY", "SENTINEL-new");
+    servers.insert("new".into(), new);
+    let free = with_key("free", "FREE_KEY", "SENTINEL-free");
+    servers.insert("free".into(), free);
+    write_claude(&sandbox, &settings);
+
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let user = place(&report, "Claude Code", "all projects");
+    assert_eq!(moved_names(user), ["free"], "{user}");
+    assert_eq!(
+        stayed(user, "new").as_deref(),
+        Some("a server already in Brisk takes DEMO_API_KEY from your shell")
+    );
+    let after = claude(&sandbox);
+    assert_eq!(after["mcpServers"]["new"], settings["mcpServers"]["new"]);
+    assert!(after["mcpServers"]["brisk"]["env"]["DEMO_API_KEY"].is_null());
+}
+
+fn a_codex_hook_pattern_keeps_the_server() {
+    let sandbox = Sandbox::new();
+    let server = |name: &str| {
+        let server = peer(name, &["delete"]);
+        let (command, args) = (&server["command"], &server["args"]);
+        format!("[mcp_servers.{name}]\ncommand = {command}\nargs = {args}\n")
+    };
+    write_codex(&sandbox, &(server("github") + &server("other")));
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "^mcp__(github|gitlab)__delete"}]}});
+    fs::write(sandbox.path("codex/hooks.json"), hooks.to_string()).unwrap();
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let place = place(&report, "Codex", "all projects");
+    assert_eq!(moved_names(place), ["other"], "{place}");
+    let why = stayed(place, "github").unwrap_or_else(|| panic!("{place}"));
+    assert_eq!(why, "a hook in hooks.json is written for its old name");
+    let after = codex(&sandbox);
+    assert!(after["mcp_servers"].get("github").is_some());
+}
+
+fn undo_only_changes_the_settings_in_use() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    let (_, report) = switch_yes(&sandbox, &[]);
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    let record = folder.join("journal.json");
+    let good = fs::read(&record).unwrap();
+    let victim = sandbox.path("victim.txt");
+    fs::copy(sandbox.path("claude/.claude.json"), &victim).unwrap();
+    let before = fs::read(&victim).unwrap();
+    let mut journal: Value = serde_json::from_slice(&good).unwrap();
+    journal["files"][0]["path"] = json!(victim.to_str().unwrap());
+    fs::write(&record, journal.to_string()).unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr) + String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("CLAUDE_CONFIG_DIR"), "{text}");
+    assert_eq!(fs::read(&victim).unwrap(), before);
+
+    fs::write(&record, good).unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(claude(&sandbox)["mcpServers"]["github"].is_object());
 }
 
 fn plain_text_says_what_to_do_next() {

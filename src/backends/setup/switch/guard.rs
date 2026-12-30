@@ -1,6 +1,9 @@
 //! The person's own rules, hooks and files that depend on a server's name.
 use super::places::{Kind, Place};
-use crate::backends::hidden::Hidden;
+use crate::{
+    backends::hidden::Hidden,
+    workspace::{limited, regular},
+};
 use regex::Regex;
 use serde_json::Value as Json;
 use std::{
@@ -10,9 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 2_000;
 const MAX_DEPTH: usize = 6;
+const MANAGED_CODEX: &str = "this computer has company-managed Codex settings";
 
 #[derive(Clone, Copy, PartialEq)]
 enum RuleKind {
@@ -38,8 +42,10 @@ struct Rule {
 }
 
 struct Hook {
-    /// `None` runs for every tool.
-    matcher: Option<Hidden>,
+    /// `None` when it cannot be read.
+    matcher: Option<Matcher>,
+    /// The `if` of every command. It is written like a permission rule.
+    conditions: Vec<Hidden>,
     /// The whole hook, because its conditions and commands may name a tool too.
     text: Hidden,
     file: String,
@@ -153,22 +159,26 @@ impl Rules {
         }
         for hook in &self.hooks {
             let Some(matcher) = &hook.matcher else {
-                continue;
-            };
-            let Some(matcher) = Matcher::read(matcher.expose()) else {
                 return Some(format!("a hook in {} cannot be read", hook.file));
             };
-            if names
-                .iter()
-                .any(|(old, new)| matcher.covers(&old.tool) != matcher.covers(&new.tool))
-            {
+            let condition = |text: &Hidden| rule_splits(text.expose(), &names);
+            if matcher.splits(&names) || hook.conditions.iter().any(condition) {
                 return Some(format!(
                     "a hook in {} is written for its old name",
                     hook.file
                 ));
             }
         }
-        None
+        self.docs
+            .iter()
+            .filter(|doc| doc.markdown)
+            .find(|doc| front_matter_splits(doc.text.expose(), &names))
+            .map(|doc| {
+                format!(
+                    "your file {} would treat its new name differently",
+                    doc.file
+                )
+            })
     }
 
     /// True when an "always allow" rule no longer covers the new names.
@@ -270,22 +280,38 @@ impl Rules {
                 }
             }
         }
-        if let Some(events) = settings.get("hooks") {
-            for hooks in events.as_object().ok_or_else(bad)?.values() {
-                for hook in hooks.as_array().ok_or_else(bad)? {
-                    if !hook.is_object() {
-                        return Err(bad());
-                    }
-                    let matcher = match hook.get("matcher") {
-                        None | Some(Json::Null) => None,
-                        Some(matcher) => Some(matcher.as_str().ok_or_else(bad)?),
-                    };
-                    self.hooks.push(Hook {
-                        matcher: matcher.map(|matcher| Hidden::new(matcher.to_owned())),
-                        text: Hidden::new(hook.to_string()),
-                        file: file.to_owned(),
-                    });
+        self.hooks(settings, file, false)
+    }
+
+    fn hooks(&mut self, settings: &Json, file: &str, codex: bool) -> Result<(), String> {
+        let bad = || format!("the file {file} cannot be read");
+        let Some(events) = settings.get("hooks") else {
+            return Ok(());
+        };
+        for hooks in events.as_object().ok_or_else(bad)?.values() {
+            // Codex also keeps other tables here, such as the hooks you trust.
+            if codex && !hooks.is_array() {
+                continue;
+            }
+            for hook in hooks.as_array().ok_or_else(bad)? {
+                if !hook.is_object() {
+                    return Err(bad());
                 }
+                let matcher = match hook.get("matcher") {
+                    None | Some(Json::Null) => Some(Matcher::All),
+                    Some(matcher) => Matcher::read(matcher.as_str().ok_or_else(bad)?, codex),
+                };
+                let commands = hook.get("hooks").and_then(Json::as_array);
+                let conditions = commands
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|command| Some(Hidden::new(command.get("if")?.as_str()?.into())));
+                self.hooks.push(Hook {
+                    matcher,
+                    conditions: conditions.collect(),
+                    text: Hidden::new(hook.to_string()),
+                    file: file.to_owned(),
+                });
             }
         }
         Ok(())
@@ -293,13 +319,12 @@ impl Rules {
 
     fn load_codex(&mut self, reader: &mut Reader<'_>) -> Result<(), String> {
         let dirs = reader.dirs;
-        for name in ["requirements.toml", "managed_config.toml", "config.toml"] {
-            if let Some(folder) = &dirs.managed
-                && let Some(value) = reader.toml(&folder.join(name), name)?
-                && value.get("mcp_servers").is_some()
-            {
-                return Err("this computer has company-managed Codex settings".into());
-            }
+        if dirs.policy {
+            return Err(MANAGED_CODEX.into());
+        }
+        if let Some(folder) = &dirs.managed {
+            let label = folder.to_string_lossy().replace('\\', "/");
+            self.codex_settings(folder, &label, true, reader)?;
         }
         if let Some(config) = &dirs.config {
             self.codex_folder(config, "", reader)?;
@@ -333,12 +358,8 @@ impl Rules {
         label: &str,
         reader: &mut Reader<'_>,
     ) -> Result<(), String> {
-        for name in [
-            "config.toml",
-            "hooks.json",
-            "AGENTS.md",
-            "AGENTS.override.md",
-        ] {
+        self.codex_settings(folder, label, false, reader)?;
+        for name in ["AGENTS.md", "AGENTS.override.md"] {
             self.doc(&folder.join(name), &under(label, name), reader)?;
         }
         for (name, markdown) in [
@@ -354,6 +375,37 @@ impl Rules {
                 0,
                 &mut self.docs,
             )?;
+        }
+        Ok(())
+    }
+
+    fn codex_settings(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        managed: bool,
+        reader: &Reader<'_>,
+    ) -> Result<(), String> {
+        for name in [
+            "requirements.toml",
+            "managed_config.toml",
+            "config.toml",
+            "hooks.json",
+        ] {
+            let (path, file) = (folder.join(name), under(label, name));
+            let settings = if name == "hooks.json" {
+                reader.json(&path, &file)?
+            } else {
+                reader.toml(&path, &file)?
+            };
+            let Some(settings) = settings else {
+                continue;
+            };
+            if (managed || name != "config.toml") && settings.get("mcp_servers").is_some() {
+                return Err(MANAGED_CODEX.into());
+            }
+            self.hooks(&settings, &file, true)?;
+            self.doc(&path, &file, reader)?;
         }
         Ok(())
     }
@@ -448,7 +500,14 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     text.ends_with(end)
 }
 
-/// How Claude Code reads the `matcher` of a hook.
+/// True when a permission rule fits only one of a tool's two names.
+fn rule_splits(rule: &str, names: &[(ToolName, ToolName)]) -> bool {
+    names
+        .iter()
+        .any(|(old, new)| old.covered_by(rule) != new.covered_by(rule))
+}
+
+/// How a client reads the `matcher` of a hook.
 enum Matcher {
     All,
     Names(Vec<String>),
@@ -456,12 +515,13 @@ enum Matcher {
 }
 
 impl Matcher {
-    fn read(text: &str) -> Option<Self> {
+    /// Claude Code compares a plain name as a whole. Codex always reads a pattern.
+    fn read(text: &str, codex: bool) -> Option<Self> {
         if text.is_empty() || text == "*" {
             return Some(Self::All);
         }
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | ',' | '|');
-        if text.chars().all(plain) {
+        if !codex && text.chars().all(plain) {
             let names = text.split([',', '|']).map(|name| name.trim().to_owned());
             return Some(Self::Names(names.collect()));
         }
@@ -475,6 +535,13 @@ impl Matcher {
             Self::Pattern(pattern) => pattern.is_match(tool),
         }
     }
+
+    /// True when it fits only one of a tool's two names.
+    fn splits(&self, names: &[(ToolName, ToolName)]) -> bool {
+        names
+            .iter()
+            .any(|(old, new)| self.covers(&old.tool) != self.covers(&new.tool))
+    }
 }
 
 /// `mcp__<server>`, but not as the start of a longer server name.
@@ -487,14 +554,36 @@ fn names_server(text: &str, server: &str) -> bool {
     })
 }
 
+/// The lines between the two `---` at the start of a Markdown file.
+fn front_matter(text: &str) -> impl Iterator<Item = &str> {
+    let mut lines = text.lines();
+    let found = lines.next().map(str::trim_end) == Some("---");
+    lines.take_while(move |line| found && line.trim_end() != "---")
+}
+
+/// Agents, skills and commands can have tool lists and hooks of their own.
+fn front_matter_splits(text: &str, names: &[(ToolName, ToolName)]) -> bool {
+    let splits = |text: &str| {
+        text.contains("mcp__")
+            && (rule_splits(text, names)
+                || Matcher::read(text, false).is_some_and(|matcher| matcher.splits(names)))
+    };
+    front_matter(text)
+        .filter(|line| !line.starts_with("description:"))
+        .any(|line| {
+            let line = line.trim().trim_start_matches("- ");
+            let value = line.split_once(": ").map_or(line, |(_, value)| value);
+            splits(value.trim().trim_matches(['"', '\'']))
+                || line
+                    .split([' ', ',', '"', '\'', '[', ']', '{', '}'])
+                    .any(splits)
+        })
+}
+
 /// A `tools:` or `mcpServers:` line, or the list below it, that has the server as a word.
 fn front_matter_names(text: &str, server: &str) -> bool {
-    let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        return false;
-    }
     let mut inside = None;
-    for line in lines.take_while(|line| line.trim_end() != "---") {
+    for line in front_matter(text) {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         let mut value = trimmed;
@@ -535,7 +624,7 @@ struct Dirs {
     managed: Option<PathBuf>,
     /// The system has a company policy for this client.
     policy: bool,
-    max_bytes: u64,
+    max_bytes: usize,
     max_files: usize,
 }
 
@@ -561,7 +650,11 @@ impl Dirs {
             config,
             projects: projects(place, root),
             managed: Some(managed_folder(codex)),
-            policy: !codex && claude_policy(),
+            policy: if codex {
+                mac_policy("com.openai.codex.plist")
+            } else {
+                claude_policy()
+            },
             max_bytes: MAX_BYTES,
             max_files: MAX_FILES,
         }
@@ -667,8 +760,11 @@ fn claude_policy() -> bool {
 
 #[cfg(not(windows))]
 fn claude_policy() -> bool {
+    mac_policy("com.anthropic.claudecode.plist")
+}
+
+fn mac_policy(file: &str) -> bool {
     let folder = Path::new("/Library/Managed Preferences");
-    let file = "com.anthropic.claudecode.plist";
     cfg!(target_os = "macos")
         && (folder.join(file).exists()
             || env::var_os("USER").is_some_and(|user| folder.join(user).join(file).exists()))
@@ -685,16 +781,18 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// `None` for a missing file. A file that is there but cannot be read is an error.
     fn read(&self, path: &Path, file: &str) -> Result<Option<String>, String> {
-        let bad = |_| format!("the file {file} cannot be read");
-        let size = match fs::metadata(path) {
-            Ok(found) => found.len(),
+        let bad = || format!("the file {file} cannot be read");
+        let real = match fs::canonicalize(path) {
+            Ok(real) => real,
             Err(error) if missing(&error) => return Ok(None),
-            Err(error) => return Err(bad(error)),
+            Err(_) => return Err(bad()),
         };
-        if size > self.dirs.max_bytes {
-            return Err(format!("the file {file} is too large for Brisk to check"));
-        }
-        let bytes = fs::read(path).map_err(bad)?;
+        // A link can lead to a device that never ends.
+        let opened = regular(&real).map_err(|_| bad())?;
+        let bytes = limited(opened, self.dirs.max_bytes).map_err(|error| match error.code {
+            "limit" => format!("the file {file} is too large for Brisk to check"),
+            _ => bad(),
+        })?;
         let text = String::from_utf8_lossy(&bytes);
         Ok(Some(
             text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
@@ -756,7 +854,8 @@ impl Reader<'_> {
                 continue;
             }
             let markdown = is_markdown(&path);
-            let large = || fs::metadata(&path).is_ok_and(|found| found.len() > self.dirs.max_bytes);
+            let large =
+                || fs::metadata(&path).is_ok_and(|found| found.len() > self.dirs.max_bytes as u64);
             if !markdown && (only_markdown || large()) {
                 continue;
             }
@@ -921,6 +1020,126 @@ mod tests {
             let stays = rules.stays("github", "brisk", "github", &tools);
             assert_eq!(stays.is_some(), expected, "hook {matcher:?}: {stays:?}");
         }
+    }
+
+    #[test]
+    fn a_hook_condition_is_compared_too() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = config_dirs(temp.path());
+        let tools = vec!["delete_repo".to_owned()];
+        for (condition, expected) in [
+            ("mcp__git*", true),
+            ("mcp__brisk__*", true),
+            ("mcp__*__delete_repo", false),
+            ("Bash(rm *)", false),
+        ] {
+            let group = json!({"matcher": "mcp__.*",
+                "hooks": [{"type": "command", "if": condition, "command": "check"}]});
+            let settings = json!({"hooks": {"PreToolUse": [group]}}).to_string();
+            write(&temp.path().join("settings.json"), &settings);
+            let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
+            let stays = rules.stays("github", "brisk", "github", &tools);
+            assert_eq!(stays.is_some(), expected, "{condition}: {stays:?}");
+        }
+    }
+
+    #[test]
+    fn codex_hooks_get_the_same_answer_everywhere() {
+        let tools = vec!["delete_repo".to_owned()];
+        // Codex reads a pattern, also when it looks like a plain name.
+        let cases = [
+            ("^mcp__git", true),
+            ("mcp__git.*", true),
+            ("mcp__git", true),
+            ("^mcp__(github|gitlab)__delete", true),
+            ("^mcp__brisk__.*", true),
+            ("(?!x)y", true),
+            ("github__delete_repo", false),
+            ("mcp__.*", false),
+            ("^Bash$", false),
+            ("*", false),
+            ("", false),
+        ];
+        for file in ["hooks.json", "config.toml", "requirements.toml"] {
+            for (folder, managed) in [("config", false), ("work/.codex", false), ("etc", true)] {
+                for (matcher, expected) in cases {
+                    let temp = tempfile::tempdir().unwrap();
+                    let text = if file == "hooks.json" {
+                        json!({"hooks": {"PreToolUse": [{"matcher": matcher}]}}).to_string()
+                    } else {
+                        format!(
+                            "[hooks.state.\"a:0\"]\ntrusted_hash = \"x\"\n[[hooks.PreToolUse]]\nmatcher = '{matcher}'\n"
+                        )
+                    };
+                    write(&temp.path().join(folder).join(file), &text);
+                    let dirs = Dirs {
+                        projects: vec![Project {
+                            folder: temp.path().join("work"),
+                            label: String::new(),
+                        }],
+                        managed: managed.then(|| temp.path().join(folder)),
+                        ..config_dirs(&temp.path().join("config"))
+                    };
+                    let rules = load(&dirs, Kind::Codex, "", "github", "github").unwrap();
+                    let stays = rules.stays("github", "brisk", "github", &tools);
+                    let case = format!("{folder}/{file} {matcher:?}: {stays:?}");
+                    assert_eq!(stays.is_some(), expected, "{case}");
+                    assert!(stays.is_none_or(|why| why.contains(file)), "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn patterns_in_agent_and_skill_files_are_compared() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = config_dirs(temp.path());
+        let tools = vec!["delete_repo".to_owned()];
+        for (lines, expected) in [
+            ("hooks:\n  PreToolUse:\n    - matcher: \"mcp__git.*\"", true),
+            (
+                "hooks:\n  PreToolUse:\n    - matcher: mcp__(github|gitlab)__.*",
+                true,
+            ),
+            ("hooks: {PreToolUse: [{matcher: 'mcp__git.*'}]}", true),
+            ("allowed-tools: Read, mcp__brisk__*", true),
+            ("tools:\n  - Read\n  - mcp__brisk", true),
+            ("tools: [Read, mcp__git*]", true),
+            ("hooks:\n  PreToolUse:\n    - matcher: \"mcp__.*\"", false),
+            ("tools: Read, mcp__brisk__git__status", false),
+            ("description: Uses mcp__brisk__* a lot", false),
+            (
+                "tools: Read, Bash(git *)\n---\nPrefer mcp__brisk__* here",
+                false,
+            ),
+        ] {
+            let file = temp.path().join("agents").join("deploy.md");
+            write(&file, &format!("---\nname: deploy\n{lines}\n---\nText\n"));
+            let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
+            assert_eq!(rules.mentions("github"), None, "{lines}");
+            let stays = rules.stays("github", "brisk", "github", &tools);
+            assert_eq!(stays.is_some(), expected, "{lines}: {stays:?}");
+            assert!(stays.is_none_or(|why| why.contains("agents/deploy.md")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_device_is_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            projects: vec![Project {
+                folder: temp.path().to_path_buf(),
+                label: String::new(),
+            }],
+            ..no_dirs()
+        };
+        std::os::unix::fs::symlink("/dev/zero", temp.path().join(".mcp.json")).unwrap();
+        let error = load(&dirs, Kind::ClaudeUser, "{}", "github", "github");
+        assert_eq!(
+            error.err().as_deref(),
+            Some("the file .mcp.json cannot be read")
+        );
     }
 
     #[test]

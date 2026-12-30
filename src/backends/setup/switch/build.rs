@@ -79,6 +79,12 @@ pub(super) fn build(
     let mut shared = Shared::default();
     shared.add(&env, &forward);
     let mut lists = Lists::load(previous.and_then(|previous| previous.catalog.as_deref()))?;
+    shared.earlier = lists
+        .servers
+        .values()
+        .flat_map(|server| &server.pass_env)
+        .map(|name| variable_key(name))
+        .collect();
     let mut new = BTreeMap::new();
     let mut moved = vec![];
     let mut stayed = vec![];
@@ -174,9 +180,23 @@ fn start(
     Ok(server)
 }
 
-/// What the one Brisk entry hands to its servers: a value, or `None` for a forwarded name.
 #[derive(Default)]
-struct Shared<'a>(BTreeMap<String, (&'a str, Option<&'a Hidden>)>);
+struct Shared<'a> {
+    /// What the one Brisk entry hands to its servers: a value, or `None` for a forwarded name.
+    held: BTreeMap<String, (&'a str, Option<&'a Hidden>)>,
+    /// Names that servers in the earlier list get. One that the entry does not hold comes from
+    /// the person's shell, so a value in the entry would take its place.
+    earlier: BTreeSet<String>,
+}
+
+/// Windows does not tell names apart by case.
+fn variable_key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_owned()
+    }
+}
 
 fn variables<'a>(
     env: &'a Overlay,
@@ -185,15 +205,7 @@ fn variables<'a>(
     env.iter()
         .map(|(name, value)| (name, Some(value)))
         .chain(forward.iter().map(|name| (name, None)))
-        .map(|(name, value)| {
-            // Windows does not tell names apart by case.
-            let key = if cfg!(windows) {
-                name.to_ascii_uppercase()
-            } else {
-                name.clone()
-            };
-            (key, name.as_str(), value)
-        })
+        .map(|(name, value)| (variable_key(name), name.as_str(), value))
 }
 
 impl<'a> Shared<'a> {
@@ -203,7 +215,13 @@ impl<'a> Shared<'a> {
         forward: &BTreeSet<String>,
     ) -> std::result::Result<(), String> {
         for (key, name, value) in variables(env, forward) {
-            let same = match (self.0.get(&key), value) {
+            let same = match (self.held.get(&key), value) {
+                (None, Some(_)) if self.earlier.contains(&key) => {
+                    return Err(format!(
+                        "a server already in Brisk takes {} from your shell",
+                        clean(name)
+                    ));
+                }
                 (None, _) | (Some((_, None)), None) => true,
                 (Some((_, Some(held))), Some(value)) => held.same(value),
                 _ => false,
@@ -220,18 +238,18 @@ impl<'a> Shared<'a> {
 
     fn add(&mut self, env: &'a Overlay, forward: &'a BTreeSet<String>) {
         for (key, name, value) in variables(env, forward) {
-            self.0.entry(key).or_insert((name, value));
+            self.held.entry(key).or_insert((name, value));
         }
     }
 
     fn values(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.0
+        self.held
             .values()
             .filter_map(|(name, value)| Some((*name, value.as_ref()?.expose())))
     }
 
     fn forwarded(&self) -> impl Iterator<Item = &'a str> {
-        self.0
+        self.held
             .values()
             .filter(|(_, value)| value.is_none())
             .map(|(name, _)| *name)
@@ -554,6 +572,12 @@ mod tests {
             shared.conflict(&value("key", "b"), &none).is_err(),
             cfg!(windows)
         );
+        // An earlier server gets this one from the shell.
+        shared.earlier = ["KEY", "SHELL_KEY"].map(variable_key).into();
+        assert!(shared.conflict(&value("KEY", "a"), &none).is_ok());
+        assert!(shared.conflict(&value("SHELL_KEY", "b"), &none).is_err());
+        let shell = BTreeSet::from(["SHELL_KEY".to_owned()]);
+        assert!(shared.conflict(&Overlay::new(), &shell).is_ok());
     }
 
     #[test]

@@ -18,8 +18,10 @@ It handles Claude Code and Codex only.
 3. It asks one question. Enter means no.
 
    ```
-   Move these 4 servers into Brisk? Brisk starts each one to read its list of tools. [y/N]
+   Move these 4 servers into Brisk? Brisk starts each one in this folder, with its keys, to read its list of tools. Say yes only if you trust this folder. [y/N]
    ```
+
+   Some programs load files from the folder they start in. Do not run this in a folder you downloaded and have not looked at. `--yes` does not ask, so the same holds there.
 
 4. After you answer yes, Brisk starts each server and reads its list of tools. A server that fails here stays where it is, with the reason. The others go on.
 5. It tests the exact new Brisk entry before touching any settings.
@@ -54,11 +56,12 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | A value in `env` is not plain text, or contains `${`. | Set the value as plain text in `env`, or leave it there. |
 | It sets a name every program shares, such as `PATH` or `HOME`. | Remove that name from the server's `env`. |
 | Another moved server uses the same key name with a different value. The first moves, the second stays. | Use `--keep` on the first server if you want the second one to move instead. |
+| A server already in Brisk takes the same key name from your shell. A value in the Brisk entry would replace it. | Leave it where it is. |
 | It offers prompts or resources Brisk cannot pass on: a name or address Brisk cannot use, or an address another moved server also claims. | Leave it where it is. |
 | Its arguments look like they contain a key. `brisk setup` refuses those too. | Leave it where it is. |
 | One of its tools has a name Brisk cannot use, or its new full name is over 128 characters. Claude Code drops longer names. | Leave it where it is. |
 | It is `@playwright/mcp` or `chrome-devtools-mcp`. They keep a page open, and Brisk closes idle servers. | Keep it connected directly. |
-| A permission rule or hook gives a different answer for the new tool name than for the old one. This stops a "never do this" rule from quietly no longer applying. | Leave it where it is. |
+| A permission rule or hook gives a different answer for the new tool name than for the old one. The tool lists and hooks at the top of your agent, skill and command files count too. This stops a "never do this" rule from quietly no longer applying. | Leave it where it is. |
 | A deny or ask rule, a hook, or one of your agent, skill, command, rule, `CLAUDE.md` or `AGENTS.md` files names the server. | Leave it where it is. |
 | Another project, `.mcp.json` or a project's Codex settings have a server with the same name. | Leave it where it is. |
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
@@ -88,9 +91,13 @@ A whole client stays as it is, shown before the question while the other client 
 
 - Brisk never puts a key in a program argument, in output, in `--json`, in an error, or in a log.
 - Keys go from the old entry to the new Brisk entry in the same settings file, which already holds them. Each server still gets only the key names it had before, not its neighbours'.
-- The only other copy is the private one for undo, readable by your account only. It is a folder named `switch-N` in Brisk's output folder: the trusted directory outside the workspace you can choose with `--out DIR`. By default that is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user.
+- The only other copy it keeps is the private one for undo, readable by your account only. It is a folder named `switch-N` in Brisk's output folder: the trusted directory outside the workspace you can choose with `--out DIR`. By default that is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user.
 
 The private copy contains keys. To delete it, remove the `switch-N` folder. Undo no longer works after that.
+
+If the computer stops while Brisk writes, a file whose name starts with `.brisk-` can stay next to your settings file. It can contain keys. Delete it once your settings are fine.
+
+Anyone who can write to the output folder can change which programs Brisk starts and what undo puts back. With `--out`, choose a folder that only you can write to.
 
 ## Undo
 
@@ -102,7 +109,7 @@ Run `brisk switch --undo`.
 - Running undo again goes one switch further back.
 - If a switch was interrupted or could not put a file back, the next run finds it and offers to undo it first. With `--yes` it stops with exit code 2 and prints the undo command.
 
-Undo changes nothing else in your settings files.
+Undo changes nothing else in your settings files. It only touches the settings Claude Code and Codex use now. If you had set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for the switch, set it for undo too.
 
 ## Add a server later
 
@@ -115,4 +122,4 @@ Add it to Claude Code or Codex the normal way, then run `brisk switch` again. Se
 - Written instructions a server sends to the agent are not passed on, nor are roots, sampling or questions to the user.
 - Prompts get a longer name: `/mcp__git__summarize` becomes `/mcp__brisk__git__summarize`. The lists of tools, prompts and resources are the ones from the day of the switch. To refresh them, run `brisk switch --undo` and then `brisk switch` again.
 - Calls to different servers run one after another.
-- Company rules sent by a server at sign-in, hooks inside plugins, and hook scripts outside your `hooks` folders cannot be seen from here. If such a script checks for a tool's old name, use `--keep` for that server.
+- Company rules sent by a server at sign-in, hooks inside plugins, a `.codex` folder deeper inside a project, and hook scripts outside your `hooks` folders cannot be seen from here. If such a script checks for a tool's old name, use `--keep` for that server.
