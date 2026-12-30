@@ -1,5 +1,6 @@
 #[path = "support/peer.rs"]
 mod fixture;
+#[allow(dead_code)]
 #[path = "support/sandbox.rs"]
 mod sandbox;
 

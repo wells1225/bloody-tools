@@ -86,6 +86,7 @@ pub(super) struct Shape {
     pub cwd: Option<String>,
     env: Vec<(String, Option<String>)>,
     env_vars: Vec<String>,
+    env_var_bad: bool,
     url: bool,
     transport_bad: bool,
     enabled_off: bool,
@@ -121,6 +122,7 @@ pub(super) fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
         cwd: map.get("cwd").and_then(Json::as_str).map(str::to_owned),
         env: vec![],
         env_vars: vec![],
+        env_var_bad: false,
         url: map.get("url").is_some_and(|value| !value.is_null()),
         transport_bad: map
             .get("type")
@@ -141,6 +143,12 @@ pub(super) fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
     let env_vars = list("env_vars", |item| {
         item.as_str().or_else(|| item.get("name")?.as_str())
     });
+    if let Some(items) = map.get("env_vars").and_then(Json::as_array) {
+        shape.env_var_bad = items.iter().any(|item| {
+            item.get("source")
+                .is_some_and(|source| !source.is_null() && source != "local")
+        });
+    }
     shape.args = args;
     shape.env_vars = env_vars;
     match map.get("env") {
@@ -176,11 +184,25 @@ fn inherited(name: &str) -> bool {
     })
 }
 
-fn browser_arg(arg: &str) -> bool {
-    let rest = arg
+fn browser_name(name: &str) -> bool {
+    let rest = name
         .strip_prefix("@playwright/mcp")
-        .or_else(|| arg.strip_prefix("chrome-devtools-mcp"));
+        .or_else(|| name.strip_prefix("chrome-devtools-mcp"));
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
+}
+
+fn browser_arg(arg: &str) -> bool {
+    browser_name(arg)
+        || arg
+            .split_once('=')
+            .is_some_and(|(_, value)| browser_name(value))
+}
+
+fn browser_command(command: &str) -> bool {
+    Path::new(command)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("chrome-devtools-mcp"))
 }
 
 fn plain_resolve_reason(reason: &'static str) -> String {
@@ -266,7 +288,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
             ));
         }
     }
-    if shape.args.iter().any(|arg| browser_arg(arg)) {
+    if browser_command(&shape.command) || shape.args.iter().any(|arg| browser_arg(arg)) {
         return State::Stay("it keeps a browser open, and Brisk closes idle servers".into());
     }
     if shape.malformed {
@@ -323,7 +345,8 @@ fn runs_brisk(command: &str) -> bool {
     Path::new(command)
         .file_stem()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().starts_with("brisk"))
+        .and_then(|name| Some(name.to_ascii_lowercase().strip_prefix("brisk")?.to_owned()))
+        .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
 }
 
 fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, String> {
@@ -339,17 +362,27 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
     if shape.enabled_off {
         return Err("its Brisk entry is turned off".into());
     }
+    if shape.env_var_bad {
+        return Err("its Brisk entry forwards a remote environment variable".into());
+    }
     let mut catalog = None;
+    let mut saw_mcp = false;
     let mut i = 0;
     while i < shape.args.len() {
         let arg = &shape.args[i];
         if arg == "--catalog" {
+            if catalog.is_some() {
+                return Err("its Brisk entry has more than one --catalog".into());
+            }
             i += 1;
             let Some(path) = shape.args.get(i).filter(|path| !path.is_empty()) else {
                 return Err("its Brisk entry has --catalog without a path".into());
             };
             catalog = Some(PathBuf::from(path));
         } else if let Some(path) = arg.strip_prefix("--catalog=") {
+            if catalog.is_some() {
+                return Err("its Brisk entry has more than one --catalog".into());
+            }
             if path.is_empty() {
                 return Err("its Brisk entry has --catalog without a path".into());
             }
@@ -357,10 +390,12 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
         } else if arg.starts_with("--") {
             let flag = arg.split('=').next().unwrap_or(arg);
             return Err(format!(
-                "its Brisk entry uses `{}`, which Brisk did not write",
+                "its Brisk entry uses `{}`, which brisk switch cannot carry over",
                 clean(flag)
             ));
-        } else if arg != "mcp" {
+        } else if arg == "mcp" && !saw_mcp {
+            saw_mcp = true;
+        } else {
             return Err("its Brisk entry has an argument Brisk did not write".into());
         }
         i += 1;
@@ -376,13 +411,18 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
             kind.entry_name()
         ));
     }
+    if !saw_mcp {
+        return Err("its Brisk entry is missing the mcp argument".into());
+    }
     Ok(catalog)
 }
 
 fn manifest_aliases(previous: &Option<Previous>) -> BTreeSet<String> {
     let read = || {
         let manifest = manifest_path(previous.as_ref()?.catalog.as_ref()?)?;
-        let value: Json = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+        let file = crate::workspace::regular(&manifest).ok()?;
+        let bytes = crate::workspace::limited(file, crate::backends::MAX_CATALOG).ok()?;
+        let value: Json = serde_json::from_slice(crate::without_bom(&bytes)).ok()?;
         Some(value["servers"].as_object()?.keys().cloned().collect())
     };
     read().unwrap_or_default()
@@ -427,7 +467,13 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
             let Some(value) = value.as_object() else {
                 continue;
             };
-            if sources::matches_root(key, root) {
+            // Opening a network path can take many seconds, or start WSL.
+            let network = key.starts_with(r"\\") || key.starts_with("//");
+            if sources::matches_root(key, root)
+                || (!network
+                    && Path::new(key).is_absolute()
+                    && same_file::is_same_file(key, root).unwrap_or(false))
+            {
                 out.matching.push(key.clone());
             }
             if let Some(servers) = value.get("mcpServers") {

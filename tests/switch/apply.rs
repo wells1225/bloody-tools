@@ -396,11 +396,11 @@ fn without_yes_nothing_is_written() {
     assert_eq!(report["changed"], false, "{report}");
     assert_eq!(report["undo"], Value::Null, "{report}");
     assert_eq!(snapshot(&sandbox), before);
-    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+    assert!(!sandbox.out().exists(), "output folder written");
     let text = sandbox.run(&["switch"], "y\n");
     assert!(text.status.success(), "{text:?}");
     assert_eq!(snapshot(&sandbox), before);
-    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+    assert!(!sandbox.out().exists(), "output folder written");
     assert!(!sandbox.path("work/events").exists(), "a server started");
 }
 
@@ -525,7 +525,7 @@ fn settings_that_change_while_servers_start() {
         "{after}"
     );
     assert!(after["mcpServers"]["brisk"].is_null(), "{after}");
-    if let Ok(entries) = fs::read_dir(sandbox.path("Brisk")) {
+    if let Ok(entries) = fs::read_dir(sandbox.out()) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
             assert!(!name.starts_with("manifest-"), "{name}");
@@ -562,7 +562,7 @@ fn one_client_fails_the_other_is_put_back() {
         "{codex:?}"
     );
     assert!(codex["mcp_servers"].get("brisk").is_none(), "{codex:?}");
-    if let Ok(entries) = fs::read_dir(sandbox.path("Brisk")) {
+    if let Ok(entries) = fs::read_dir(sandbox.out()) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
             assert!(!name.starts_with("manifest-"), "{name}");
@@ -693,7 +693,7 @@ fn undo_without_a_switch() {
     assert_eq!(value["restored"], json!([]), "{value}");
     assert_eq!(value["left"], json!([]), "{value}");
     assert_eq!(value["exact"], true, "{value}");
-    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+    assert!(!sandbox.out().exists(), "output folder written");
 }
 
 fn undo_finds_another_folder() {
@@ -711,7 +711,7 @@ fn undo_finds_another_folder() {
     let command = report["undo"]["command"].as_str().unwrap();
     let (_, words) = command.split_once(" switch --undo --out ").unwrap();
     assert!(words.contains("my lists"), "{command}");
-    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+    assert!(!sandbox.out().exists(), "output folder written");
 
     let nothing = sandbox.run(&["switch", "--undo"], "");
     let text = String::from_utf8(nothing.stdout).unwrap();

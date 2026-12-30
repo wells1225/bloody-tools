@@ -64,6 +64,7 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
 | You passed `--keep` for it. | Run `brisk switch` without `--keep` for that server. |
 | It did not start, or its list of tools could not be read, when Brisk tried. | Check the server's command and run `brisk switch` again. |
+| It started but has no tools. | Leave it where it is. |
 
 A whole client stays as it is, shown before the question while the other client can still move, when:
 
@@ -74,7 +75,7 @@ A whole client stays as it is, shown before the question while the other client 
 | Brisk is turned off there: its entry in Codex, or `brisk` in `disabledMcpServers` of a project. | Turn it on first. |
 | Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
-| Its Brisk entry uses a catalog that `brisk setup` did not write. | Point the entry at a catalog `brisk setup` wrote, or leave it as it is. |
+| Its Brisk entry uses a catalog that `brisk setup` or `brisk switch` did not write. | Point the entry at a catalog that one of them wrote, or leave it as it is. |
 | For Claude Code's all-projects place, some project has its own entry named `brisk`. | Remove that project's `brisk` entry if you want the all-projects servers to move. |
 
 "Always allow" rules work the other way round:

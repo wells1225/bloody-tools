@@ -105,6 +105,9 @@ pub fn run() {
             tools.push(tool(&format!("many_{i}"), "Many"));
         }
     }
+    if has("no-tools") {
+        tools.clear();
+    }
     let extras = has("extras") || has("bad-prompt");
     for input in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&input.unwrap()).unwrap();

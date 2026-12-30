@@ -143,6 +143,9 @@ fn start(
     let Some((name, tools)) = listed else {
         return Err("it did not start".into());
     };
+    if tools.is_empty() {
+        return Err("it has no tools".into());
+    }
     for tool in &tools {
         if !valid_name(tool) {
             return Err(format!(
@@ -245,8 +248,9 @@ impl List {
     }
 
     fn read(path: &Path) -> Result<Self> {
-        let bytes = fs::read(path).map_err(|_| unreadable())?;
-        serde_json::from_slice(&bytes)
+        let file = crate::workspace::regular(path).map_err(|_| unreadable())?;
+        let bytes = crate::workspace::limited(file, MAX_CATALOG).map_err(|_| unreadable())?;
+        serde_json::from_slice(crate::without_bom(&bytes))
             .map(Self)
             .map_err(|_| unreadable())
     }
@@ -550,5 +554,23 @@ mod tests {
             shared.conflict(&value("key", "b"), &none).is_err(),
             cfg!(windows)
         );
+    }
+
+    #[test]
+    fn list_read_strips_bom_and_enforces_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let with_bom = dir.path().join("catalog-1.json");
+        fs::write(&with_bom, "\u{feff}{\"version\":1,\"servers\":{}}").unwrap();
+        let list = List::read(&with_bom).unwrap();
+        assert!(list.servers::<Value>().unwrap().is_empty());
+
+        let huge = dir.path().join("catalog-2.json");
+        let padding = " ".repeat(MAX_CATALOG);
+        fs::write(
+            &huge,
+            format!("{{\"version\":1,\"servers\":{{}}}}{padding}"),
+        )
+        .unwrap();
+        assert!(List::read(&huge).is_err());
     }
 }

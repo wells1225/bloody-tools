@@ -83,7 +83,7 @@ fn events(sandbox: &Sandbox) -> String {
 }
 
 fn no_key_in_out(sandbox: &Sandbox) {
-    let dir = sandbox.path("Brisk");
+    let dir = sandbox.out();
     let mut stack = vec![dir];
     while let Some(path) = stack.pop() {
         let Ok(entries) = fs::read_dir(&path) else {
@@ -135,7 +135,7 @@ fn write_previous(
     tools_each: usize,
     extra_resources: bool,
 ) -> PathBuf {
-    let out = sandbox.path("Brisk");
+    let out = sandbox.out();
     fs::create_dir_all(&out).unwrap();
     let exe = peer_exe();
     let mut catalog_servers = BTreeMap::new();
@@ -291,7 +291,11 @@ fn one_dead_server_does_not_stop_the_rest() {
     track(&sandbox);
     write_claude(
         &sandbox,
-        &json!({"mcpServers": {"dead": peer("dead", &["dead"]), "alive": peer("alive", &[])}}),
+        &json!({"mcpServers": {
+            "dead": peer("dead", &["dead"]),
+            "empty": peer("empty", &["no-tools"]),
+            "alive": peer("alive", &[])
+        }}),
     );
     let (out, report) = switch_yes(&sandbox, &[]);
     assert_eq!(out.status.code(), Some(0), "{report}");
@@ -299,6 +303,11 @@ fn one_dead_server_does_not_stop_the_rest() {
     assert_eq!(
         stayed(user, "dead").as_deref(),
         Some("it did not start"),
+        "{user}"
+    );
+    assert_eq!(
+        stayed(user, "empty").as_deref(),
+        Some("it has no tools"),
         "{user}"
     );
     assert_eq!(moved_names(user), vec!["alive".to_owned()], "{user}");
@@ -524,7 +533,7 @@ fn new_entry_is_tested_first() {
         fs::read(sandbox.path("claude/.claude.json")).unwrap(),
         before
     );
-    let out_dir = sandbox.path("Brisk");
+    let out_dir = sandbox.out();
     if let Ok(entries) = fs::read_dir(&out_dir) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();

@@ -26,6 +26,11 @@ impl Sandbox {
         self.0.path().join(name)
     }
 
+    /// Brisk's output folder when no `--out` is given.
+    pub fn out(&self) -> PathBuf {
+        self.path(if cfg!(windows) { "Brisk" } else { "brisk" })
+    }
+
     pub fn command(&self) -> Command {
         let bin =
             env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());

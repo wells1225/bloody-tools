@@ -184,13 +184,10 @@ fn collect_servers(parent: &Table, text: &str) -> Res<Vec<Server>> {
         };
         match item {
             Item::Table(table) => {
-                collect_blocks(table, text, &mut server.blocks)?;
+                collect_blocks(table, text, &mut server.blocks, &mut server.key_lines)?;
                 server.blocks.sort_by_key(|b| b.range.start);
-                if server.blocks.is_empty() {
-                    if !table.is_dotted() {
-                        return Err(BAD_SERVER);
-                    }
-                    collect_dotted_lines(table, text, &mut server.key_lines)?;
+                if server.blocks.is_empty() && server.key_lines.is_empty() {
+                    return Err(BAD_SERVER);
                 }
             }
             Item::Value(value) => {
@@ -209,30 +206,36 @@ fn collect_servers(parent: &Table, text: &str) -> Res<Vec<Server>> {
     Ok(out)
 }
 
-fn collect_blocks(table: &Table, text: &str, out: &mut Vec<Block>) -> Res<()> {
-    if !table.is_dotted() && !table.is_implicit() && table.span().is_some() {
+fn collect_blocks(
+    table: &Table,
+    text: &str,
+    out: &mut Vec<Block>,
+    key_lines: &mut Vec<Span>,
+) -> Res<()> {
+    if table.is_dotted() {
+        for (name, item) in table.iter() {
+            match item {
+                Item::Value(value) => {
+                    let key = needed(table.key(name).and_then(|k| k.span()))?;
+                    let span = needed(value.span())?;
+                    key_lines.push(key_line_range(text, key, span.end));
+                }
+                Item::Table(child) => collect_blocks(child, text, out, key_lines)?,
+                Item::ArrayOfTables(_) => return Err(BAD_FORM),
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
+    if !table.is_implicit() && table.span().is_some() {
         out.push(make_block(table, text)?);
     }
     for (_, item) in table.iter() {
         match item {
-            Item::Table(child) if !child.is_dotted() => collect_blocks(child, text, out)?,
-            Item::ArrayOfTables(_) => return Err(BAD_FORM),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn collect_dotted_lines(table: &Table, text: &str, out: &mut Vec<Span>) -> Res<()> {
-    for (name, item) in table.iter() {
-        match item {
-            Item::Value(value) => {
-                let key = needed(table.key(name).and_then(|k| k.span()))?;
-                let span = needed(value.span())?;
-                out.push(key_line_range(text, key, span.end));
+            Item::Table(child) if !child.is_dotted() => {
+                collect_blocks(child, text, out, key_lines)?;
             }
-            Item::Table(child) if child.is_dotted() => collect_dotted_lines(child, text, out)?,
-            Item::Table(_) => return Err(BAD_FORM),
+            Item::ArrayOfTables(_) => return Err(BAD_FORM),
             _ => {}
         }
     }
@@ -295,6 +298,7 @@ fn edit_blocks(
         match existing {
             Some(s) if !s.blocks.is_empty() => {
                 cuts.extend(s.blocks.iter().map(|b| b.range.clone()));
+                cuts.extend(s.key_lines.iter().cloned());
                 replaced.push(name.clone());
                 let first = &s.blocks[0];
                 let comments = &text[first.range.start..first.header];
@@ -1059,5 +1063,26 @@ command = "brisk-bin"
                 assert_eq!(&entry, expected);
             }
         }
+    }
+
+    #[test]
+    fn dotted_key_with_subtable_edits_cleanly() {
+        let before = "[mcp_servers]\na.command = \"a\"\n\n[mcp_servers.a.env]\nK = \"SENTINEL-a\"\n\n[mcp_servers.b]\ncommand = \"b\"\n";
+        let put = brisk("command = \"brisk\"\n");
+        let edited = edit(
+            before,
+            &Edit {
+                remove: vec!["a"],
+                put: vec![("brisk", &put)],
+            },
+        )
+        .unwrap();
+        let names: Vec<String> = entries(&edited)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["b", "brisk"]);
+        assert!(!edited.contains("SENTINEL-a"));
     }
 }
