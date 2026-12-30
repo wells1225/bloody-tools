@@ -21,12 +21,14 @@ If you obtain the engine separately, check the release's `SHA256SUMS` against th
 
 ## Check a synthetic page
 
-Run these examples from the unpacked Brisk directory.
+Run these examples from the unpacked Brisk directory. The RPC commands copy the examples into a temporary project so the browser stays outside the session's workspace.
 
 ```sh
 ./blood/blood-browser version
 ./brisk browse --html '<h1>Ready</h1>' --selector h1
-./brisk --allow-browser rpc < examples/page.jsonl
+project=$(mktemp -d) &&
+  cp -R examples "$project/" &&
+  ./brisk --root "$project" --allow-browser rpc < examples/page.jsonl
 ```
 
 In Windows PowerShell, use the same page and stream.
@@ -34,8 +36,12 @@ In Windows PowerShell, use the same page and stream.
 ```powershell
 .\blood\blood-browser.exe version
 .\brisk.exe browse --html '<h1>Ready</h1>' --selector h1
-Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --allow-browser rpc
+$project = New-Item -ItemType Directory -Path "$env:TEMP\brisk-$([guid]::NewGuid())"
+Copy-Item -LiteralPath .\examples -Destination $project.FullName -Recurse
+Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --root $project.FullName --allow-browser rpc
 ```
+
+From the unpacked directory, `./brisk --allow-browser rpc < examples/page.jsonl` and `Get-Content -Encoding UTF8 examples/page.jsonl | .\brisk.exe --allow-browser rpc` fail at startup. Keep the workspace separate even when it is read-only.
 
 Expect version 0.1.12 and the heading `Ready`. The [sample stream](../examples/page.jsonl) returns the JavaScript result `Rendered 9`, the link `Guide`, and a matching log line. The last request runs after the browser exits.
 

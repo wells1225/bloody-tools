@@ -33,10 +33,12 @@ Keep Gatekeeper enabled. The data tools retain upstream README files that discus
 
 ## Bundled tools
 
-Run data commands directly. Agent sessions need `--allow-browser` to use the bundled browser.
+Run data commands directly. Agent sessions need `--allow-browser` to use the bundled browser. For the [data request stream](blood.md#enable-the-commands), use a separate project. Running `./brisk rpc < examples/blood.jsonl` in the installation folder skips the bundled tools because they are inside the workspace.
 
 ```sh
-./brisk rpc < examples/blood.jsonl
+project=$(mktemp -d) &&
+  cp -R examples "$project/" &&
+  ./brisk --root "$project" rpc < examples/blood.jsonl
 ./brisk browse --html '<h1>Ready</h1>' --selector h1
 ```
 

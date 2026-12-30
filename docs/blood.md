@@ -10,6 +10,8 @@ Keep Brisk and the utilities outside any workspace where you grant write access.
 
 On Linux, the data tools require glibc 2.34 or later. The x86-64 archive uses the upstream baseline build. Brisk itself is a static musl executable on Linux. The Windows x64 package uses the upstream Windows releases. The Mac package uses the upstream Apple Silicon releases, which declare macOS 15 as their minimum.
 
+Run the following commands from the unpacked folder. The direct commands can use the adjacent utilities. For RPC, copy the examples to a temporary project and pass its path as `--root`. Even a read-only session skips bundled programs inside its workspace.
+
 ```sh
 ./brisk csv examples/latency.csv stats --column ms
 ./brisk csv examples/latency.csv filter --column ms --op '>' --value 15
@@ -21,15 +23,21 @@ On Linux, the data tools require glibc 2.34 or later. The x86-64 archive uses th
 ./brisk toml examples/service.toml server.port
 ./brisk array examples/jobs.json group --field state
 ./brisk sort examples/events.jsonl --unique
-./brisk rpc < examples/blood.jsonl
+project=$(mktemp -d) &&
+  cp -R examples "$project/" &&
+  ./brisk --root "$project" rpc < examples/blood.jsonl
 ```
 
 On Windows, use PowerShell.
 
 ```powershell
 .\brisk.exe csv examples/latency.csv stats --column ms
-Get-Content -Encoding UTF8 examples/blood.jsonl | .\brisk.exe rpc
+$project = New-Item -ItemType Directory -Path "$env:TEMP\brisk-$([guid]::NewGuid())"
+Copy-Item -LiteralPath .\examples -Destination $project.FullName -Recurse
+Get-Content -Encoding UTF8 examples/blood.jsonl | .\brisk.exe --root $project.FullName rpc
 ```
+
+Check each reply for `"ok":true`. From the unpacked folder, `./brisk rpc < examples/blood.jsonl` and `Get-Content -Encoding UTF8 examples/blood.jsonl | .\brisk.exe rpc` use the installation as the workspace. Those requests return `denied` even when the process exits successfully.
 
 The three latency values have a mean of 17. The filter keeps `compile,32` and the slice returns `test,12`. Fuzzy search finds `examples/service.yaml`. The YAML and TOML queries both return `8080`. The Markdown section includes the nested readiness check.
 
