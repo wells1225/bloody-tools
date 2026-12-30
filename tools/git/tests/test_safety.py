@@ -360,8 +360,12 @@ def test_paths_match_official(box: Box) -> None:
                 assert pair.same(tool, path, **arguments) == outside(path, root)
         assert pair.brisk.ask("git_show", other, revision="-x") == outside(other, root)
 
-        kind, text = pair.brisk.ask("git_status", f"https://u:{SECRET}@host/r")
-        assert kind == "tool_error" and "outside" in text and SECRET not in text, text
+        # Only Windows refuses `:` in a name. Elsewhere this is a missing path inside the root, whose
+        # `:` git would read as a list separator. The credential is hidden in both refusals.
+        shown = f"https://{HIDDEN}@host/r"
+        listed = ("tool_error", f"Repository path '{shown}' cannot be used with --repository: {LISTED}")
+        b = pair.brisk.ask("git_status", f"https://u:{SECRET}@host/r")
+        assert b == (outside(shown, root) if WINDOWS else listed), b
 
         if WINDOWS:
             # Windows opens these under another name than the one that would be compared.
