@@ -88,7 +88,7 @@ pub(super) fn destination(out: Option<PathBuf>, root: &Path) -> Result<PathBuf> 
     Ok(path)
 }
 
-fn next_pair(dir: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(super) fn next_pair(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     let mut last = 0u64;
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
@@ -160,7 +160,7 @@ pub(super) fn quote(word: &str) -> String {
     quoted
 }
 
-fn path_arg(path: &Path) -> Result<&str> {
+pub(super) fn path_arg(path: &Path) -> Result<&str> {
     client_path(path)
         .to_str()
         .filter(|s| !s.chars().any(char::is_control))

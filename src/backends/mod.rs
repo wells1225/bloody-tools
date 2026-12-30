@@ -85,7 +85,7 @@ fn timeout() -> u64 {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-struct Server {
+pub(crate) struct Server {
     server_name: String,
     command: PathBuf,
     #[serde(default)]
@@ -328,17 +328,22 @@ impl Manifest {
                 e.column()
             ))
         })?;
-        if !(1..=8).contains(&manifest.max_live) {
+        manifest.check(indexed)?;
+        Ok(manifest)
+    }
+
+    fn check(&self, indexed: bool) -> Result<()> {
+        if !(1..=8).contains(&self.max_live) {
             return Err(config_error("Use a whole number from 1 to 8 for max_live"));
         }
-        if manifest.version != 1 || !(1..=16).contains(&manifest.servers.len()) {
+        if self.version != 1 || !(1..=16).contains(&self.servers.len()) {
             return Err(config_error(
                 "Use version 1 with 1 to 16 configured servers",
             ));
         }
         let mut total = 0;
         let mut extras_total = 0;
-        for (alias, s) in &manifest.servers {
+        for (alias, s) in &self.servers {
             s.validate(alias, indexed)?;
             total += s.allow.len() + s.actions.len();
             extras_total += s.offered.len();
@@ -351,8 +356,7 @@ impl Manifest {
                 "A catalog may include up to 128 prompts, resources and templates",
             ));
         }
-        manifest.check_extras()?;
-        Ok(manifest)
+        self.check_extras()
     }
 
     fn check_extras(&self) -> Result<()> {
@@ -370,6 +374,44 @@ impl Manifest {
     }
 }
 
+pub(crate) fn index_server(
+    alias: &str,
+    server: &Server,
+    root: &Path,
+    overlay: &hidden::Overlay,
+) -> Result<Server> {
+    let with_alias = |mut e: Error| {
+        e.message = format!("{alias}: {}", e.message);
+        e
+    };
+    let mut s = server.clone();
+    let mut budget = SchemaBudget::default();
+    let client =
+        Client::start_with(Arc::new(s.clone()), root, None, overlay).map_err(with_alias)?;
+    let mut snapshot = client
+        .request(Request::List)
+        .into_result()
+        .map_err(with_alias)?;
+    budget.add(&snapshot)?;
+    s.tools = serde_json::from_value(snapshot["tools"].take())
+        .map_err(|_| config_error("Invalid tool catalog"))?;
+    s.actions = serde_json::from_value(snapshot["actions"].take())
+        .map_err(|_| config_error("Invalid action catalog"))?;
+    s.offered = extras::Extras::from_lists(alias, snapshot["offered"].take())?;
+    s.validate(alias, true)?;
+    Ok(s)
+}
+
+/// Checks a whole catalog with the same rules `Manifest::load` uses.
+pub(crate) fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
+    let manifest = Manifest {
+        version: 1,
+        max_live: 1,
+        servers: servers.clone(),
+    };
+    manifest.check(true)
+}
+
 pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     if dest.try_exists()? {
         return Err(Error::new(
@@ -380,24 +422,10 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     let mut manifest = Manifest::load(source, false)?;
     let mut count = 0;
     let mut extras_total = 0;
-    let mut budget = SchemaBudget::default();
+    let empty = hidden::Overlay::new();
     for (alias, s) in &mut manifest.servers {
-        let with_alias = |mut e: Error| {
-            e.message = format!("{alias}: {}", e.message);
-            e
-        };
-        let client = Client::start(Arc::new(s.clone()), root, None).map_err(with_alias)?;
-        let mut snapshot = client
-            .request(Request::List)
-            .into_result()
-            .map_err(with_alias)?;
-        budget.add(&snapshot)?;
-        s.tools = serde_json::from_value(snapshot["tools"].take())
-            .map_err(|_| config_error("Invalid tool catalog"))?;
-        s.actions = serde_json::from_value(snapshot["actions"].take())
-            .map_err(|_| config_error("Invalid action catalog"))?;
-        s.offered = extras::Extras::from_lists(alias, snapshot["offered"].take())?;
-        s.validate(alias, true)?;
+        let indexed = index_server(alias, s, root, &empty)?;
+        *s = indexed;
         count += s.tools.len() + s.actions.len();
         extras_total += s.offered.len();
         if count > MAX_TOOLS {

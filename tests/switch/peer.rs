@@ -1,5 +1,6 @@
 //! A tool server for these tests. `--peer NAME [MODE ...]` picks its name and behavior.
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Write};
 
 /// Records an event in the folder where Brisk started the server.
@@ -13,6 +14,19 @@ pub fn event(text: &str) {
         .unwrap();
 }
 
+fn hash_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn tool(name: &str, description: &str) -> Value {
+    json!({"name": name, "description": description,
+        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}})
+}
+
 pub fn run() {
     let mut args = std::env::args().skip(2);
     let name = args.next().unwrap();
@@ -22,16 +36,68 @@ pub fn run() {
     if has("dead") {
         std::process::exit(1);
     }
+    if has("leaky") {
+        let value = std::env::var("API_KEY").unwrap_or_default();
+        println!("{value}");
+        eprintln!("{value}");
+        std::process::exit(1);
+    }
+    if has("keys") {
+        for (key, value) in std::env::vars() {
+            let upper = key.to_ascii_uppercase();
+            if upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET") {
+                event(&format!("env {key} {}", hash_hex(value.as_bytes())));
+            }
+        }
+    }
+    let mut tools = vec![tool("echo", "Echo the input")];
+    if has("bad-tool") {
+        tools.push(tool("bad tool", "Bad name"));
+    }
+    if has("long-tool") {
+        tools.push(tool(&"a".repeat(125), "Long name"));
+    }
+    if has("many") {
+        for i in 0..20 {
+            tools.push(tool(&format!("many_{i}"), "Many"));
+        }
+    }
+    let extras = has("extras") || has("bad-prompt");
     for input in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&input.unwrap()).unwrap();
         let Some(id) = message.get("id") else {
             continue;
         };
         let result = match message["method"].as_str().unwrap() {
-            "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},
-                "serverInfo":{"name":name,"version":"1"}}),
-            "tools/list" => json!({"tools":[{"name":"echo","description":"Echo the input",
-                "inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}),
+            "initialize" => {
+                let mut capabilities = json!({"tools": {}});
+                if extras {
+                    capabilities["prompts"] = json!({});
+                    capabilities["resources"] = json!({});
+                }
+                json!({"protocolVersion":"2025-06-18","capabilities":capabilities,
+                    "serverInfo":{"name":name,"version":"1"}})
+            }
+            "tools/list" => json!({"tools": tools}),
+            "prompts/list" => {
+                if has("bad-prompt") {
+                    json!({"prompts": [{"name": "bad name", "description": "Bad"}]})
+                } else if has("extras") {
+                    json!({"prompts": [{"name": "hello", "description": "Say hello",
+                        "arguments": [{"name": "who", "description": "Who"}]}]})
+                } else {
+                    json!({"prompts": []})
+                }
+            }
+            "resources/list" => {
+                if has("extras") {
+                    json!({"resources": [{"uri": "file:///a.txt", "name": "a",
+                        "description": "A file"}]})
+                } else {
+                    json!({"resources": []})
+                }
+            }
+            "resources/templates/list" => json!({"resourceTemplates": []}),
             "tools/call" => {
                 event(&format!("call {name}"));
                 json!({"content":[{"type":"text","text":name}]})

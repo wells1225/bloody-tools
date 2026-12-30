@@ -1,7 +1,8 @@
-use super::{Server, wire::Peer};
+use super::{Server, hidden::Overlay, wire::Peer};
 use crate::child::Managed;
 use crate::{Error, Result};
 use serde_json::{Map, Value};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -155,8 +156,25 @@ fn repo_argument(root: &Path) -> Result<&str> {
     Ok(path)
 }
 
+fn same_env_name(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
 impl Client {
     pub fn start(server: Arc<Server>, root: &Path, previous: Option<Self>) -> Result<Self> {
+        Self::start_with(server, root, previous, &Overlay::new())
+    }
+
+    pub fn start_with(
+        server: Arc<Server>,
+        root: &Path,
+        previous: Option<Self>,
+        overlay: &Overlay,
+    ) -> Result<Self> {
         #[cfg(windows)]
         let keep_console =
             server.node_bundle_sha256.is_some() && !server.tools.is_empty() && server.idle_ms > 0;
@@ -183,12 +201,18 @@ impl Client {
         if let Some(cache) = &server.node_compile_cache {
             cmd.env("NODE_COMPILE_CACHE", cache);
         }
-        for key in INHERITED
-            .iter()
-            .copied()
-            .chain(server.pass_env.iter().map(String::as_str))
-        {
+        for key in INHERITED {
             if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        for key in &server.pass_env {
+            let value = overlay
+                .iter()
+                .find(|(name, _)| same_env_name(name, key))
+                .map(|(_, value)| OsString::from(value.expose()))
+                .or_else(|| std::env::var_os(key));
+            if let Some(value) = value {
                 cmd.env(key, value);
             }
         }

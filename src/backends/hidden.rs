@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 /// Text that may hold a key. It has no Debug, Display, Serialize or Clone on purpose.
-pub(super) struct Hidden(String);
+pub(crate) struct Hidden(String);
 
 impl Hidden {
     pub fn new(text: String) -> Self {
@@ -18,4 +18,4 @@ impl Hidden {
 }
 
 /// Environment values for one server, by name.
-pub(super) type Overlay = BTreeMap<String, Hidden>;
+pub(crate) type Overlay = BTreeMap<String, Hidden>;

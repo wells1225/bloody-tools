@@ -157,27 +157,64 @@ fn label(kind: &Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn place_json(place: &Place) -> Value {
+fn place_json(place: &Place, outcome: Option<&std::result::Result<build::Built, String>>) -> Value {
     let (client, location) = label(&place.kind);
     let mut move_names = Vec::new();
     let mut stay = Vec::new();
-    for server in &place.servers {
-        match &server.state {
-            State::Move { .. } => move_names.push(clean(&server.name)),
-            State::Stay(reason) => {
-                stay.push(json!({"name": clean(&server.name), "reason": clean(reason)}));
+    let mut catalog = Value::Null;
+    let mut failed = None;
+    match outcome {
+        Some(Ok(built)) => {
+            for moved in &built.moved {
+                move_names.push(clean(&moved.name));
+            }
+            for (name, reason) in &built.stayed {
+                stay.push(json!({"name": clean(name), "reason": clean(reason)}));
+            }
+            if !built.moved.is_empty() {
+                catalog = json!(built.catalog.to_string_lossy());
+            }
+        }
+        Some(Err(reason)) => {
+            failed = Some(clean(reason));
+            for server in &place.servers {
+                match &server.state {
+                    State::Stay(why) => {
+                        stay.push(json!({"name": clean(&server.name), "reason": clean(why)}));
+                    }
+                    State::Move { .. } => {
+                        stay.push(json!({
+                            "name": clean(&server.name),
+                            "reason": "the new Brisk entry did not pass its test"
+                        }));
+                    }
+                }
+            }
+        }
+        None => {
+            for server in &place.servers {
+                match &server.state {
+                    State::Move { .. } => move_names.push(clean(&server.name)),
+                    State::Stay(reason) => {
+                        stay.push(json!({"name": clean(&server.name), "reason": clean(reason)}));
+                    }
+                }
             }
         }
     }
-    json!({
+    let mut row = json!({
         "client": client,
         "where": location,
         "blocked": place.blocked.as_deref().map(clean),
         "move": move_names,
         "stay": stay,
-    })
+        "catalog": catalog,
+    });
+    if let Some(reason) = failed {
+        row["failed"] = json!(reason);
+    }
+    row
 }
-
 fn print_text(w: &mut impl Write, places: &[Place]) -> Result<()> {
     for place in places {
         let (client, location) = label(&place.kind);
@@ -222,7 +259,7 @@ pub(crate) fn run(
     w: &mut impl Write,
 ) -> Result<u8> {
     let opts = Options::parse(words)?;
-    if opts.yes || opts.undo {
+    if opts.undo {
         writeln!(w, "This part is not finished yet.")?;
         return Ok(2);
     }
@@ -238,8 +275,46 @@ pub(crate) fn run(
             clean(name)
         )));
     }
+    let mut outcomes: Vec<Option<std::result::Result<build::Built, String>>> = Vec::new();
+    let mut started = 0usize;
+    let mut failed = false;
+    if opts.yes {
+        for place in &places {
+            let has_move = place.blocked.is_none()
+                && place
+                    .servers
+                    .iter()
+                    .any(|server| matches!(server.state, State::Move { .. }));
+            if !has_move {
+                outcomes.push(None);
+                continue;
+            }
+            let outcome = match guard::Rules::load(place, root) {
+                Ok(rules) => match build::build(place, &rules, root, &out) {
+                    Ok(Some(built)) => Ok(built),
+                    Ok(None) => Ok(build::Built {
+                        catalog: PathBuf::new(),
+                        entry: Hidden::new(String::new()),
+                        moved: vec![],
+                        stayed: vec![],
+                    }),
+                    Err(e) => Err(e.message),
+                },
+                Err(reason) => Err(reason),
+            };
+            match &outcome {
+                Ok(built) => started += built.moved.len(),
+                Err(_) => failed = true,
+            }
+            outcomes.push(Some(outcome));
+        }
+    }
     if json {
-        let rows: Vec<Value> = places.iter().map(place_json).collect();
+        let rows: Vec<Value> = places
+            .iter()
+            .enumerate()
+            .map(|(i, place)| place_json(place, outcomes.get(i).and_then(Option::as_ref)))
+            .collect();
         writeln!(
             w,
             "{}",
@@ -251,7 +326,23 @@ pub(crate) fn run(
         } else {
             print_text(w, &places)?;
         }
-        writeln!(w, "Nothing was changed.")?;
+        if opts.yes {
+            let plural = if started == 1 { "server" } else { "servers" };
+            writeln!(w, "Started and listed the tools of {started} {plural}")?;
+            for outcome in outcomes.iter().flatten() {
+                match outcome {
+                    Ok(built) => {
+                        for (name, reason) in &built.stayed {
+                            writeln!(w, "  {}: {}", clean(name), clean(reason))?;
+                        }
+                    }
+                    Err(reason) => writeln!(w, "  {}", clean(reason))?,
+                }
+            }
+            writeln!(w, "Nothing was changed yet.")?;
+        } else {
+            writeln!(w, "Nothing was changed.")?;
+        }
     }
-    Ok(0)
+    Ok(if failed { 2 } else { 0 })
 }
