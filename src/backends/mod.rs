@@ -3,7 +3,6 @@ mod client;
 mod console;
 mod extras;
 mod gateway;
-#[allow(dead_code)]
 mod hidden;
 mod packed;
 mod schema;

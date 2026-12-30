@@ -32,7 +32,6 @@ const MAX_FULL_NAME: usize = 128;
 
 pub(super) struct Moved {
     pub name: String,
-    pub tools: usize,
     pub asks_again: bool,
 }
 
@@ -61,7 +60,13 @@ pub(super) struct Built {
 }
 
 /// An error says why the whole place stays as it is. It leaves no files behind.
-pub(super) fn build(place: &Place, rules: &Rules, root: &Path, out: &Path) -> Result<Built> {
+pub(super) fn build(
+    place: &Place,
+    rules: &Rules,
+    root: &Path,
+    out: &Path,
+    notice: &mut dyn FnMut(&str),
+) -> Result<Built> {
     let previous = place.brisk.as_ref();
     let (env, forward) = previous
         .and_then(|previous| places::shape(&place.kind, previous.raw.expose()))
@@ -87,14 +92,13 @@ pub(super) fn build(place: &Place, rules: &Rules, root: &Path, out: &Path) -> Re
         };
         let started = shared
             .conflict(env, forward)
-            .and_then(|()| start(place, found, launch.server(), env, root, rules))
+            .and_then(|()| start(place, found, launch.server(), env, root, rules, notice))
             .and_then(|server| lists.add(&found.alias, &server).map(|()| server));
         match started {
             Ok(server) => {
                 shared.add(env, forward);
                 moved.push(Moved {
                     name: found.name.clone(),
-                    tools: server.allow.len(),
                     asks_again: rules.asks_again(&found.name, &server.allow),
                 });
                 new.insert(found.alias.clone(), server);
@@ -122,7 +126,9 @@ fn start(
     env: &Overlay,
     root: &Path,
     rules: &Rules,
+    notice: &mut dyn FnMut(&str),
 ) -> std::result::Result<Server, String> {
+    notice(&found.name);
     let entry = place.kind.entry_name();
     let probe = Client::start_with(Arc::new(server.clone()), root, None, env)
         .and_then(|client| client.request(Request::Probe).into_result());
