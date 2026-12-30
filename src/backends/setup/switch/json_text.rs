@@ -285,31 +285,33 @@ pub(super) fn entries(text: &str, at: &At<'_>) -> Result<Vec<(String, Hidden)>, 
     }
 }
 
-struct FinalEntry {
+struct FinalEntry<'a> {
     name: String,
     value: String,
-    prefix: Option<String>,
+    prefix: Option<&'a str>,
+    separator: Option<&'a str>,
 }
 
-fn build_final(
-    text: &str,
+fn build_final<'a>(
+    text: &'a str,
     fields: &[Field],
     edit: &Edit<'_>,
-) -> Result<Vec<FinalEntry>, &'static str> {
+) -> Result<Vec<FinalEntry<'a>>, &'static str> {
     for name in &edit.remove {
         if !fields.iter().any(|field| field.key == *name) {
             return Err("a server to remove is not in the file");
         }
     }
     let mut entries = Vec::new();
-    for field in fields {
+    for (index, field) in fields.iter().enumerate() {
         if edit.remove.iter().any(|name| *name == field.key) {
             continue;
         }
         entries.push(FinalEntry {
             name: field.key.clone(),
             value: text[field.value_start..field.value_end].to_string(),
-            prefix: Some(text[field.key_start..field.value_start].to_string()),
+            prefix: Some(&text[field.key_start..field.value_start]),
+            separator: (index > 0).then(|| &text[fields[index - 1].value_end..field.key_start]),
         });
     }
     for (name, value) in &edit.put {
@@ -320,6 +322,7 @@ fn build_final(
                 name: (*name).to_string(),
                 value: value.expose().to_string(),
                 prefix: None,
+                separator: None,
             });
         }
     }
@@ -407,8 +410,8 @@ fn file_style(text: &str, root: &Object) -> Style {
     }
 }
 
-fn render_entry(entry: &FinalEntry, colon: &str) -> Result<String, &'static str> {
-    match &entry.prefix {
+fn render_entry(entry: &FinalEntry<'_>, colon: &str) -> Result<String, &'static str> {
+    match entry.prefix {
         Some(prefix) => Ok(format!("{prefix}{}", entry.value)),
         None => Ok(format!("{}{colon}{}", json_name(&entry.name)?, entry.value)),
     }
@@ -417,7 +420,7 @@ fn render_entry(entry: &FinalEntry, colon: &str) -> Result<String, &'static str>
 fn styled_inner(
     style: &Style,
     key_depth: usize,
-    entries: &[FinalEntry],
+    entries: &[FinalEntry<'_>],
 ) -> Result<String, &'static str> {
     let mut pieces = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -482,11 +485,15 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
                     format!(",{lead}")
                 };
                 let colon = &text[fields[0].key_end..fields[0].value_start];
-                let mut pieces = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    pieces.push(render_entry(entry, colon)?);
+                let mut inner = lead.to_owned();
+                for (index, entry) in entries.iter().enumerate() {
+                    if index > 0 {
+                        inner.push_str(entry.separator.unwrap_or(&separator));
+                    }
+                    inner.push_str(&render_entry(entry, colon)?);
                 }
-                format!("{lead}{}{trail}", pieces.join(&separator))
+                inner.push_str(trail);
+                inner
             };
             let result = splice(text, object.open + 1, object.close, &replacement);
             (result, expected)

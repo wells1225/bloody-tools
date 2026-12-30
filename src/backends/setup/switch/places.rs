@@ -337,7 +337,8 @@ pub(super) fn manifest_path(catalog: &Path) -> Option<PathBuf> {
 }
 
 fn own_catalog(path: &Path, out: &Path) -> bool {
-    path.parent().is_some_and(|parent| same_dir(parent, out))
+    !network_or_device(path)
+        && path.parent().is_some_and(|parent| same_dir(parent, out))
         && manifest_path(path).is_some_and(|manifest| manifest.is_file())
 }
 

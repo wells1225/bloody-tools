@@ -404,7 +404,24 @@ fn merge_variables(names: &mut BTreeMap<String, bool>, source: &BTreeMap<String,
     }
 }
 
-/// Creates the folder and its parents. On Unix only this user can open them.
+/// Give each new directory its own protected ACL. Leave existing directories alone.
+#[cfg(windows)]
+pub(super) fn private_folder(dir: &Path) -> Result<()> {
+    let missing: Vec<_> = dir
+        .ancestors()
+        .take_while(|path| !path.as_os_str().is_empty() && !path.is_dir())
+        .collect();
+    for path in missing.into_iter().rev() {
+        match crate::change::private_dir(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
 pub(super) fn private_folder(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

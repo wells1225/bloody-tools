@@ -18,8 +18,9 @@ use windows_sys::Win32::{
         SECURITY_ATTRIBUTES,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileInformationByHandle, ReplaceFileW,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
+        FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileInformationByHandle,
+        ReplaceFileW,
     },
 };
 
@@ -27,19 +28,23 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-// The parent directory can be more permissive than the file being edited.
-// Stage new contents for the owner only until ReplaceFileW merges the original ACL.
-pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+fn with_owner_access<T>(
+    inherit_to_children: bool,
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    let sddl = if inherit_to_children {
+        windows_sys::core::w!("D:P(A;OICI;FA;;;OW)")
+    } else {
+        windows_sys::core::w!("D:P(A;;FA;;;OW)")
+    };
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         ..Default::default()
     };
-    let name = wide(path);
-    // The allocated descriptor lives through CreateFileW. Transfer ownership of the
-    // new handle to File and preserve the OS error before freeing the descriptor.
+    // Keep the descriptor alive through creation and capture any OS error before LocalFree.
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            windows_sys::core::w!("D:P(A;;FA;;;OW)"),
+            sddl,
             SDDL_REVISION_1,
             &mut attributes.lpSecurityDescriptor,
             std::ptr::null_mut(),
@@ -47,24 +52,44 @@ pub(crate) fn private_file(path: &Path) -> io::Result<File> {
         {
             return Err(io::Error::last_os_error());
         }
+        let result = create(&attributes);
+        LocalFree(attributes.lpSecurityDescriptor);
+        result
+    }
+}
+
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    let name = wide(path);
+    with_owner_access(true, |attributes| {
+        // The name is NUL-terminated and both arguments live through the call.
+        if unsafe { CreateDirectoryW(name.as_ptr(), attributes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+// Stage new contents for the owner only until ReplaceFileW merges the original ACL.
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+    let name = wide(path);
+    // The name and descriptor stay alive until CreateFileW returns. File owns the new handle.
+    with_owner_access(false, |attributes| unsafe {
         let handle = CreateFileW(
             name.as_ptr(),
             GENERIC_WRITE,
             // NamedTempFile can unlink the stage before the write handle closes.
             FILE_SHARE_READ | FILE_SHARE_DELETE,
-            &attributes,
+            attributes,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
             std::ptr::null_mut(),
         );
-        let file = if handle == INVALID_HANDLE_VALUE {
+        if handle == INVALID_HANDLE_VALUE {
             Err(io::Error::last_os_error())
         } else {
             Ok(File::from_raw_handle(handle))
-        };
-        LocalFree(attributes.lpSecurityDescriptor);
-        file
-    }
+        }
+    })
 }
 
 fn owner_group(path: &Path) -> Result<Vec<u32>> {

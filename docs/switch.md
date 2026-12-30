@@ -65,7 +65,7 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | A value in `env` is not plain text, or contains `${`. | Set the value as plain text in `env`, or leave it there. |
 | It sets a name every program shares, such as `PATH` or `HOME`. | Remove that name from the server's `env`. |
 | Another moved server uses the same key name with a different value. The first moves, the second stays. | Use `--keep` on the first server if you want the second one to move instead. |
-| A server already in Brisk takes the same key name from your shell. A value in the Brisk entry would replace it. | Leave it where it is. |
+| A server already in Brisk uses a key that the Brisk entry does not list. Adding a value or forwarding the key could change what that server receives. | Leave it where it is. |
 | It offers prompts or resources Brisk cannot pass on: a name or address Brisk cannot use, or an address another moved server also claims. | Leave it where it is. |
 | Its arguments look like they contain a key. `brisk setup` refuses those too. | Leave it where it is. |
 | One of its tools has a name Brisk cannot use, or its new full name is over 128 characters. Claude Code drops longer names. | Leave it where it is. |

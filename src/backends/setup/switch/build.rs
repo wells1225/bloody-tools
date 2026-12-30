@@ -184,8 +184,7 @@ fn start(
 struct Shared<'a> {
     /// What the one Brisk entry hands to its servers: a value, or `None` for a forwarded name.
     held: BTreeMap<String, (&'a str, Option<&'a Hidden>)>,
-    /// Names that servers in the earlier list get. One that the entry does not hold comes from
-    /// the person's shell, so a value in the entry would take its place.
+    /// Names requested by servers already in the catalog, even if absent from the Brisk entry.
     earlier: BTreeSet<String>,
 }
 
@@ -216,9 +215,9 @@ impl<'a> Shared<'a> {
     ) -> std::result::Result<(), String> {
         for (key, name, value) in variables(env, forward) {
             let same = match (self.held.get(&key), value) {
-                (None, Some(_)) if self.earlier.contains(&key) => {
+                (None, _) if self.earlier.contains(&key) => {
                     return Err(format!(
-                        "a server already in Brisk takes {} from your shell",
+                        "adding {} to Brisk could change what another server receives",
                         clean(name)
                     ));
                 }

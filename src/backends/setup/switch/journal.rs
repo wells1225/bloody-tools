@@ -110,6 +110,10 @@ fn settings_changed() -> Error {
     )
 }
 
+fn edit_error(why: &str) -> Error {
+    Error::invalid(format!("Brisk could not edit the settings because {why}."))
+}
+
 fn record_error(dir: &Path) -> Error {
     Error::new(
         "invalid_argument",
@@ -175,16 +179,13 @@ fn new_folder(out: &Path) -> Result<PathBuf> {
     crate::backends::setup::output::private_folder(out)?;
     let next = folders(out)?.last().map(|(n, _)| n + 1).unwrap_or(1);
     let dir = out.join(format!("switch-{next}"));
-    #[cfg(unix)]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
+    #[cfg(windows)]
+    change::private_dir(&dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
-    builder.create(&dir)?;
     Ok(dir)
 }
 
@@ -252,7 +253,9 @@ fn load_journal(dir: &Path) -> Result<Option<Journal>> {
     let journal: Journal = serde_json::from_slice(&data).map_err(|_| record_error(dir))?;
     if journal.version != 1
         || journal.files.iter().enumerate().any(|(index, f)| {
-            f.copy != copy_name(index) || f.slots.iter().any(|s| slot_kind(s).is_err())
+            f.copy != copy_name(index)
+                || f.slots.is_empty()
+                || f.slots.iter().any(|s| slot_kind(s).is_err())
         })
     {
         return Err(record_error(dir));
@@ -289,8 +292,7 @@ fn edit_slot(slot: &Slot, text: &str) -> Result<String> {
         remove,
         put: vec![(entry, &slot.brisk_after)],
     };
-    super::edit(&slot.kind, text, &edit)
-        .map_err(|why| Error::invalid(format!("Brisk could not edit the settings because {why}.")))
+    super::edit(&slot.kind, text, &edit).map_err(edit_error)
 }
 
 fn verify_after(slot: &Slot, text: &str) -> Result<()> {
@@ -439,7 +441,7 @@ fn undo_file_once(
         }
         let old = super::entries(&kind, copy)
             .map_err(|_| Error::invalid("The private copy cannot be read"))?;
-        let now = super::entries(&kind, &updated).map_err(|_| settings_changed())?;
+        let now = super::entries(&kind, &updated).map_err(edit_error)?;
         let entry = rec_slot.entry.as_str();
         let old_entry = find(&old, entry);
         let mut remove: Vec<&str> = Vec::new();
@@ -471,9 +473,8 @@ fn undo_file_once(
         }
         if !remove.is_empty() || !put.is_empty() {
             clients.insert(super::label(&kind).0);
-            let next = super::edit(&kind, &updated, &super::Edit { remove, put })
-                .map_err(|_| settings_changed())?;
-            updated = next;
+            updated =
+                super::edit(&kind, &updated, &super::Edit { remove, put }).map_err(edit_error)?;
         }
     }
     if updated != current {
@@ -574,15 +575,17 @@ fn rollback(dir: &Path, journal: &mut Journal, touched: &[bool], first: Error) -
 
 /// A record can only lead to the settings that Claude Code and Codex use now.
 fn in_use(rec: &FileRecord) -> bool {
-    rec.slots.iter().all(|slot| {
-        let now = match slot.kind.as_str() {
-            "codex" => sources::codex_path(),
-            _ => sources::claude_path(),
-        };
-        now.is_some_and(|now| {
-            now == Path::new(&rec.path) || same_file::is_same_file(now, &rec.path).unwrap_or(false)
+    !rec.slots.is_empty()
+        && rec.slots.iter().all(|slot| {
+            let now = match slot.kind.as_str() {
+                "codex" => sources::codex_path(),
+                _ => sources::claude_path(),
+            };
+            now.is_some_and(|now| {
+                now == Path::new(&rec.path)
+                    || same_file::is_same_file(now, &rec.path).unwrap_or(false)
+            })
         })
-    })
 }
 
 /// Undoes the newest switch that is not undone. Returns `None` when there is none.
