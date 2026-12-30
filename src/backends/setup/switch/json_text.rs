@@ -182,8 +182,6 @@ fn read_nested(text: &str, raw: &str, not_object: &'static str) -> Result<Object
     })
 }
 
-#[derive(Clone)]
-
 enum Located {
     Found { object: Object, key_depth: usize },
     Missing { parent: Object, key_depth: usize },
@@ -337,7 +335,7 @@ struct Style {
 }
 
 fn file_style(text: &str, root: &Object) -> Style {
-    let single_line = !text.contains('\n') && !text.contains('\r');
+    let single_line = !text.trim_end().contains(['\n', '\r']);
     let eol = if text.contains("\r\n") {
         "\r\n"
     } else if text.contains('\n') {
@@ -737,6 +735,11 @@ mod tests {
                 .is_empty()
         );
         let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\"a\":1}\n";
+        let after = "{\"a\":1,\"mcpServers\":{\"brisk\":{\"command\":\"x\"}}}\n";
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
 
         let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {}\n  }\n}\n";
