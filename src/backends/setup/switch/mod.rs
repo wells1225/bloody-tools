@@ -22,6 +22,7 @@ brisk switch --undo [--out DIR]
 
 Show which tool servers can move into Brisk and which stay, ask once, then move them.
 With no terminal and no --yes, Brisk shows the plan and changes nothing.
+For Claude Code project servers, run brisk --root DIR switch with the folder Claude Code saved.
 --keep NAME leaves that server alone. Repeat it for more servers.
 --only claude or --only codex handles one client only.
 --yes answers yes without asking, for scripts.
@@ -363,7 +364,11 @@ pub(crate) fn run(
         return Ok(if opts.yes { 2 } else { 0 });
     }
 
-    let places = places::load(root, &out, opts.only, &opts.keep);
+    let selection = places::load(root, &out, opts.only, &opts.keep);
+    let places = selection.places;
+    let project_hint = selection.project_servers_elsewhere.then_some(
+        "Claude Code saved project servers elsewhere. Run brisk --root DIR switch with the project folder. In Git, try the main checkout.",
+    );
     if let Some(name) = opts.keep.iter().find(|name| {
         !places
             .iter()
@@ -377,9 +382,11 @@ pub(crate) fn run(
     let print_json =
         |w: &mut dyn Write, ok: bool, rows: &[Row], applied: Option<&journal::Applied>| {
             let undo = applied.map(|applied| {
-            json!({"command": undo_command, "private_copy": applied.folder.to_string_lossy()})
-        });
-            let warning = applied.and_then(|applied| applied.warning.as_deref());
+                json!({"command": undo_command, "private_copy": applied.folder.to_string_lossy()})
+            });
+            let warning = applied
+                .and_then(|applied| applied.warning.as_deref())
+                .or(project_hint);
             let places: Vec<_> = rows.iter().map(Row::json).collect();
             writeln!(
                 w,
@@ -394,7 +401,9 @@ pub(crate) fn run(
         for row in &rows {
             row.print(w, "Can move")?;
         }
-        if places.is_empty() {
+        if let Some(hint) = project_hint {
+            writeln!(w, "{hint}")?;
+        } else if places.is_empty() {
             writeln!(w, "No tool servers found in Claude Code or Codex.")?;
         }
     }

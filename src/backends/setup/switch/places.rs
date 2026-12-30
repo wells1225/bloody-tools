@@ -634,7 +634,14 @@ fn try_edit(place: &Place) -> Result<(), &'static str> {
     super::edit(&place.kind, place.text.expose(), &edit).map(drop)
 }
 
-fn load_claude(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet<String>) {
+#[derive(Default)]
+pub(super) struct Selection {
+    pub places: Vec<Place>,
+    pub project_servers_elsewhere: bool,
+}
+
+fn load_claude(selection: &mut Selection, root: &Path, out: &Path, keep: &BTreeSet<String>) {
+    let places = &mut selection.places;
     let Some(path) = sources::claude_path() else {
         return;
     };
@@ -691,9 +698,15 @@ fn load_claude(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet
     let block = file_problem.or_else(|| {
         (info.matching.len() > 1).then(|| "two project entries match this folder".into())
     });
+    selection.project_servers_elsewhere = !info.project_servers.is_empty();
     for key in info.matching {
         let kind = Kind::ClaudeProject(key);
-        let place = match super::entries(&kind, &text) {
+        let entries = super::entries(&kind, &text);
+        if matches!(&entries, Ok(entries) if entries.is_empty()) {
+            continue;
+        }
+        selection.project_servers_elsewhere = false;
+        let place = match entries {
             Ok(entries) => build_place(kind, &file, &text, entries, &around, block.clone()),
             Err(why) => Some(empty_blocked(
                 kind,
@@ -757,13 +770,13 @@ pub(super) fn load(
     out: &Path,
     only: Option<Client>,
     keep: &BTreeSet<String>,
-) -> Vec<Place> {
-    let mut places = Vec::new();
+) -> Selection {
+    let mut selection = Selection::default();
     if !matches!(only, Some(Client::Codex)) {
-        load_claude(&mut places, root, out, keep);
+        load_claude(&mut selection, root, out, keep);
     }
     if !matches!(only, Some(Client::Claude)) {
-        load_codex(&mut places, root, out, keep);
+        load_codex(&mut selection.places, root, out, keep);
     }
-    places
+    selection
 }

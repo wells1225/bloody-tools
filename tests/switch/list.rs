@@ -133,10 +133,21 @@ fn explains_project_servers_saved_for_another_folder() {
     assert!(text.contains(hint), "{text}");
     assert!(!text.contains("parent_only"));
     assert!(!report.to_string().contains("parent_only"));
-    assert!(report["warning"].as_str().unwrap().contains(hint));
+    assert!(report["warning"].as_str().is_some_and(|s| s.contains(hint)));
     assert!(switch(&sandbox, &["--only", "codex"])["warning"].is_null());
 
     let here = sandbox.path("work");
+    write_claude(
+        &sandbox,
+        &json!({"projects": {
+            parent: {"mcpServers": {"parent_only": server()}},
+            here.to_str().unwrap(): {"mcpServers": {}}
+        }}),
+    );
+    let empty = switch(&sandbox, &[]);
+    assert!(empty["places"].as_array().unwrap().is_empty());
+    assert!(empty["warning"].as_str().is_some_and(|s| s.contains(hint)));
+
     write_claude(
         &sandbox,
         &json!({"projects": {

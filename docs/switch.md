@@ -11,6 +11,13 @@ brisk switch --undo
 
 It handles Claude Code and Codex only.
 
+## Choose the project folder
+
+Brisk includes Claude Code's project servers only when the selected folder matches the one Claude Code saved.
+In a Git subfolder or linked worktree, Claude Code can save them under the main checkout.
+Run `brisk switch` there, or use `brisk --root DIR switch` with that folder as `DIR`.
+Choose a folder you trust. Brisk uses it to start servers that have no working directory of their own.
+
 ## What you will see
 
 1. Brisk reads the settings of Claude Code and Codex. It starts nothing.
