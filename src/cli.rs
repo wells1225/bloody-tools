@@ -31,6 +31,7 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
 
 Workspace paths are relative to --root (default: current directory).
 Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
+Sessions reject catalogs, backend and Blood programs, and the browser inside the workspace unless --trust-workspace-programs is set without --allow-write.
 Send {\"tool\":\"help\"} to call or rpc for enabled tools and {\"tool\":\"help\",\"args\":{\"name\":\"read\"}} for a schema.
 Run brisk help grep or brisk help read for examples.";
 
@@ -43,6 +44,7 @@ struct Options {
     json: bool,
     help: bool,
     full: bool,
+    trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
 }
@@ -63,6 +65,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--json" => o.json = true,
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
+            "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
@@ -436,6 +439,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
                 matches!(o.browser, crate::blood::Browser::File(_)),
                 "--browser",
             ),
+            (o.trust_workspace_programs, "--trust-workspace-programs"),
         ];
         if let Some((_, flag)) = unsupported.iter().find(|(set, _)| *set) {
             return Err(Error::invalid(format!("brisk switch does not use {flag}")));
@@ -473,10 +477,21 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     if o.full && name != "mcp" {
         return Err(Error::invalid("--full is for mcp only"));
     }
+    if o.trust_workspace_programs && !session {
+        return Err(Error::invalid(
+            "--trust-workspace-programs is for call, rpc or mcp",
+        ));
+    }
+    if o.trust_workspace_programs && o.permissions.write {
+        return Err(Error::invalid(
+            "Use --trust-workspace-programs without --allow-write",
+        ));
+    }
     let mut permissions = o.permissions;
+    permissions.trust_workspace_programs = o.trust_workspace_programs;
     permissions.direct = !session;
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
-    let ws = Workspace::new(
+    let mut ws = Workspace::new(
         root,
         permissions,
         backends,
@@ -544,10 +559,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         if !words.is_empty() {
             return Err(Error::invalid("Session modes take requests from stdin"));
         }
-        if permissions.write
-            && let Some(path) = &o.catalog
+        if let Some(path) = &o.catalog
+            && (permissions.write || !permissions.trust_workspace_programs)
         {
-            ws.backends.check_writable_root(&ws.root, path)?;
+            ws.backends
+                .check_launch_roots(&ws.root, path, permissions.write)?;
         }
         return protocol::serve(name, &ws, o.full, io::stdin().lock(), w);
     }

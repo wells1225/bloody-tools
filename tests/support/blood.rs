@@ -171,7 +171,7 @@ pub(super) fn data_tools() {
 
     f.file("config", "\u{feff}server: demo\n");
     let rpc = f.run(
-        &["--blood", dir, "rpc"],
+        &["--blood", dir, "rpc", "--trust-workspace-programs"],
         br#"{"tool":"yaml","args":{"path":"config","pointer":"/server/port","bytes":4}}
 {"tool":"yaml","args":{"path":"config","pointer":".server","length":true}}
 {"tool":"yaml","args":{"path":"config","doc":0,"keys":true}}
@@ -316,6 +316,7 @@ pub(super) fn test() {
             "--catalog",
             "catalog.json",
             "rpc",
+            "--trust-workspace-programs",
         ],
         input.as_bytes(),
     );
@@ -346,6 +347,7 @@ pub(super) fn test() {
                 "--catalog",
                 "catalog.json",
                 "rpc",
+                "--trust-workspace-programs",
             ],
             br#"{"tool":"demo__echo"}
 {"tool":"sort","args":{"path":"lines"}}

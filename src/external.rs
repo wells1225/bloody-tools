@@ -2,17 +2,15 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) fn resolve(path: &Path, root: &Path, writable: bool) -> Result<PathBuf> {
+pub(crate) fn resolve(path: &Path, root: &Path, outside: bool) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(Error::invalid(
             "Use an absolute external tool executable path",
         ));
     }
     let program = path.canonicalize()?;
-    if writable && program.starts_with(root) {
-        return Err(Error::denied(
-            "Keep external tool outside the writable workspace",
-        ));
+    if outside && program.starts_with(root) {
+        return Err(Error::denied("Keep external tool outside the workspace"));
     }
     #[cfg(windows)]
     if !program

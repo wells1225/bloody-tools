@@ -63,7 +63,15 @@ fn cached_discovery(f: &Fixture) {
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brisk_run","arguments":{"tool":"demo__echo"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"demo__unlisted","arguments":{}}}
 "#;
-    let out = f.run(&["mcp", "--catalog", "catalog.json"], init);
+    let out = f.run(
+        &[
+            "mcp",
+            "--catalog",
+            "catalog.json",
+            "--trust-workspace-programs",
+        ],
+        init,
+    );
     let rows = frames(&out.stdout);
     let tools = rows[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 5);
@@ -78,7 +86,18 @@ fn cached_discovery(f: &Fixture) {
     let mut input = init.to_vec();
     input.extend_from_slice(br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"demo__deny","arguments":{}}}
 "#);
-    let rows = frames(&f.run(&["mcp", "--catalog", "catalog.json"], &input).stdout);
+    let rows = frames(
+        &f.run(
+            &[
+                "mcp",
+                "--catalog",
+                "catalog.json",
+                "--trust-workspace-programs",
+            ],
+            &input,
+        )
+        .stdout,
+    );
     assert_eq!(rows[4]["result"]["isError"], true);
     assert_eq!(rows[4]["result"]["content"][0]["text"], "approval required");
     assert_eq!(trace(f), "start\ndeny\nstop\n");
@@ -107,7 +126,12 @@ fn reuse_and_idle(f: &Fixture) {
             },
             "fixture",
         )
-        .args(["rpc", "--catalog", "catalog.json"])
+        .args([
+            "rpc",
+            "--catalog",
+            "catalog.json",
+            "--trust-workspace-programs",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -156,7 +180,12 @@ fn tool_notices(f: &Fixture) {
         f.file("events", "");
         let mut child = Command::new(bin())
             .current_dir(f.0.path())
-            .args(["rpc", "--catalog", "catalog.json"])
+            .args([
+                "rpc",
+                "--catalog",
+                "catalog.json",
+                "--trust-workspace-programs",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -483,7 +512,12 @@ fn shared_console(f: &Fixture, mut server: Value) {
     f.file("events", "");
     let mut child = Command::new(bin())
         .current_dir(f.0.path())
-        .args(["rpc", "--catalog", "paired.json"])
+        .args([
+            "rpc",
+            "--catalog",
+            "paired.json",
+            "--trust-workspace-programs",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -620,7 +654,10 @@ fn mcp_catalog(f: &Fixture, catalog: &str, requests: &[Value]) -> Vec<Value> {
     for request in requests {
         input.push_str(&format!("{request}\n"));
     }
-    let out = f.run(&["mcp", "--catalog", catalog], input.as_bytes());
+    let out = f.run(
+        &["mcp", "--catalog", catalog, "--trust-workspace-programs"],
+        input.as_bytes(),
+    );
     assert!(out.status.success(), "{out:?}");
     frames(&out.stdout)
 }

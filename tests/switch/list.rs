@@ -525,6 +525,7 @@ pub fn run() {
     project_path_through_link_matches_workspace();
     duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place();
     browser_server_command_and_package_flag_stay();
+    a_remote_type_in_a_brisk_entry_blocks_the_place();
 }
 
 fn foreign_catalog_or_root_blocks_place() {
@@ -582,6 +583,26 @@ command = {}
     assert!(blocked.contains("default_tools_approval_mode"), "{blocked}");
     assert_eq!(
         stayed(codex, "github").as_deref(),
+        Some("nothing here can move")
+    );
+}
+
+fn a_remote_type_in_a_brisk_entry_blocks_the_place() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {
+            "brisk": {"type": "http", "command": exe_path(), "args": ["mcp"]},
+            "github": server()
+        }}),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    let blocked = user["blocked"].as_str().unwrap_or_else(|| panic!("{user}"));
+    assert!(blocked.contains("stdio"), "{blocked}");
+    assert!(!moved(user, "github"), "{user}");
+    assert_eq!(
+        stayed(user, "github").as_deref(),
         Some("nothing here can move")
     );
 }

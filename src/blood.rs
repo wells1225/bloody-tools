@@ -29,23 +29,23 @@ impl Browser {
         Ok(())
     }
 
-    pub fn resolve(&self, root: &Path, writable: bool) -> Result<Option<PathBuf>> {
+    pub fn resolve(&self, root: &Path, outside: bool) -> Result<Option<PathBuf>> {
         let path = match self {
             Self::Off => return Ok(None),
             Self::File(path) => path.clone(),
-            Self::Bundled => bundle(root, writable)
+            Self::Bundled => bundle(root, outside)
                 .and_then(|dir| bundled_file(&dir, "blood-browser"))
-                .ok_or_else(|| Error::denied("No usable bundled Blood Browser. Install outside the writable workspace or use --browser FILE."))?,
+                .ok_or_else(|| Error::denied("No usable bundled Blood Browser. Install outside the workspace or use --browser FILE."))?,
         };
-        external::resolve(&path, root, writable).map(Some)
+        external::resolve(&path, root, outside).map(Some)
     }
 }
 
-pub(crate) fn bundle(root: &Path, writable: bool) -> Option<PathBuf> {
+pub(crate) fn bundle(root: &Path, outside: bool) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?.join("blood");
     let meta = dir.symlink_metadata().ok()?;
-    (meta.is_dir() && !crate::workspace::is_link(&meta) && !(writable && dir.starts_with(root)))
+    (meta.is_dir() && !crate::workspace::is_link(&meta) && !(outside && dir.starts_with(root)))
         .then_some(dir)
 }
 
@@ -65,11 +65,11 @@ pub(crate) fn bundled_dir(explicit: Option<&Path>, root: &Path) -> Option<PathBu
     bundle(root, false)
 }
 
-pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> Result<Programs> {
+pub(crate) fn programs(explicit: Option<&Path>, root: &Path, outside: bool) -> Result<Programs> {
     let mut programs = Programs::new();
     let Some(dir) = explicit
         .map(Path::to_path_buf)
-        .or_else(|| bundle(root, writable))
+        .or_else(|| bundle(root, outside))
     else {
         return Ok(programs);
     };
@@ -79,10 +79,8 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> 
         ));
     }
     let dir = dir.canonicalize()?;
-    if writable && dir.starts_with(root) {
-        return Err(Error::denied(
-            "Keep Blood utilities outside the writable workspace",
-        ));
+    if outside && dir.starts_with(root) {
+        return Err(Error::denied("Keep Blood utilities outside the workspace"));
     }
     for (tool, program) in [
         ("csv", "bcsv"),
@@ -96,10 +94,10 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> 
         if explicit.is_some() {
             let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
             if path.try_exists()? {
-                programs.insert(tool, external::resolve(&path, root, writable)?);
+                programs.insert(tool, external::resolve(&path, root, outside)?);
             }
         } else if let Some(path) = bundled_file(&dir, program)
-            && let Ok(path) = external::resolve(&path, root, writable)
+            && let Ok(path) = external::resolve(&path, root, outside)
         {
             programs.insert(tool, path);
         }

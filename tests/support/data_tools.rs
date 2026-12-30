@@ -38,7 +38,7 @@ fn blood_data_tools_require_explicit_trusted_programs() {
     fs::copy(env::current_exe().unwrap(), &exe).unwrap();
     let enabled = mcp(
         &f,
-        &["--blood", folder],
+        &["--blood", folder, "--trust-workspace-programs"],
         &[
             list,
             call("brisk_run", json!({"tool":"csv","args":args})),
@@ -72,7 +72,11 @@ fn blood_schemas_follow_the_configured_subset() {
     }
     let replies = mcp(
         &f,
-        &["--blood", f.0.path().to_str().unwrap()],
+        &[
+            "--blood",
+            f.0.path().to_str().unwrap(),
+            "--trust-workspace-programs",
+        ],
         &[
             message(1, "tools/list", json!({})),
             call("brisk_help", json!({"name":"yaml"})),

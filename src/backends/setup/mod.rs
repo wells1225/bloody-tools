@@ -608,34 +608,57 @@ pub(crate) fn run(
             )?;
             let mut active_notes: Option<NotesPlan> = None;
             let result = if let Some(prep) = prepared {
-                let first = inspect_launch(
-                    &candidate.alias,
-                    &prep.launch,
-                    prep.expected_server_name,
+                if let Err(error) = crate::backends::check_server_roots(
                     root,
-                    &mut row,
-                );
-                if first.is_some() {
-                    active_notes = prep.notes_plan;
-                    first
-                } else if let Some(fallback) = prep.fallback_launch {
-                    // B5: brisk-time could not start with --local-timezone; keep official server and probe it.
-                    let tz_name = prep.local_timezone.as_deref().unwrap_or_default();
-                    let err_reason = row["reason"].as_str().unwrap_or("unknown error").to_owned();
-                    let msg = format!(
-                        "brisk-time could not start with --local-timezone {tz_name} ({err_reason}); keeping the official server."
-                    );
-                    if !json {
-                        writeln!(w, "{msg}")?;
-                    }
-                    extra_notices.push(msg);
-                    row["status"] = json!("ready");
-                    if let Some(obj) = row.as_object_mut() {
-                        obj.remove("reason");
-                    }
-                    inspect_launch(&candidate.alias, &fallback, None, root, &mut row)
-                } else {
+                    &candidate.alias,
+                    &prep.launch.server(),
+                    false,
+                ) {
+                    row["status"] = json!("failed");
+                    row["reason"] = json!(error.message);
                     None
+                } else {
+                    let first = inspect_launch(
+                        &candidate.alias,
+                        &prep.launch,
+                        prep.expected_server_name,
+                        root,
+                        &mut row,
+                    );
+                    if first.is_some() {
+                        active_notes = prep.notes_plan;
+                        first
+                    } else if let Some(fallback) = prep.fallback_launch {
+                        if let Err(error) = crate::backends::check_server_roots(
+                            root,
+                            &candidate.alias,
+                            &fallback.server(),
+                            false,
+                        ) {
+                            row["status"] = json!("failed");
+                            row["reason"] = json!(error.message);
+                            None
+                        } else {
+                            // B5: brisk-time could not start with --local-timezone; keep official server and probe it.
+                            let tz_name = prep.local_timezone.as_deref().unwrap_or_default();
+                            let err_reason =
+                                row["reason"].as_str().unwrap_or("unknown error").to_owned();
+                            let msg = format!(
+                                "brisk-time could not start with --local-timezone {tz_name} ({err_reason}); keeping the official server."
+                            );
+                            if !json {
+                                writeln!(w, "{msg}")?;
+                            }
+                            extra_notices.push(msg);
+                            row["status"] = json!("ready");
+                            if let Some(obj) = row.as_object_mut() {
+                                obj.remove("reason");
+                            }
+                            inspect_launch(&candidate.alias, &fallback, None, root, &mut row)
+                        }
+                    } else {
+                        None
+                    }
                 }
             } else {
                 None

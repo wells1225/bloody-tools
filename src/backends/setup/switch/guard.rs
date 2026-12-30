@@ -441,6 +441,10 @@ struct ToolName {
 
 impl ToolName {
     fn covered_by(&self, rule: &str) -> bool {
+        let rule = rule
+            .strip_suffix(')')
+            .and_then(|rule| rule.split_once('('))
+            .map_or(rule, |(name, _)| name);
         if rule.contains('*') {
             wildcard(rule, &self.tool)
         } else {

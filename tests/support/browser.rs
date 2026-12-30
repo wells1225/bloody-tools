@@ -88,7 +88,14 @@ pub(super) fn test() {
     }
     let start = Instant::now();
     let out = f.run(
-        &["--browser", binary, "--catalog", "catalog.json", "rpc"],
+        &[
+            "--browser",
+            binary,
+            "--catalog",
+            "catalog.json",
+            "rpc",
+            "--trust-workspace-programs",
+        ],
         input.as_bytes(),
     );
     assert!(

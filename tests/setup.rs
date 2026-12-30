@@ -115,6 +115,74 @@ fn workspace_and_errors() {
     assert!(error.contains("--root PROJECT"));
 }
 
+fn workspace_program_stays_out_of_setup_catalog() {
+    let sandbox = Sandbox::new();
+    let inside = sandbox.path(&format!("work/peer{}", env::consts::EXE_SUFFIX));
+    fs::copy(env::current_exe().unwrap(), &inside).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&inside).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&inside, permissions).unwrap();
+    }
+    let source = sandbox.path("client.json");
+    fs::write(
+        &source,
+        json!({"mcpServers":{"local":{"command": inside, "args":["--peer","local"]}}}).to_string(),
+    )
+    .unwrap();
+    let output = sandbox.run(
+        &[
+            "setup",
+            "--json",
+            "--from",
+            source.to_str().unwrap(),
+            "--pick",
+            "local=echo",
+        ],
+        "",
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    let local = row(&report, "local");
+    assert_eq!(local["status"], "failed", "{local}");
+    assert!(
+        local["reason"]
+            .as_str()
+            .unwrap()
+            .contains("--trust-workspace-programs"),
+        "{local}"
+    );
+    assert!(report["written"].is_null(), "{report}");
+}
+
+#[cfg(windows)]
+fn cmd_launchers_fall_back_for_unsafe_paths() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.path("bin")).unwrap();
+    fs::write(sandbox.path("bin/claude.cmd"), "").unwrap();
+    fs::write(sandbox.path("bin/codex.cmd"), "").unwrap();
+    let browser = sandbox.path("b&r.exe");
+    fs::copy(env::current_exe().unwrap(), &browser).unwrap();
+    let output = sandbox
+        .command()
+        .args(["setup", "--json", "--browser", browser.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = &report["standalone"];
+    for name in ["claude_command", "codex_command"] {
+        let command = entries[name]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing {name}: {report}"));
+        assert!(!command.contains("mcp add"), "{name}: {command}");
+        assert!(!command.contains('&'), "{name}: {command}");
+        assert!(command.contains("--json"), "{name}: {command}");
+    }
+}
+
 #[cfg(windows)]
 fn setup_creates_long_output_path() {
     let sandbox = Sandbox::new();
@@ -187,6 +255,7 @@ fn setup_and_use() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
     let project = sandbox.path("work");
+    fs::create_dir(sandbox.path("outside")).unwrap();
     let claude = json!({
         "padding":"x".repeat(600_000),
         "mcpServers":{
@@ -228,7 +297,7 @@ bearer_token_env_var = "NOT_FOR_STDIO"
 "#,
         json!(exe),
         json!(exe),
-        json!(project)
+        json!(sandbox.path("outside"))
     );
     let local =
         json!({"mcpServers":{"local":{"command":exe,"args":["--peer","local"]}}}).to_string();
@@ -271,7 +340,7 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let refused = sandbox.setup(&["--pick", "My-tools=echo", "--out", "work/subdir"]);
     assert_eq!(refused["error"]["code"], "denied");
     assert!(!sandbox.path("work/subdir").exists());
-    let events = sandbox.path("work/events");
+    let events = sandbox.path("outside/events");
     assert!(!events.exists());
     let inspected = sandbox.setup(&["--inspect", "bad", "--inspect", "extra"]);
     assert_eq!(inspected["ok"], false);
@@ -928,6 +997,7 @@ fn main() {
     argument_screening();
     codex_entries();
     workspace_and_errors();
+    workspace_program_stays_out_of_setup_catalog();
     #[cfg(windows)]
     setup_creates_long_output_path();
     text_descriptions();
@@ -936,6 +1006,8 @@ fn main() {
     keyed_servers();
     migration_commands();
     setup_live_limit();
+    #[cfg(windows)]
+    cmd_launchers_fall_back_for_unsafe_paths();
     launchers();
     println!("ok: list, inspect, select, index, rerun, call and protect client data");
     no_partial_files();

@@ -94,6 +94,10 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    pub fn remote(&self) -> bool {
+        self.url || self.transport_bad
+    }
+
     /// The `env` values and the `env_vars` names.
     pub fn environment(self) -> (Overlay, BTreeSet<String>) {
         let values = self
@@ -244,7 +248,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
     let Some(shape) = shape(kind, raw) else {
         return State::Stay("invalid server configuration".into());
     };
-    if shape.url || shape.transport_bad {
+    if shape.remote() {
         return State::Stay(
             "it is a web server, and Brisk runs programs on this computer only".into(),
         );
@@ -359,6 +363,9 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
             "its Brisk entry uses the setting `{}`, which Brisk cannot carry over",
             clean(key)
         ));
+    }
+    if shape.remote() {
+        return Err("its Brisk entry is not a local stdio server".into());
     }
     if shape.enabled_off {
         return Err("its Brisk entry is turned off".into());

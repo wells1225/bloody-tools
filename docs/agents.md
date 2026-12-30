@@ -49,6 +49,8 @@ Set permissions in the launch arguments. An individual request cannot change the
 
 These names stay separate in compact mode so the client can ask for approval per tool. `brisk_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
 
+A session rejects a catalog inside the workspace root. In read-only sessions it disables a backend whose program, compile cache, working directory, or script argument is inside the root, names it on stderr, and checks again before each call; writable sessions reject the launch. Use `--trust-workspace-programs` only when the workspace contents are trusted, and never with `--allow-write`. A backend without a working directory runs in the workspace root, and Brisk cannot see modules it loads from there, such as `python -m`. If the workspace is your home folder, choose an output folder outside it with `--out`.
+
 Keep requests in one session. With the default `max_live` of 1, group calls to each specialist. Switching servers or running a page or Blood data command closes the current specialist. Native file commands leave it open.
 
 For frequent switches, raise [`max_live`](backends.md#lifecycle-and-trust-boundaries). Page and data commands then leave servers open too. This uses more memory while you work. Each server closes on its own idle timer. Use the [prepared Node profile](prepare.md) for Gateway and Warden or a [private compile cache](backends.md#speed-up-node-startup) for other Node programs.

@@ -41,7 +41,7 @@ Expect version 0.1.12 and the heading `Ready`. The [sample stream](../examples/p
 
 ## Connect an agent
 
-Run `brisk setup --allow-browser` or add `--allow-browser` to the `mcp`, `rpc`, or `call` startup arguments. Use `--browser FILE` instead to select a trusted absolute path. Omit both to keep the browser off for agents. Direct `brisk browse` uses the bundled engine. For example, an MCP client can use the following entry.
+Run `brisk setup --allow-browser` or add `--allow-browser` to the `mcp`, `rpc`, or `call` startup arguments. Use `--browser FILE` instead to select a trusted absolute path. Omit both to keep the browser off for agents. A session rejects a browser executable inside the workspace root unless `--trust-workspace-programs` is set, which cannot be combined with `--allow-write`. Direct `brisk browse` uses the bundled engine. For example, an MCP client can use the following entry.
 
 ```json
 {

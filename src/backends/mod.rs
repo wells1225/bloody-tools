@@ -21,7 +21,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -458,11 +458,253 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     Ok(count)
 }
 
+fn plain_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && Path::new(rest).is_absolute()
+    {
+        return Path::new(rest).to_path_buf();
+    }
+    path.to_path_buf()
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolute_path(path: &Path) -> Result<PathBuf> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    Ok(normalize_path(&plain_path(&joined)))
+}
+
+fn path_key(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|part| {
+            let text = part.as_os_str().to_string_lossy().into_owned();
+            if cfg!(windows) {
+                text.to_lowercase()
+            } else {
+                text
+            }
+        })
+        .collect()
+}
+
+fn within(path: &Path, root: &Path) -> bool {
+    let path = path_key(path);
+    let root = path_key(root);
+    path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
+fn same_location(left: &Path, right: &Path) -> bool {
+    path_key(left) == path_key(right)
+}
+
+fn file_url_path(value: &str) -> Option<PathBuf> {
+    if !value
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+    {
+        return None;
+    }
+    let rest = value[5..].strip_prefix("//").unwrap_or(&value[5..]);
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut chars = rest.bytes();
+    while let Some(byte) = chars.next() {
+        if byte == b'%' {
+            let hi = (chars.next()? as char).to_digit(16)? as u8;
+            let lo = (chars.next()? as char).to_digit(16)? as u8;
+            bytes.push((hi << 4) | lo);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    #[cfg(windows)]
+    let text = if let Some(stripped) = text.strip_prefix('/')
+        && stripped.as_bytes().get(1) == Some(&b':')
+    {
+        stripped.to_owned()
+    } else {
+        text
+    };
+    if !Path::new(&text).is_absolute() {
+        return None;
+    }
+    Some(PathBuf::from(text))
+}
+
+fn arg_denied(what: &str) -> Error {
+    Error::denied(format!(
+        "{what} points into the workspace. Keep it outside, or start the session with --trust-workspace-programs."
+    ))
+}
+
+fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()> {
+    if within(&absolute_path(path)?, root) || within(&plain_path(&path.canonicalize()?), root) {
+        return Err(Error::denied(format!(
+            "{what} is inside the workspace. Keep it outside, or start the session with {flag}."
+        )));
+    }
+    Ok(())
+}
+
+fn check_absolute_arg(root: &Path, path: &Path, what: &str) -> Result<()> {
+    if within(&absolute_path(path)?, root) {
+        return Err(arg_denied(what));
+    }
+    if let Some(found) = path
+        .ancestors()
+        .find(|p| p.exists() || p.symlink_metadata().is_ok())
+        && within(&plain_path(&found.canonicalize()?), root)
+    {
+        return Err(arg_denied(what));
+    }
+    Ok(())
+}
+
+fn check_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Result<()> {
+    let v = if value
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+    {
+        value
+    } else {
+        value.split_once('=').map_or(value, |(_, arg)| arg)
+    };
+    if v.is_empty() || v.starts_with('-') {
+        return Ok(());
+    }
+    if v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
+        let Some(path) = file_url_path(v) else {
+            return Err(arg_denied(what));
+        };
+        return check_absolute_arg(root, &path, what);
+    }
+    let path = Path::new(v);
+    if path.is_absolute() {
+        return check_absolute_arg(root, path, what);
+    }
+    if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+        return Err(arg_denied(what));
+    }
+    if let Some(cwd) = cwd {
+        let joined = cwd.join(path);
+        if within(&absolute_path(&joined)?, root) {
+            return Err(arg_denied(what));
+        }
+        if let Some(found) = joined
+            .ancestors()
+            .find(|p| p.exists() || p.symlink_metadata().is_ok())
+        {
+            check_outside(root, found, what, "--trust-workspace-programs")?;
+        }
+        return Ok(());
+    }
+    if matches!(path.components().next(), Some(Component::CurDir)) {
+        return Err(arg_denied(what));
+    }
+    let resolved = normalize_path(&plain_path(&root.join(path)));
+    if within(&resolved, root) {
+        if resolved.exists()
+            || resolved.symlink_metadata().is_ok()
+            || resolved
+                .ancestors()
+                .skip(1)
+                .take_while(|p| !same_location(p, root))
+                .any(|p| p.exists() || p.symlink_metadata().is_ok())
+        {
+            return Err(arg_denied(what));
+        }
+        return Ok(());
+    }
+    if let Some(found) = resolved
+        .ancestors()
+        .find(|p| p.exists() || p.symlink_metadata().is_ok())
+    {
+        check_outside(root, found, what, "--trust-workspace-programs")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_catalog_root(root: &Path, catalog: &Path) -> Result<()> {
+    let root = plain_path(root);
+    if within(&absolute_path(catalog)?, &root)
+        || within(&plain_path(&catalog.canonicalize()?), &root)
+    {
+        return Err(Error::denied(format!(
+            "The catalog {} is inside the workspace. Keep it outside, or start the session with --trust-workspace-programs.",
+            catalog.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_server_roots(
+    root: &Path,
+    alias: &str,
+    server: &Server,
+    require_cwd: bool,
+) -> Result<()> {
+    let root = plain_path(root);
+    let what = |item: &str| format!("Server {alias}: {item}");
+    check_outside(
+        &root,
+        &server.command,
+        &what("program"),
+        "--trust-workspace-programs",
+    )?;
+    if let Some(cache) = &server.node_compile_cache {
+        check_outside(
+            &root,
+            cache,
+            &what("Node compile cache"),
+            "--trust-workspace-programs",
+        )?;
+    }
+    let cwd = match server.cwd.as_deref() {
+        Some(cwd) => {
+            check_outside(
+                &root,
+                cwd,
+                &what("working directory"),
+                "--trust-workspace-programs",
+            )?;
+            Some(plain_path(cwd))
+        }
+        None if require_cwd => {
+            return Err(Error::denied(format!(
+                "Server {alias}: set an explicit working directory outside the workspace, or start the session with --trust-workspace-programs."
+            )));
+        }
+        None => None,
+    };
+    for value in &server.args {
+        check_arg(&root, cwd.as_deref(), value, &what("argument"))?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Backends {
     servers: BTreeMap<String, Arc<Server>>,
     max_live: usize,
     live: RefCell<Vec<(String, Client)>>,
+    policy: Option<(PathBuf, bool)>,
 }
 
 impl Drop for Backends {
@@ -481,42 +723,31 @@ impl Backends {
         }
     }
 
-    pub fn check_writable_root(&self, root: &Path, catalog: &Path) -> Result<()> {
-        let outside = |path: &Path| -> Result<()> {
-            let canonical = path.canonicalize()?;
-            if canonical.starts_with(root) {
-                return Err(Error::denied(
-                    "Keep catalogs, backend programs, scripts and working directories outside a writable workspace",
-                ));
+    pub fn check_launch_roots(
+        &mut self,
+        root: &Path,
+        catalog: &Path,
+        require_cwd: bool,
+    ) -> Result<()> {
+        check_catalog_root(root, catalog)?;
+        if require_cwd {
+            for (alias, server) in &self.servers {
+                check_server_roots(root, alias, server, true)?;
             }
-            Ok(())
-        };
-        outside(catalog)?;
-        for server in self.servers.values() {
-            outside(&server.command)?;
-            if let Some(cache) = &server.node_compile_cache {
-                outside(cache)?;
-            }
-            let cwd = server.cwd.as_deref().ok_or_else(|| {
-                Error::denied("Set an explicit backend cwd outside the writable workspace")
-            })?;
-            outside(cwd)?;
-            for value in &server.args {
-                let v = value.split_once('=').map_or(value.as_str(), |(_, arg)| arg);
-                if v.is_empty() || v.starts_with('-') {
-                    continue;
-                }
-                let path = cwd.join(v);
-                if path.starts_with(root) {
-                    return Err(Error::denied(
-                        "Backend argument points into the writable workspace",
-                    ));
-                }
-                if let Some(p) = path.ancestors().find(|p| p.exists()) {
-                    outside(p)?;
-                }
+            self.policy = Some((root.to_path_buf(), true));
+            return Ok(());
+        }
+        let mut invalid = Vec::new();
+        for (alias, server) in &self.servers {
+            if let Err(error) = check_server_roots(root, alias, server, false) {
+                eprintln!("brisk: {}", error.message);
+                invalid.push(alias.clone());
             }
         }
+        for alias in invalid {
+            self.servers.remove(&alias);
+        }
+        self.policy = Some((root.to_path_buf(), false));
         Ok(())
     }
     pub fn load(path: Option<&Path>) -> Result<Self> {
@@ -532,6 +763,7 @@ impl Backends {
                 .collect(),
             max_live: manifest.max_live,
             live: RefCell::default(),
+            policy: None,
         })
     }
     fn entries(&self) -> impl Iterator<Item = (String, &Schema)> {
@@ -675,6 +907,9 @@ impl Backends {
 
     fn deliver(&self, root: &Path, alias: &str, request: Request) -> Result<Value> {
         let server = &self.servers[alias];
+        if let Some((policy_root, require_cwd)) = &self.policy {
+            check_server_roots(policy_root, alias, server, *require_cwd)?;
+        }
         let mut live = self.live.borrow_mut();
         let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
             let entry = live.remove(i);

@@ -67,7 +67,12 @@ pub(super) fn peer() {
 fn call(f: &Fixture, tool: &str, args: Value) -> Value {
     let request = json!({"tool":tool,"args":args});
     let r = f.run(
-        &["call", "--catalog", "catalog.json"],
+        &[
+            "call",
+            "--catalog",
+            "catalog.json",
+            "--trust-workspace-programs",
+        ],
         request.to_string().as_bytes(),
     );
     serde_json::from_slice(&r.stdout).unwrap()
@@ -85,7 +90,12 @@ fn mcp(f: &Fixture, full: bool, tool: &str, args: Value) -> Vec<Value> {
         .map(Value::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut args = vec!["mcp", "--catalog", "catalog.json"];
+    let mut args = vec![
+        "mcp",
+        "--catalog",
+        "catalog.json",
+        "--trust-workspace-programs",
+    ];
     if full {
         args.push("--full")
     }

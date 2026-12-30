@@ -112,6 +112,18 @@ fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
     assert!(run(&[&writable[..], &["ls"]].concat()).status.success());
     assert!(check(&writable, "csv"));
     assert!(check(&writable, "browse"));
+    let denied = f.run(&["--blood", other.to_str().unwrap(), "rpc"], b"");
+    assert_eq!(denied.status.code(), Some(4), "{denied:?}");
+    let trusted = f.run(
+        &[
+            "--blood",
+            other.to_str().unwrap(),
+            "--trust-workspace-programs",
+            "rpc",
+        ],
+        b"",
+    );
+    assert!(trusted.status.success(), "{trusted:?}");
 }
 
 #[path = "support/data_tools.rs"]
@@ -183,6 +195,22 @@ fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
     std::fs::copy(&engine, &copy).unwrap();
     let denied = f.value(&["--browser", copy.to_str().unwrap(), "rpc", "--allow-write"]);
     assert_eq!(denied["error"]["code"], "denied");
+    let denied_read_only = f.run(&["--browser", copy.to_str().unwrap(), "rpc"], b"");
+    assert_eq!(
+        denied_read_only.status.code(),
+        Some(4),
+        "{denied_read_only:?}"
+    );
+    let trusted = f.run(
+        &[
+            "--browser",
+            copy.to_str().unwrap(),
+            "--trust-workspace-programs",
+            "rpc",
+        ],
+        b"",
+    );
+    assert!(trusted.status.success(), "{trusted:?}");
 }
 
 #[test]
@@ -487,7 +515,19 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
             json!({"name":"brisk_help","arguments":{"query":query}}),
         ));
     }
-    let flags = ["--catalog", "catalog.json"];
+    assert_eq!(
+        f.value(&["--catalog", "catalog.json", "rpc"])["error"]["code"],
+        "denied"
+    );
+    assert_eq!(
+        f.value(&["--catalog", "catalog.json", "call"])["error"]["code"],
+        "denied"
+    );
+    assert_eq!(
+        f.value(&["--catalog", "catalog.json", "mcp"])["error"]["code"],
+        "denied"
+    );
+    let flags = ["--catalog", "catalog.json", "--trust-workspace-programs"];
     let replies = mcp(&f, &flags, &requests);
     for (i, (query, expected)) in cases.iter().enumerate() {
         let out = f.run(
@@ -827,4 +867,192 @@ fn hidden_windows_sessions_keep_their_pipes() {
             assert_eq!(replies[1]["result"], json!({}));
         }
     }
+}
+
+#[test]
+fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
+    let f = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    let bin =
+        f.0.path()
+            .join(format!("peer{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(support::bin(), &bin).unwrap();
+    let script = f.0.path().join("server.js");
+    std::fs::write(&script, "console.log(1)").unwrap();
+    let cache = f.0.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let catalog = |server: serde_json::Value| -> String {
+        let path = outside.path().join("catalog.json");
+        let value = json!({"version":1,"servers":{"demo":server}});
+        std::fs::write(&path, value.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let base = || -> serde_json::Value {
+        json!({"server_name":"example","command":support::bin(),"allow":["organize"],
+            "tools":{"organize":{"name":"organize","inputSchema":{"type":"object"}}}})
+    };
+    let denied = |server: serde_json::Value| {
+        let path = catalog(server);
+        let out = f.run(
+            &["rpc", "--catalog", &path],
+            b"{\"tool\":\"demo__organize\"}\n",
+        );
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            text.contains("demo") && text.contains("--trust-workspace-programs"),
+            "{text}"
+        );
+        let reply = String::from_utf8_lossy(&out.stdout);
+        assert!(reply.contains("unknown_tool"), "{reply}");
+    };
+    let mut server = base();
+    server["command"] = json!(bin);
+    denied(server);
+    let mut server = base();
+    server["node_compile_cache"] = json!(cache);
+    denied(server);
+    let mut server = base();
+    server["cwd"] = json!(f.0.path());
+    denied(server);
+    let mut server = base();
+    server["args"] = json!([script]);
+    denied(server);
+    let mut server = base();
+    server["args"] = json!(["server.js"]);
+    denied(server);
+    let mut server = base();
+    server["args"] = json!(["./new.js"]);
+    denied(server);
+    std::fs::create_dir(f.0.path().join("a")).unwrap();
+    let mut server = base();
+    server["args"] = json!(["a/new/server.js"]);
+    denied(server);
+    #[cfg(windows)]
+    {
+        let mut server = base();
+        server["args"] = json!(["C:server.js"]);
+        denied(server);
+    }
+    let url = {
+        let text = script.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    };
+    let mut server = base();
+    server["args"] = json!([format!("--import={url}")]);
+    denied(server);
+    let link = f.0.path().join("link");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(outside.path(), &link).is_ok();
+    #[cfg(windows)]
+    let linked = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(outside.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if linked {
+        std::fs::write(outside.path().join("linked.py"), "print(1)").unwrap();
+        let mut server = base();
+        server["args"] = json!([link.join("linked.py")]);
+        denied(server);
+        let mut server = base();
+        server["args"] = json!(["link/linked.py"]);
+        denied(server);
+        let mut server = base();
+        server["cwd"] = json!(link);
+        denied(server);
+    }
+
+    let mut server = base();
+    server["args"] = json!(["--local-timezone", "America/New_York"]);
+    let path = catalog(server);
+    let out = f.run(&["rpc", "--catalog", &path], b"");
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+
+    let mut server = base();
+    server["command"] = json!(bin);
+    let path = catalog(server);
+    let out = f.run(&["rpc", "--allow-write", "--catalog", &path], b"");
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let out = f.run(
+        &["rpc", "--catalog", &path, "--trust-workspace-programs"],
+        b"",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let out = f.value(&[
+        "rpc",
+        "--allow-write",
+        "--trust-workspace-programs",
+        "--catalog",
+        &path,
+    ]);
+    assert_eq!(out["error"]["code"], "invalid_argument", "{out}");
+
+    for args in [
+        &["ls", "--trust-workspace-programs"][..],
+        &["switch", "--trust-workspace-programs"][..],
+        &["setup", "--trust-workspace-programs"][..],
+        &["index", "--trust-workspace-programs"][..],
+    ] {
+        assert_eq!(f.value(args)["error"]["code"], "invalid_argument");
+    }
+}
+
+#[test]
+fn a_workspace_script_created_after_startup_is_rejected_before_the_call() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    let catalog = json!({"version":1,"servers":{"demo":{
+        "server_name":"example","command":support::bin(),"args":["late.py"],"allow":["organize"],
+        "tools":{"organize":{"name":"organize","inputSchema":{"type":"object"}}}}}});
+    let path = outside.path().join("catalog.json");
+    std::fs::write(&path, catalog.to_string()).unwrap();
+    let mut child = Command::new(support::bin())
+        .current_dir(f.0.path())
+        .args(["rpc", "--catalog", path.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        input,
+        "{{\"tool\":\"help\",\"args\":{{\"name\":\"read\"}}}}"
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    std::fs::write(f.0.path().join("late.py"), "print(1)").unwrap();
+    writeln!(input, "{{\"tool\":\"demo__organize\"}}").unwrap();
+    input.flush().unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["error"]["code"], "denied", "{reply}");
+    assert!(reply["error"]["outcome_unknown"].is_null(), "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--trust-workspace-programs"),
+        "{reply}"
+    );
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }

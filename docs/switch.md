@@ -76,6 +76,7 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
 | You passed `--keep` for it. | Run `brisk switch` without `--keep` for that server. |
 | It did not start, or its list of tools could not be read, when Brisk tried. | Check the server's command and run `brisk switch` again. |
+| Its program, compile cache, working directory, or script argument is inside the workspace. Sessions refuse or disable such servers unless started with `--trust-workspace-programs`. | Move the program and scripts outside the workspace, or start the session with `--trust-workspace-programs`. |
 | It started but has no tools. | Leave it where it is. |
 
 A whole client stays as it is, shown before the question while the other client can still move, when:

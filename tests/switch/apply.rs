@@ -372,6 +372,7 @@ pub fn run() {
     settings_that_change_while_servers_start();
     one_client_fails_the_other_is_put_back();
     a_later_server_joins();
+    a_server_whose_program_is_in_the_workspace_stays();
     servers_in_one_brisk_get_only_their_own_key();
     codex_keeps_an_earlier_key_out_of_env_vars();
     a_new_key_does_not_replace_one_from_the_shell();
@@ -379,6 +380,7 @@ pub fn run() {
     undo_reports_uneditable_dotted_keys();
     undo_reports_malformed_claude_project();
     undo_only_changes_the_settings_in_use();
+    undo_refuses_a_damaged_private_copy();
     plain_text_says_what_to_do_next();
     an_unfinished_switch_is_found_first();
     undo_without_a_switch();
@@ -501,6 +503,18 @@ fn a_deny_rule_for_one_tool_keeps_the_server() {
     rule_keeps_server(
         "allow brisk",
         json!({"permissions": {"allow": ["mcp__brisk"]}}),
+        "allow rule",
+        false,
+    );
+    rule_keeps_server(
+        "deny specifier",
+        json!({"permissions": {"deny": ["mcp__g*__delete_repo(*)"]}}),
+        "deny rule",
+        true,
+    );
+    rule_keeps_server(
+        "allow brisk specifier",
+        json!({"permissions": {"allow": ["mcp__brisk__*(*)"]}}),
         "allow rule",
         false,
     );
@@ -739,6 +753,38 @@ fn copy_folder(from: &Path, to: &Path) {
         let entry = entry.unwrap();
         fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
     }
+}
+
+fn a_server_whose_program_is_in_the_workspace_stays() {
+    let sandbox = Sandbox::new();
+    let inside = sandbox.path(&format!("work/peer{}", env::consts::EXE_SUFFIX));
+    fs::copy(peer_exe(), &inside).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&inside).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&inside, permissions).unwrap();
+    }
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {
+            "inside": {"command": inside, "args": ["--peer", "inside"]},
+            "outside": peer("outside", &[])
+        }}),
+    );
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let user = place(&report, "Claude Code", "all projects");
+    assert!(
+        moved_names(user).contains(&"outside".to_owned()),
+        "{report}"
+    );
+    let why = stayed(user, "inside").unwrap_or_else(|| panic!("{report}"));
+    assert!(why.contains("--trust-workspace-programs"), "{why}");
+    let after = claude(&sandbox);
+    assert!(after["mcpServers"]["inside"].is_object(), "{after}");
+    assert!(after["mcpServers"]["outside"].is_null(), "{after}");
 }
 
 fn servers_in_one_brisk_get_only_their_own_key() {
@@ -994,6 +1040,86 @@ fn undo_only_changes_the_settings_in_use() {
     let output = sandbox.run(&["switch", "--undo", "--json"], "");
     assert!(output.status.success(), "{output:?}");
     assert!(claude(&sandbox)["mcpServers"]["github"].is_object());
+}
+
+fn undo_refuses_a_damaged_private_copy() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    let (_, report) = switch_yes(&sandbox, &[]);
+    let switched = fs::read(sandbox.path("claude/.claude.json")).unwrap();
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    let copy = folder.join("file-1");
+    let good = fs::read(&copy).unwrap();
+    fs::write(&copy, b"{\"tampered\":true}").unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("private copy"),
+        "{output:?}"
+    );
+    assert_eq!(
+        fs::read(sandbox.path("claude/.claude.json")).unwrap(),
+        switched
+    );
+    fs::write(&copy, good).unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(claude(&sandbox)["mcpServers"]["github"].is_object());
+
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.docs]\ncommand = {}\nargs = [\"--peer\", \"docs\"]\n",
+            json!(peer_exe())
+        ),
+    );
+    let (_, report) = switch_yes(&sandbox, &[]);
+    let switched_claude = fs::read(sandbox.path("claude/.claude.json")).unwrap();
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    let second = folder.join("file-2");
+    let good = fs::read(&second).unwrap();
+    fs::write(&second, b"tampered").unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        fs::read(sandbox.path("claude/.claude.json")).unwrap(),
+        switched_claude,
+        "first settings file changed before the damaged copy was found"
+    );
+    fs::write(&second, good).unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(claude(&sandbox)["mcpServers"]["github"].is_object());
+
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    let codex_text = format!(
+        "[mcp_servers.docs]\ncommand = {}\nargs = [\"--peer\", \"docs\"]\n",
+        json!(peer_exe())
+    );
+    write_codex(&sandbox, &codex_text);
+    let (_, report) = switch_yes(&sandbox, &[]);
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    fs::remove_file(folder.join("file-2")).unwrap();
+    write_codex(&sandbox, &codex_text);
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(claude(&sandbox)["mcpServers"]["github"].is_object());
+    assert_eq!(
+        fs::read_to_string(sandbox.path("codex/config.toml")).unwrap(),
+        codex_text
+    );
 }
 
 fn plain_text_says_what_to_do_next() {

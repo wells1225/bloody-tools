@@ -89,7 +89,7 @@ A failed probe does not prevent later probes. If any selection fails, setup exit
 - Codex uses `~/.codex/config.toml`, or `config.toml` under `CODEX_HOME`. Brisk reads `mcp_servers` and skips disabled entries. It accepts local `env_vars` names and tables. Servers that need remote variables are skipped.
 - Add `--from FILE` for a JSON file with a top-level `mcpServers` object. You can repeat the flag. This works with Cursor and Claude Desktop. Brisk reports a workspace `.mcp.json` without reading it. Review it before passing `--from .mcp.json`.
 
-Each source can be up to 8 MiB. Brisk supports local stdio servers. Use absolute command paths or names on a trusted PATH. Set an absolute working directory if the server needs one. Otherwise Brisk starts it in the workspace.
+Each source can be up to 8 MiB. Brisk supports local stdio servers. Use absolute command paths or names on a trusted PATH. Set an absolute working directory if the server needs one. Otherwise Brisk starts it in the workspace. Brisk leaves a server out of the catalog and names it when its program, compile cache, working directory, or script argument is inside the workspace, because sessions reject workspace programs unless started with `--trust-workspace-programs`.
 
 On Windows the launcher must be an `.exe`. Brisk converts `npx`, `npx.cmd`, and `cmd /c npx` to the same installation's `node.exe` and `npx-cli.js`. It never launches through `cmd.exe`. For `npx` and `uvx`, the timeout and idle time are both 60 seconds. Other servers use a 15-second timeout and a 5-second idle time.
 
@@ -102,7 +102,7 @@ Use `--json` with your picks for the JSON and TOML entries. Brisk imports enviro
 
 Review arguments before setup. The manifest and catalog store them. Brisk skips unresolved `${...}` references in commands and arguments. It also skips arguments with common secret flags, assignments, key prefixes, or credentials in URLs. This check is best effort. Keep secrets out of arguments and tool schemas.
 
-Choose a trusted directory outside the workspace with `--out DIR`. The default is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user.
+Choose a trusted directory outside the workspace with `--out DIR`. The default is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user. If the workspace is your home folder, choose an output folder outside it, because sessions refuse a catalog inside the workspace.
 
 Each confirmed selection writes a numbered pair such as `manifest-1.json` and `catalog-1.json`. Brisk never overwrites an existing pair. For advanced settings or servers without client entries, [prepare a manifest manually](backends.md#prepare-a-trusted-manifest).
 

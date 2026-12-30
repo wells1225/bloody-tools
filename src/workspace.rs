@@ -9,6 +9,7 @@ pub(crate) struct Permissions {
     pub write: bool,
     pub git: bool,
     pub system: bool,
+    pub trust_workspace_programs: bool,
 }
 
 pub(crate) struct Workspace {
@@ -93,9 +94,11 @@ impl Workspace {
         if !root.is_dir() {
             return Err(Error::invalid("The workspace root must be a directory"));
         }
+        let programs_outside =
+            permissions.write || (!permissions.direct && !permissions.trust_workspace_programs);
         Ok(Self {
-            browser: browser.resolve(&root, permissions.write)?,
-            blood: crate::blood::programs(blood, &root, permissions.write)?,
+            browser: browser.resolve(&root, programs_outside)?,
+            blood: crate::blood::programs(blood, &root, programs_outside)?,
             root,
             permissions,
             discovery: Default::default(),
@@ -115,7 +118,7 @@ impl Workspace {
             Access::Browser if self.browser.is_some() => Ok(()),
             Access::Blood if self.blood.contains_key(tool.name) => Ok(()),
             Access::Blood => Err(Error::denied(format!(
-                "{} needs its Blood program. Install the bundle outside the writable workspace or use --blood DIR at process startup.",
+                "{} needs its Blood program. Install the bundle outside the workspace or use --blood DIR at process startup.",
                 tool.name
             ))),
             Access::Browser => Err(Error::denied(

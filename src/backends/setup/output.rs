@@ -190,6 +190,15 @@ fn client_command(name: &str) -> String {
     name.to_owned()
 }
 
+fn batch_unsafe(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '&' | '|' | '<' | '>' | '%' | '^' | '"' | '!' | '(' | ')' | '\r' | '\n'
+        )
+    })
+}
+
 fn removal(scope: Scope, name: &str, source: &str) -> String {
     let client = match scope {
         Scope::Claude(scope) => format!("{} mcp remove --scope {scope}", client_command("claude")),
@@ -204,7 +213,7 @@ fn removal(scope: Scope, name: &str, source: &str) -> String {
     };
     if name.is_empty()
         || name.chars().any(char::is_control)
-        || (client.contains(".cmd ") && name.contains(['&', '|', '<', '>', '%', '^', '"']))
+        || (client.contains(".cmd ") && batch_unsafe(name))
     {
         return format!(
             "Remove the entry named {:?} in {} settings.",
@@ -353,6 +362,7 @@ pub(super) fn entries(
         codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
     }
     let mut claude_flags = String::new();
+    let env_names: Vec<String> = claude_env.keys().chain(codex_env.keys()).cloned().collect();
     for (name, explicit) in claude_env {
         if explicit || env::var_os(&name).is_none() {
             claude["mcpServers"]["brisk"]["env"][&name] = json!("<copy from the original entry>");
@@ -381,20 +391,35 @@ pub(super) fn entries(
         );
         warnings.push("Your shell may save the command in its history, so use --json for the entry if you prefer to edit the settings file.".into());
     }
+    let mut data = vec![command.to_owned()];
+    data.extend(args.iter().map(|s| (*s).to_owned()));
+    data.extend(env_names);
+    data.push(claude_scope.to_owned());
+    let unsafe_batch = data.iter().any(|part| batch_unsafe(part));
+    let claude_launcher = client_command("claude");
+    let codex_launcher = client_command("codex");
+    let claude_command = if claude_launcher.ends_with(".cmd") && unsafe_batch {
+        "Paste the JSON entry from --json. claude.cmd cannot safely quote these paths in PowerShell."
+            .to_owned()
+    } else {
+        format!("{claude_launcher} mcp add --scope {claude_scope} brisk{claude_flags} -- {launch}")
+    };
+    let codex_command = if codex_launcher.ends_with(".cmd")
+        && (unsafe_batch || codex_flags.contains("=$"))
+    {
+        "Paste the TOML entry from --json. codex.cmd cannot safely quote these paths in PowerShell."
+            .to_owned()
+    } else {
+        format!("{codex_launcher} mcp add brisk{codex_flags} -- {launch}")
+    };
     Ok(Entries {
         claude_remove,
         codex_remove,
         warnings,
         claude,
         codex,
-        claude_command: format!(
-            "{} mcp add --scope {claude_scope} brisk{claude_flags} -- {launch}",
-            client_command("claude")
-        ),
-        codex_command: format!(
-            "{} mcp add brisk{codex_flags} -- {launch}",
-            client_command("codex")
-        ),
+        claude_command,
+        codex_command,
     })
 }
 
@@ -505,4 +530,19 @@ pub(super) fn write(
         steps,
         file_entry,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_unsafe_catches_cmd_metacharacters() {
+        for c in ['&', '|', '<', '>', '%', '^', '"', '!', '(', ')'] {
+            assert!(batch_unsafe(&format!("a{c}b")), "{c}");
+        }
+        assert!(!batch_unsafe(r"C:\Users\me\brisk.exe"));
+        assert!(!batch_unsafe("America/New_York"));
+        assert!(batch_unsafe("line\nbreak"));
+    }
 }

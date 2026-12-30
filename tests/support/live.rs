@@ -38,7 +38,12 @@ impl Session {
         }
         let mut child = Command::new(bin())
             .current_dir(dir.0.path())
-            .args(["rpc", "--catalog", "catalog.json"])
+            .args([
+                "rpc",
+                "--catalog",
+                "catalog.json",
+                "--trust-workspace-programs",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

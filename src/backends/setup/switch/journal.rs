@@ -381,12 +381,11 @@ fn find<'a>(entries: &'a [(String, Hidden)], name: &str) -> Option<&'a Hidden> {
 type PutBack = (Vec<String>, Vec<(String, String)>, BTreeSet<&'static str>);
 
 fn undo_file(dir: &Path, rec: &FileRecord, warning: &mut Option<String>) -> Result<PutBack> {
-    let copy = read_text(&dir.join(&rec.copy))?;
     let path = PathBuf::from(&rec.path);
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match undo_file_once(&path, rec, &copy, warning) {
+        match undo_file_once(dir, &path, rec, warning) {
             Ok(result) => return Ok(result),
             Err(e) if e.code == "conflict" && attempts < 3 => continue,
             Err(e) if e.code == "conflict" => return Err(settings_changed()),
@@ -396,9 +395,9 @@ fn undo_file(dir: &Path, rec: &FileRecord, warning: &mut Option<String>) -> Resu
 }
 
 fn undo_file_once(
+    dir: &Path,
     path: &Path,
     rec: &FileRecord,
-    copy: &str,
     warning: &mut Option<String>,
 ) -> Result<PutBack> {
     let mut restored = Vec::new();
@@ -416,8 +415,15 @@ fn undo_file_once(
     if digest == rec.before {
         return Ok((restored, left, clients));
     }
+    let copy = read_text(&dir.join(&rec.copy))?;
+    if sha(&copy) != rec.before {
+        return Err(Error::new(
+            "corrupt",
+            "The private copy does not match the switch record. The settings were left as they are.",
+        ));
+    }
     if digest == rec.after {
-        replace(path, &current, copy, warning)?;
+        replace(path, &current, &copy, warning)?;
         for rec_slot in &rec.slots {
             clients.insert(super::label(&slot_kind(rec_slot)?).0);
             for name in &rec_slot.removed {
@@ -439,7 +445,7 @@ fn undo_file_once(
             }
             continue;
         }
-        let old = super::entries(&kind, copy)
+        let old = super::entries(&kind, &copy)
             .map_err(|_| Error::invalid("The private copy cannot be read"))?;
         let now = super::entries(&kind, &updated).map_err(edit_error)?;
         let entry = rec_slot.entry.as_str();
@@ -613,6 +619,20 @@ fn undo_where(out: &Path, allowed: fn(&FileRecord) -> bool) -> Result<Option<Und
         )));
     }
     let mut undone = Undone::default();
+    for rec in &journal.files {
+        let path = Path::new(&rec.path);
+        if let Some(current) = read_optional(path)?
+            && sha(&current) != rec.before
+        {
+            let copy = read_text(&dir.join(&rec.copy))?;
+            if sha(&copy) != rec.before {
+                return Err(Error::new(
+                    "corrupt",
+                    "The private copy does not match the switch record. The settings were left as they are.",
+                ));
+            }
+        }
+    }
     for rec in &journal.files {
         let (restored, left, clients) = undo_file(&dir, rec, &mut undone.warning)?;
         undone.clients.extend(clients);

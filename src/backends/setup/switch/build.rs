@@ -139,6 +139,8 @@ fn start(
     notice: &mut dyn FnMut(&str),
 ) -> std::result::Result<Server, String> {
     notice(&found.name);
+    crate::backends::check_server_roots(root, &found.alias, &server, false)
+        .map_err(|error| clean(&error.message))?;
     let entry = place.kind.entry_name();
     let probe = Client::start_with(Arc::new(server.clone()), root, None, env)
         .and_then(|client| client.request(Request::Probe).into_result());
@@ -441,6 +443,9 @@ fn works(kind: &Kind, entry: &Hidden, new: &BTreeMap<String, Server>, root: &Pat
     let Some(shape) = places::shape(kind, entry.expose()) else {
         return false;
     };
+    if shape.remote() {
+        return false;
+    }
     let mut command = Command::new(&shape.command);
     command
         .args(&shape.args)
