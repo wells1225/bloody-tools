@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -59,6 +60,8 @@ def make_public_dir(public: Path, systems: tuple[str, ...]) -> None:
 
 def main() -> int:
     systems = ("windows-x64", "linux-x86_64", "macos-arm64")
+    packages = tomllib.loads((pkg.ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    versions = {item["name"]: item["version"] for item in packages}
     with tempfile.TemporaryDirectory(prefix="brisk_pkg_test_") as tmp:
         td = Path(tmp)
         public = td / "public"
@@ -92,6 +95,10 @@ def main() -> int:
             pkg.write_archive(out, files, ext)
 
             archived = pkg.read_archive(out)
+            notices = archived["THIRD-PARTY.txt"].decode("utf-8")
+            for crate in ("errno", "equivalent", "hashbrown", "indexmap", "toml_edit", "toml_writer"):
+                assert f"{crate} {versions[crate]}" in notices, f"missing {crate} notice on {system}"
+            assert archived["licenses/rust-std.html.gz"] == b"gz"
             for name in ("bfzf", "brisk-yaml", "brisk-markdown"):
                 assert archived[f"blood/{name}{ext}"] == f"built-{name}-{system}".encode()
                 assert b"Anomaly" in archived[f"blood/upstream/{name}/NOTICES.txt"]

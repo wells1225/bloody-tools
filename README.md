@@ -8,17 +8,17 @@ AI coding agents keep every connected tool server running. Brisk opens a server 
 
 ## Downloads
 
-[Brisk 0.5.0](https://github.com/wells1225/brisk/releases/tag/v0.5.0) is the latest release. Each archive includes Brisk, the Blood data tools, and Blood Browser.
+[Brisk 0.6.0](https://github.com/wells1225/brisk/releases/tag/v0.6.0) is the latest release. Each archive includes Brisk, the Blood data tools, and Blood Browser.
 
 | System | Portable archive | Installer |
 | --- | --- | --- |
-| Windows x64 | [Download ZIP](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.ps1) |
-| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.sh) |
-| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.sh) |
+| Windows x64 | [Download ZIP](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.ps1) |
+| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
+| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
 
-[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.5.0/SHA256SUMS) · [0.5.0 source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.5.0.zip) · [All downloads and older versions](docs/downloads.md)
+[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS) · [0.6.0 source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.zip) · [All downloads and older versions](docs/downloads.md)
 
-For `brisk switch`, [download the source from `main`](https://github.com/wells1225/brisk/archive/refs/heads/main.zip) and [build 0.6.0-dev.1](docs/build.md). [Build the Blood programs](docs/build.md#build-the-blood-programs) to add the new data tools and bundled Memory, Thinking, and Time servers.
+New in 0.6.0, [`brisk switch`](docs/switch.md) moves compatible Claude Code and Codex servers into Brisk. You can also use the included [Memory](docs/memory.md), [Thinking](docs/thinking.md), and [Time](docs/time.md) servers.
 
 ## Install
 
@@ -36,19 +36,19 @@ irm https://github.com/wells1225/brisk/releases/latest/download/install.ps1 | ie
 curl -fsSL https://github.com/wells1225/brisk/releases/latest/download/install.sh | sh
 ```
 
-The installer checks the archive's SHA-256 and starts [setup](https://github.com/wells1225/brisk/blob/v0.5.0/docs/setup.md). Setup leaves your client settings alone.
+The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Setup leaves your client settings alone.
 
 ## Move the tools you already use
 
-In 0.5.0, run `brisk setup` and follow these steps.
+In a project you trust, run [`brisk switch`](docs/switch.md) to see which Claude Code and Codex servers can move. After you confirm, Brisk starts and checks the servers, backs up your settings, and moves the compatible entries. Run `brisk switch --undo` to restore the previous settings.
+
+To choose individual tools and apply the settings yourself, run `brisk setup`.
 
 1. Enter the numbers of servers you trust. Brisk starts them to list their tools.
 2. Choose which tools your agent may use. Use the range shown for all or press Enter to skip.
 3. Confirm your choices. Replace each `REPLACE_ME` with the value from the original entry before pasting your client's commands. To keep values out of shell history, use `--json` and edit the settings file instead.
 4. Restart your client and give your agent the printed request to test one tool from each server.
 5. Save a private copy of the originals. Remove only the servers whose tool worked.
-
-In the development build, [`brisk switch`](docs/switch.md) shows which Claude Code and Codex servers can move into Brisk. Confirm once to move them. Run `brisk switch --undo` to restore the previous settings.
 
 ## Try it with your agent
 
@@ -75,9 +75,9 @@ Run these commands from the unpacked archive. In PowerShell, use `.\brisk.exe` i
 ./brisk health
 ```
 
-The release prints `brisk 0.5.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+The release prints `brisk 0.6.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
 
-After you [build and package the development version](docs/build.md#assemble-and-test-a-release), try the new data tools.
+Try the data tools included in 0.6.0.
 
 ```sh
 ./brisk csv examples/latency.csv filter --column ms --op '>' --value 15
@@ -116,8 +116,6 @@ Start with [the agent setup guide](docs/agents.md). The [sample request stream](
 
 ## What Brisk can replace
 
-The [0.5.0 command reference](https://github.com/wells1225/brisk/blob/v0.5.0/docs/commands.md) covers the published release. Fuzzy search, YAML, Markdown, CSV and TSV filtering and slicing, and the bundled Memory, Thinking, and Time servers require the development build.
-
 | Work | Brisk commands | Runtime needed |
 | --- | --- | --- |
 | Directory listings, file search, text search, and size rankings | `ls`, `find`, `grep`, `du` | Brisk alone |
@@ -145,6 +143,6 @@ From the source tree, run `cargo build --locked --release -j 2`. The native exec
 
 ## License and credits
 
-Brisk is available under the [MIT license](LICENSE). It is written in Rust.
+Brisk is available under the [MIT license](LICENSE). See [third-party notices](THIRD-PARTY.txt) for its Rust dependencies.
 
 The bundled programs retain their upstream licenses and notices in `blood/upstream`. Keep that directory with the programs.

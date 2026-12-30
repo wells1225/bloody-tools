@@ -3,7 +3,7 @@
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $version = '0.6.0-dev.1'
+    $version = '0.6.0'
     if (!$Source) { $Source = "https://github.com/wells1225/brisk/releases/download/v$version" }
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($env:OS -ne 'Windows_NT' -or $arch -ne 'AMD64') {

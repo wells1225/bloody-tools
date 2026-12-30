@@ -1,15 +1,15 @@
 # Run Brisk on Apple Silicon
 
-The [Brisk 0.5.0 package for Apple Silicon](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-macos-arm64.tar.gz) requires **macOS 15 or later** for the bundled Blood programs. Check your macOS version before you run the [0.5.0 installer](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.sh).
+The [Brisk 0.6.0 package for Apple Silicon](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) requires **macOS 15 or later** for the bundled Blood programs. Check your macOS version before you run the [0.6.0 installer](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh).
 
 **Gatekeeper may block each executable.** Prebuilt downloads are not signed with an Apple Developer ID or notarized (0.4.0 binaries carried ad hoc signatures; recheck each release's files), so macOS Gatekeeper can reject downloaded binaries until you explicitly allow them or build from source.
 
 ## Check the download
 
-Download the archive and its [SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.5.0/SHA256SUMS). In Terminal, go to your download directory and compare the full digest against the entry for your file. For [other releases](downloads.md#older-releases), use the matching checksum list and filename.
+Download the archive and its [SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS). In Terminal, go to your download directory and compare the full digest against the entry for your file. For [other releases](downloads.md#older-releases), use the matching checksum list and filename.
 
 ```sh
-shasum -a 256 brisk-0.5.0-macos-arm64.tar.gz
+shasum -a 256 brisk-0.6.0-macos-arm64.tar.gz
 ```
 
 If any digest differs, stop. The checksum file is unsigned and cannot establish who supplied the download. Obtain the files from a trusted source.

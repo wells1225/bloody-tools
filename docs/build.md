@@ -110,9 +110,9 @@ Two builds of the Windows executable from different extraction paths on the test
 
 ## Assemble and test a release
 
-Use Python 3.11 or later. Run these commands from the source root. Put the trusted 0.4.0 core, data and browser archives for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies all three before reading them. It copies `THIRD-PARTY.txt` and `licenses/` from the old core.
+Use Python 3.11 or later. Run these commands from the source root. Put the [0.4.0 core, data and browser archives](downloads.md#brisk-040) for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies each archive before reading it. It uses [THIRD-PARTY.txt](../THIRD-PARTY.txt) from this checkout and the Rust standard library notices in `licenses/` from the old core.
 
-Before publishing, check those notices against the Rust toolchain and `Cargo.lock`. The switch command adds `toml_edit` and its dependencies. Update the notices for any missing crates.
+Before publishing, compare the dependency names and versions in `cargo tree --locked --target TARGET --edges normal,build` with the notices for each target. Verify that the decompressed `licenses/rust-std.html.gz` matches `share/doc/rust/COPYRIGHT-library.html` under `rustc --print sysroot`. Run `python3 -B scripts/test_package.py` to check the archive contents and permissions.
 
 Build for the explicit target so the executable lands in `target/TARGET/release`. For Linux, use the static musl command above. For Mac, run this on Apple Silicon.
 
@@ -126,28 +126,28 @@ On Windows, use the MSVC build above. Replace `py -3.11` with your Python 3.11 i
 
 ```powershell
 py -3.11 scripts/package.py inputs windows-x64 --own-tools target/own-tools
-py -3.11 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-windows-x64.zip
+py -3.11 scripts/smoke.py dist/0.6.0/brisk-0.6.0-windows-x64.zip
 ```
 
 On Linux, run these commands.
 
 ```sh
 python3 scripts/package.py inputs linux-x86_64 --own-tools target/own-tools
-python3 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-linux-x86_64.tar.gz
+python3 scripts/smoke.py dist/0.6.0/brisk-0.6.0-linux-x86_64.tar.gz
 ```
 
 On a Mac, run these commands.
 
 ```sh
 python3 scripts/package.py inputs macos-arm64 --own-tools target/own-tools
-python3 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-macos-arm64.tar.gz
+python3 scripts/smoke.py dist/0.6.0/brisk-0.6.0-macos-arm64.tar.gz
 ```
 
 Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
 
 Use only a trusted build. The smoke test serves the release on localhost and runs the README command in a temporary home. It checks downloads, repeat installs, the printed commands, browser consent, MCP access to a second project, and process exit. It registers Brisk in temporary settings for each installed client. Choose one with `--client claude` or `--client codex`. Without either client it skips registration. No model request or login is needed.
 
-The output directory includes both installers and their checksums. Use a fresh directory for each build. To try the development version, unpack the archive and run the executable directly. For a local install from disk, run `.\install.ps1 -Source .\dist\0.6.0-dev.1` where scripts are allowed or `sh install.sh dist/0.6.0-dev.1`. Supplying the directory keeps the installer offline. Both installers reuse a complete installation of the same version and leave earlier versions alone.
+The output directory includes both installers and their checksums. Use a fresh directory for each build. To try a local build, unpack the archive and run the executable directly. For a local install from disk, run `.\install.ps1 -Source .\dist\0.6.0` where scripts are allowed or `sh install.sh dist/0.6.0`. Supplying the directory keeps the installer offline. Both installers reuse a complete installation of the same version and leave earlier versions alone.
 
 ## Check a package
 
