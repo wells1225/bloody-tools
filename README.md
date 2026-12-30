@@ -22,6 +22,16 @@ New in 0.6.0, [`brisk switch`](docs/switch.md) moves compatible Claude Code and 
 
 ## Install
 
+### With your agent
+
+Copy this request into your agent's chat.
+
+> Install Brisk from https://github.com/wells1225/brisk/releases/latest. Verify the archive for my system against `SHA256SUMS`, unpack it, and run `brisk setup --json`. Keep any existing memory setup unchanged. Otherwise, ask me here once, "Enable Brisk Memory? I can save notes on this computer and use them across sessions and projects." Unless I say yes, finish with Memory off.
+
+The download includes [Memory](docs/memory.md#how-to-turn-it-on). You can enable it later without downloading Brisk again. [Setup for agents](docs/setup.md#use-scripts-or-agents) explains how to select individual tools.
+
+### In a terminal
+
 Run the command for your system to install the latest release.
 
 **Windows x64** (PowerShell)
