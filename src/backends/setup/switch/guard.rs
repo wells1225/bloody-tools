@@ -1109,6 +1109,14 @@ mod tests {
         for (lines, expected) in [
             ("hooks:\n  PreToolUse:\n    - matcher: \"mcp__git.*\"", true),
             (
+                "hooks:\n  PreToolUse:\n    - matcher: \"mcp__git\\\\w+__.*\"",
+                true,
+            ),
+            (
+                "hooks:\n  PreToolUse:\n    - matcher: \"mcp__(?!brisk).*\"",
+                true,
+            ),
+            (
                 "hooks:\n  PreToolUse:\n    - matcher: mcp__(github|gitlab)__.*",
                 true,
             ),

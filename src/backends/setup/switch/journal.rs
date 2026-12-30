@@ -1260,10 +1260,12 @@ mod tests {
             }
         }
         #[cfg(windows)]
+        let sid = current_user_sid();
+        #[cfg(windows)]
         for path in [folder.as_path(), &out, out.parent().unwrap()] {
             assert_eq!(
                 access_list(path),
-                "D:P(A;OICI;FA;;;OW)",
+                format!("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;{sid})"),
                 "{}",
                 path.display()
             );
@@ -1278,15 +1280,20 @@ mod tests {
         #[cfg(windows)]
         for name in ["journal.json", "file-1", "file-2"] {
             let access = access_list(&folder.join(name));
-            assert_eq!(access, "D:P(A;;FA;;;OW)", "wrong access to {name}");
+            assert_eq!(
+                access,
+                format!("D:P(A;;FA;;;OW)(A;;FA;;;{sid})"),
+                "wrong access to {name}"
+            );
         }
     }
 
     #[cfg(windows)]
     #[test]
-    fn long_private_paths_keep_owner_only_access() {
+    fn long_private_paths_keep_owner_and_user_access() {
         use std::os::windows::ffi::OsStrExt;
 
+        let sid = current_user_sid();
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let padding = 247usize.saturating_sub(base.as_os_str().encode_wide().count());
@@ -1297,16 +1304,44 @@ mod tests {
             assert!(path.is_dir());
             assert_eq!(
                 access_list(&path.canonicalize().unwrap()),
-                "D:P(A;OICI;FA;;;OW)"
+                format!("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;{sid})")
             );
         }
         let file = child.join("copy");
         drop(change::private_file(&file).unwrap());
         assert_eq!(
             access_list(&file.canonicalize().unwrap()),
-            "D:P(A;;FA;;;OW)"
+            format!("D:P(A;;FA;;;OW)(A;;FA;;;{sid})")
         );
         dir.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_file_grants_the_user_access_independently_of_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalog.json");
+        drop(change::private_file(&file).unwrap());
+        // Elevated processes can create files owned by Administrators.
+        let sid = current_user_sid();
+        assert_eq!(
+            access_list(&file),
+            format!("D:P(A;;FA;;;OW)(A;;FA;;;{sid})")
+        );
+    }
+
+    #[cfg(windows)]
+    fn current_user_sid() -> String {
+        // Ask Windows independently of the code that builds the descriptor.
+        let output = std::process::Command::new("whoami.exe")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let row = String::from_utf8_lossy(&output.stdout);
+        let sid = row.trim().rsplit_once(',').unwrap().1.trim_matches('"');
+        assert!(sid.starts_with("S-1-"));
+        sid.to_owned()
     }
 
     #[cfg(windows)]

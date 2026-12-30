@@ -366,6 +366,7 @@ pub fn run() {
     partial_codex_switch_preserves_root_settings_after_dotted_keys();
     without_yes_nothing_is_written();
     a_deny_rule_for_one_tool_keeps_the_server();
+    markdown_hooks_are_checked_before_moving_a_server();
     an_allow_rule_is_reported();
     settings_that_change_while_servers_start();
     one_client_fails_the_other_is_put_back();
@@ -502,6 +503,35 @@ fn a_deny_rule_for_one_tool_keeps_the_server() {
         "allow rule",
         false,
     );
+}
+
+fn markdown_hooks_are_checked_before_moving_a_server() {
+    for (file, pattern, moves) in [
+        ("agents/deploy.md", "mcp__.*", true),
+        ("commands/run.md", "mcp__(?!brisk).*", false),
+        ("skills/review/SKILL.md", r"mcp__git\\w+__.*", false),
+    ] {
+        let sandbox = Sandbox::new();
+        let settings = json!({"mcpServers": {"github": peer("github", &["delete"])}});
+        write_claude(&sandbox, &settings);
+        let path = sandbox.path("claude").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("---\nhooks:\n  PreToolUse:\n    - matcher: \"{pattern}\"\n---\n"),
+        )
+        .unwrap();
+        let (out, report) = switch_yes(&sandbox, &[]);
+        assert!(out.status.success(), "{pattern}: {report}");
+        let user = place(&report, "Claude Code", "all projects");
+        assert_eq!(report["changed"], moves, "{pattern}: {user}");
+        if moves {
+            assert_eq!(moved_names(user), ["github"]);
+        } else {
+            assert!(stayed(user, "github").is_some_and(|why| why.contains(file)));
+            assert_eq!(claude(&sandbox), settings);
+        }
+    }
 }
 
 fn an_allow_rule_is_reported() {
