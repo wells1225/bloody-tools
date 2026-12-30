@@ -14,6 +14,7 @@ struct Field {
     value_end: usize,
 }
 
+#[derive(Clone)]
 struct Object {
     open: usize,
     close: usize,
@@ -181,8 +182,101 @@ fn read_nested(text: &str, raw: &str, not_object: &'static str) -> Result<Object
     })
 }
 
-pub(super) fn entries(_text: &str, _at: &At<'_>) -> Result<Vec<(String, Hidden)>, &'static str> {
-    Err("not built yet")
+#[derive(Clone)]
+
+enum Located {
+    Found { object: Object, key_depth: usize },
+    Missing { parent: Object, key_depth: usize },
+    NoProject,
+}
+
+fn find_unique<'a>(fields: &'a [Field], key: &str) -> Result<Option<&'a Field>, &'static str> {
+    let mut found = None;
+    for field in fields {
+        if field.key == key {
+            if found.is_some() {
+                return Err("the same key appears twice");
+            }
+            found = Some(field);
+        }
+    }
+    Ok(found)
+}
+
+fn check_duplicate_keys(fields: &[Field], message: &'static str) -> Result<(), &'static str> {
+    for (index, field) in fields.iter().enumerate() {
+        if fields[..index].iter().any(|other| other.key == field.key) {
+            return Err(message);
+        }
+    }
+    Ok(())
+}
+
+fn locate(text: &str, at: &At<'_>, root: &Object) -> Result<Located, &'static str> {
+    let mcp_top = find_unique(&root.fields, "mcpServers")?.map(|f| (f.value_start, f.value_end));
+    let projects = find_unique(&root.fields, "projects")?.map(|f| (f.value_start, f.value_end));
+    match at {
+        At::Top => match mcp_top {
+            Some((start, end)) => {
+                let object = read_nested(text, &text[start..end], "mcpServers is not an object")?;
+                check_duplicate_keys(&object.fields, "the same server name appears twice")?;
+                Ok(Located::Found {
+                    object,
+                    key_depth: 1,
+                })
+            }
+            None => Ok(Located::Missing {
+                parent: root.clone(),
+                key_depth: 1,
+            }),
+        },
+        At::Project(project) => {
+            let Some((p_start, p_end)) = projects else {
+                return Ok(Located::NoProject);
+            };
+            let projects_obj =
+                read_nested(text, &text[p_start..p_end], "projects is not an object")?;
+            check_duplicate_keys(&projects_obj.fields, "the same project appears twice")?;
+            let Some(project_field) = projects_obj.fields.iter().find(|f| f.key == *project) else {
+                return Ok(Located::NoProject);
+            };
+            let proj_raw = &text[project_field.value_start..project_field.value_end];
+            let project_obj =
+                read_nested(text, proj_raw, "the project settings are not an object")?;
+            match find_unique(&project_obj.fields, "mcpServers")?
+                .map(|f| (f.value_start, f.value_end))
+            {
+                Some((start, end)) => {
+                    let object =
+                        read_nested(text, &text[start..end], "mcpServers is not an object")?;
+                    check_duplicate_keys(&object.fields, "the same server name appears twice")?;
+                    Ok(Located::Found {
+                        object,
+                        key_depth: 3,
+                    })
+                }
+                None => Ok(Located::Missing {
+                    parent: project_obj,
+                    key_depth: 3,
+                }),
+            }
+        }
+    }
+}
+
+pub(super) fn entries(text: &str, at: &At<'_>) -> Result<Vec<(String, Hidden)>, &'static str> {
+    let root = read_root(text)?;
+    match locate(text, at, &root)? {
+        Located::Found { object, .. } => Ok(object
+            .fields
+            .into_iter()
+            .map(|field| {
+                let raw = text[field.value_start..field.value_end].to_string();
+                (field.key, Hidden::new(raw))
+            })
+            .collect()),
+        Located::Missing { .. } | Located::NoProject => Ok(Vec::new()),
+    }
 }
 
 pub(super) fn edit(_text: &str, _at: &At<'_>, _edit: &Edit<'_>) -> Result<String, &'static str> {
