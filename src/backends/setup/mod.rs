@@ -34,7 +34,8 @@ Use the server name or its listed alias. Inspecting or picking starts the server
 Without --root, Brisk follows the client project. Use --root DIR to pin it.
 Bundled data tools work by default. --allow-browser enables unaudited browsing for trusted pages only.
 --own-tools switches matching official Memory, Sequential Thinking, or Time entries to Brisk's included programs.
-Use --json to list without prompts. Setup never changes client settings.";
+Use --json to list without prompts. Setup never changes client settings.
+To move your servers into Brisk in one step, run brisk switch.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
     if json {
@@ -809,6 +810,11 @@ pub(crate) fn run(
             "{}",
             json!({"ok":!failed,"root":workspace,"servers":rows,"notices":inventory.notices,"written":written,
                 "standalone":standalone, "hints":"Read-only and destructive hints are claims by the server."})
+        )?;
+    } else {
+        writeln!(
+            w,
+            "\nTo move your servers into Brisk in one step, run brisk switch."
         )?;
     }
     Ok(if failed { 2 } else { 0 })

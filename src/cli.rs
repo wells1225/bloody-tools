@@ -19,6 +19,8 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk setup [--from FILE]          Print connection commands and optionally choose servers
        brisk setup --inspect NAME         Show tools on a trusted server
        brisk setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
+       brisk switch [--keep NAME] [--only claude|codex] [--yes] [--json]
+       brisk switch --undo                Move tool servers into Brisk, or put them back
        brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
        brisk --catalog FILE tools         List native and indexed backend tools
        brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
@@ -413,6 +415,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
     {
         return backends::setup::help(o.json, w);
+    }
+    if (name == "switch" && o.help)
+        || (name == "help" && words.first().is_some_and(|s| s == "switch"))
+    {
+        return backends::setup::switch::help(o.json, w);
     }
     if o.help || matches!(name, "help" | "tools") {
         let target = match name {

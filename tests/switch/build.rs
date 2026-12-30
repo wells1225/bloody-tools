@@ -94,6 +94,11 @@ fn no_key_in_out(sandbox: &Sandbox) {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
+            } else if path
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with("switch-"))
+            {
+                continue;
             } else {
                 let bytes = fs::read(&path).unwrap();
                 assert!(

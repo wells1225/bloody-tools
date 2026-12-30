@@ -24,7 +24,7 @@ It handles Claude Code and Codex only.
 4. After you answer yes, Brisk starts each server and reads its list of tools. A server that fails here stays where it is, with the reason. The others go on.
 5. It tests the exact new Brisk entry before touching any settings.
 6. It saves a private copy, changes the settings, and reads them back.
-7. It prints what moved, what stayed, `restart Claude Code and Codex`, the undo command, and where the private copy is, with the warning that the copy contains keys.
+7. It prints what moved, what stayed, `Restart` for the clients that changed, the undo command, and where the private copy is, with the warning that the copy contains keys.
 
 Brisk never uses a server's tools during this. For each moved server, Brisk has started it and listed its tools, nothing more. Moved servers allow calls up to 300 seconds and close after 60 seconds without a call.
 

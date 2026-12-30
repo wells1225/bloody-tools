@@ -464,6 +464,17 @@ OLD_CODEX = "SENTINEL-old"
     }
 }
 
+fn setup_points_to_switch() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["setup"], "");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.matches("brisk switch").count(), 1, "{text}");
+    for dir in ["claude", "codex"] {
+        assert_eq!(fs::read_dir(sandbox.path(dir)).unwrap().count(), 0);
+    }
+}
+
 fn migration_commands() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
@@ -896,6 +907,7 @@ fn main() {
     workspace_and_errors();
     text_descriptions();
     setup_and_use();
+    setup_points_to_switch();
     keyed_servers();
     migration_commands();
     setup_live_limit();

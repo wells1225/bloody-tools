@@ -8,6 +8,7 @@ Brisk is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
 - Treat a backend catalog as trusted launch configuration. Keep registration explicit.
 - Keep one specialist live by default. A catalog may raise the limit with `max_live`. Never retry a call that may have reached a backend.
 - Keep machine-specific profiles, audit records, and binaries under ignored paths.
+- `src/backends/setup/switch/` moves servers into Brisk: carry a server over exactly, or leave it and say why.
 
 ## Checks
 
