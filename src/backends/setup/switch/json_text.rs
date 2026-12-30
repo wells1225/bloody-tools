@@ -328,6 +328,112 @@ fn splice(text: &str, start: usize, end: usize, replacement: &str) -> String {
     format!("{}{}{}", &text[..start], replacement, &text[end..])
 }
 
+struct Style {
+    single_line: bool,
+    eol: &'static str,
+    unit: String,
+    colon: String,
+    inline_sep: String,
+}
+
+fn file_style(text: &str, root: &Object) -> Style {
+    let single_line = !text.contains('\n') && !text.contains('\r');
+    let eol = if text.contains("\r\n") {
+        "\r\n"
+    } else if text.contains('\n') {
+        "\n"
+    } else if text.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
+    let unit = if let Some(first) = root.fields.first() {
+        let key_start = first.key_start;
+        let line_start = text[..key_start]
+            .rfind(['\n', '\r'])
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let prefix = &text[line_start..key_start];
+        if prefix.bytes().all(|b| b == b' ' || b == b'\t') {
+            prefix.to_string()
+        } else if single_line {
+            String::new()
+        } else {
+            let bytes = text.as_bytes();
+            let mut start = key_start;
+            while start > line_start && (bytes[start - 1] == b' ' || bytes[start - 1] == b'\t') {
+                start -= 1;
+            }
+            let ws = &text[start..key_start];
+            if ws.is_empty() {
+                "  ".to_string()
+            } else {
+                ws.to_string()
+            }
+        }
+    } else if single_line {
+        String::new()
+    } else {
+        "  ".to_string()
+    };
+    let colon = if let Some(first) = root.fields.first() {
+        text[first.key_end..first.value_start].to_string()
+    } else if single_line {
+        ":".to_string()
+    } else {
+        ": ".to_string()
+    };
+    let inline_sep = if !single_line {
+        String::new()
+    } else if root.fields.len() >= 2 {
+        text[root.fields[0].value_end..root.fields[1].key_start].to_string()
+    } else if root.fields.len() == 1 {
+        format!(",{}", &text[root.open + 1..root.fields[0].key_start])
+    } else {
+        ",".to_string()
+    };
+    Style {
+        single_line,
+        eol,
+        unit,
+        colon,
+        inline_sep,
+    }
+}
+
+fn render_entry(entry: &FinalEntry, colon: &str) -> Result<String, &'static str> {
+    match &entry.prefix {
+        Some(prefix) => Ok(format!("{prefix}{}", entry.value)),
+        None => Ok(format!("{}{colon}{}", json_name(&entry.name)?, entry.value)),
+    }
+}
+
+fn styled_inner(
+    style: &Style,
+    key_depth: usize,
+    entries: &[FinalEntry],
+) -> Result<String, &'static str> {
+    let mut pieces = Vec::with_capacity(entries.len());
+    for entry in entries {
+        pieces.push(render_entry(entry, &style.colon)?);
+    }
+    if style.single_line {
+        Ok(pieces.join(&style.inline_sep))
+    } else {
+        let entry_indent = style.unit.repeat(key_depth + 1);
+        let close_indent = style.unit.repeat(key_depth);
+        let separator = format!(",{}{}", style.eol, entry_indent);
+        Ok(format!(
+            "{}{}{}{}{}",
+            style.eol,
+            entry_indent,
+            pieces.join(&separator),
+            style.eol,
+            close_indent
+        ))
+    }
+}
+
 pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &'static str> {
     let root = read_root(text)?;
     let located = locate(text, at, &root)?;
@@ -335,12 +441,13 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
         return Ok(text.to_string());
     }
     match located {
-        Located::Found { object, .. } => {
+        Located::Found { object, key_depth } => {
             let entries = build_final(text, &object.fields, edit)?;
             let replacement = if entries.is_empty() {
                 String::new()
             } else if object.fields.is_empty() {
-                return Err("not built yet");
+                let style = file_style(text, &root);
+                styled_inner(&style, key_depth, &entries)?
             } else {
                 let fields = &object.fields;
                 let lead = &text[object.open + 1..fields[0].key_start];
@@ -354,20 +461,61 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
                 let colon = &text[fields[0].key_end..fields[0].value_start];
                 let mut pieces = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    match &entry.prefix {
-                        Some(prefix) => pieces.push(format!("{prefix}{}", entry.value)),
-                        None => pieces.push(format!(
-                            "{}{colon}{}",
-                            json_name(&entry.name)?,
-                            entry.value
-                        )),
-                    }
+                    pieces.push(render_entry(entry, colon)?);
                 }
                 format!("{lead}{}{trail}", pieces.join(&separator))
             };
             Ok(splice(text, object.open + 1, object.close, &replacement))
         }
-        Located::Missing { .. } | Located::NoProject => Err("not built yet"),
+        Located::Missing { parent, key_depth } => {
+            let entries = build_final(text, &[], edit)?;
+            if entries.is_empty() {
+                return Ok(text.to_string());
+            }
+            let style = file_style(text, &root);
+            let inner = styled_inner(&style, key_depth, &entries)?;
+            let value_text = format!("{{{inner}}}");
+            if let Some(first) = parent.fields.first() {
+                let last = parent.fields.last().ok_or("the file is not valid JSON")?;
+                let parent_colon = &text[first.key_end..first.value_start];
+                let new_field = format!("\"mcpServers\"{parent_colon}{value_text}");
+                let separator = if parent.fields.len() >= 2 {
+                    text[parent.fields[0].value_end..parent.fields[1].key_start].to_string()
+                } else {
+                    let lead = &text[parent.open + 1..first.key_start];
+                    format!(",{lead}")
+                };
+                let replacement = format!(
+                    "{}{}{}{}",
+                    &text[parent.open + 1..last.value_end],
+                    separator,
+                    new_field,
+                    &text[last.value_end..parent.close]
+                );
+                Ok(splice(text, parent.open + 1, parent.close, &replacement))
+            } else {
+                let new_field = format!("\"mcpServers\"{}{value_text}", style.colon);
+                let replacement = if style.single_line {
+                    new_field
+                } else {
+                    let key_indent = style.unit.repeat(key_depth);
+                    let close_indent = style.unit.repeat(key_depth - 1);
+                    format!(
+                        "{}{}{}{}{}",
+                        style.eol, key_indent, new_field, style.eol, close_indent
+                    )
+                };
+                Ok(splice(text, parent.open + 1, parent.close, &replacement))
+            }
+        }
+        Located::NoProject => {
+            let entries = build_final(text, &[], edit)?;
+            if entries.is_empty() {
+                Ok(text.to_string())
+            } else {
+                Err("the project is not in the file")
+            }
+        }
     }
 }
 
@@ -511,5 +659,65 @@ mod tests {
         let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, vec!["first", "two", "last"]);
         assert_eq!(listed[1].1.expose(), "{\"command\":\"new\"}");
+    }
+
+    #[test]
+    fn empty_block_and_missing_block() {
+        let brisk = hidden("{\"command\":\"x\"}");
+
+        let before = "{\n  \"a\": 1,\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  },\n  \"z\": 2\n}\n";
+        let after = "{\n  \"a\": 1,\n  \"mcpServers\": {},\n  \"z\": 2\n}\n";
+        let change = Edit {
+            remove: vec!["one", "two"],
+            put: vec![],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\n  \"a\": 1,\n  \"mcpServers\": {}\n}\n";
+        let after =
+            "{\n  \"a\": 1,\n  \"mcpServers\": {\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let change = Edit {
+            remove: vec![],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\n  \"a\": 1,\n  \"z\": 2\n}\n";
+        let after = "{\n  \"a\": 1,\n  \"z\": 2,\n  \"mcpServers\": {\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        assert!(
+            entries(before, &At::Top)
+                .unwrap_or_else(|err| panic!("{err}"))
+                .is_empty()
+        );
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{}";
+        let after = "{\"mcpServers\":{\"brisk\":{\"command\":\"x\"}}}";
+        assert!(
+            entries(before, &At::Top)
+                .unwrap_or_else(|err| panic!("{err}"))
+                .is_empty()
+        );
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"allowedTools\": []\n    }\n  },\n  \"z\": 2\n}\n";
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"allowedTools\": [],\n      \"mcpServers\": {\n        \"brisk\": {\"command\":\"x\"}\n      }\n    }\n  },\n  \"z\": 2\n}\n";
+        let at = At::Project("C:\\work");
+        assert!(
+            entries(before, &at)
+                .unwrap_or_else(|err| panic!("{err}"))
+                .is_empty()
+        );
+        let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {}\n  }\n}\n";
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"brisk\": {\"command\":\"x\"}\n      }\n    }\n  }\n}\n";
+        let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
     }
 }
