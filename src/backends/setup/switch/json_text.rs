@@ -262,6 +262,14 @@ fn locate(text: &str, at: &At<'_>, root: &Object) -> Result<Located, &'static st
     }
 }
 
+pub(super) fn has_project(text: &str, project: &str) -> Result<bool, &'static str> {
+    let root = read_root(text)?;
+    Ok(!matches!(
+        locate(text, &At::Project(project), &root)?,
+        Located::NoProject
+    ))
+}
+
 pub(super) fn entries(text: &str, at: &At<'_>) -> Result<Vec<(String, Hidden)>, &'static str> {
     let root = read_root(text)?;
     match locate(text, at, &root)? {

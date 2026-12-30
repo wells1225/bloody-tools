@@ -423,6 +423,14 @@ fn undo_file_once(
     let mut updated = current.clone();
     for rec_slot in &rec.slots {
         let kind = slot_kind(rec_slot)?;
+        if let Kind::ClaudeProject(project) = &kind
+            && !super::json_text::has_project(&updated, project).map_err(|_| settings_changed())?
+        {
+            for name in &rec_slot.removed {
+                left.push((name.clone(), "its project entry is gone".into()));
+            }
+            continue;
+        }
         let old = super::entries(&kind, copy)
             .map_err(|_| Error::invalid("The private copy cannot be read"))?;
         let now = super::entries(&kind, &updated).map_err(|_| settings_changed())?;
@@ -1285,5 +1293,34 @@ mod tests {
         fs::create_dir(&target).unwrap();
         assert!(write_private_atomic(&target, b"SENTINEL-temp").is_err());
         assert!(!dir.path().join("file-1.tmp").exists());
+    }
+
+    #[test]
+    fn undo_skips_a_deleted_claude_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        apply(&out, changes(&claude, &codex)).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&claude).unwrap()).unwrap();
+        value["projects"].as_object_mut().unwrap().remove("P");
+        fs::write(&claude, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(!undone.exact);
+        assert!(undone.restored.contains(&"github".to_string()));
+        assert!(undone.restored.contains(&"linear".to_string()));
+        assert!(undone.restored.contains(&"docs".to_string()));
+        assert!(
+            undone
+                .left
+                .contains(&("pj".into(), "its project entry is gone".into())),
+            "{:?}",
+            undone.left
+        );
+        assert_eq!(fs::read(&codex).unwrap(), CODEX.as_bytes());
+        let now = fs::read_to_string(&claude).unwrap();
+        let mut user = names(&Kind::ClaudeUser, &now);
+        user.sort();
+        assert_eq!(user, vec!["github", "linear"]);
     }
 }
