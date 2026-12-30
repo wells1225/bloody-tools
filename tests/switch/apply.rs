@@ -375,6 +375,7 @@ pub fn run() {
     a_new_key_does_not_replace_one_from_the_shell();
     a_codex_hook_pattern_keeps_the_server();
     undo_reports_uneditable_dotted_keys();
+    undo_reports_malformed_claude_project();
     undo_only_changes_the_settings_in_use();
     plain_text_says_what_to_do_next();
     an_unfinished_switch_is_found_first();
@@ -848,6 +849,53 @@ fn undo_reports_uneditable_dotted_keys() {
             settings
         );
     }
+}
+
+fn undo_reports_malformed_claude_project() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("work");
+    let project = root.to_str().unwrap();
+    let settings = sandbox.path("claude/.claude.json");
+    write_claude(
+        &sandbox,
+        &json!({"projects": {project: {"mcpServers": {"local": peer("local", &[])}}}}),
+    );
+    let original = fs::read(&settings).unwrap();
+    let (_, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(report["changed"], true, "{report}");
+    let switched = fs::read(&settings).unwrap();
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    let record = folder.join("journal.json");
+    let journal = fs::read(&record).unwrap();
+
+    for (broken, why) in [
+        (
+            json!({"projects": 1}).to_string(),
+            "projects is not an object",
+        ),
+        (
+            json!({"projects": {project: {"mcpServers": 1}}}).to_string(),
+            "mcpServers is not an object",
+        ),
+        ("{".to_owned(), "the file is not valid JSON"),
+    ] {
+        fs::write(&settings, &broken).unwrap();
+        let undo = sandbox.run(&["switch", "--undo", "--json"], "");
+        assert_eq!(undo.status.code(), Some(2), "{undo:?}");
+        let text = String::from_utf8_lossy(&undo.stdout);
+        assert!(
+            text.contains(&format!("Brisk could not edit the settings because {why}.")),
+            "{text}"
+        );
+        assert!(!text.contains("Your settings changed"), "{text}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), broken);
+        assert_eq!(fs::read(&record).unwrap(), journal);
+    }
+
+    fs::write(&settings, switched).unwrap();
+    let undo = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(undo.status.success(), "{undo:?}");
+    assert_eq!(fs::read(&settings).unwrap(), original);
 }
 
 fn undo_only_changes_the_settings_in_use() {

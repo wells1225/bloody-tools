@@ -115,6 +115,20 @@ fn workspace_and_errors() {
     assert!(error.contains("--root PROJECT"));
 }
 
+#[cfg(windows)]
+fn setup_creates_long_output_path() {
+    let sandbox = Sandbox::new();
+    let config =
+        json!({"mcpServers":{"demo":{"command":env::current_exe().unwrap(),"args":["--peer"]}}});
+    fs::write(sandbox.path("claude/.claude.json"), config.to_string()).unwrap();
+    let out = sandbox.path(&"a".repeat(130)).join("b".repeat(130));
+    let report = sandbox.setup(&["--pick", "demo=echo", "--out", out.to_str().unwrap()]);
+    assert_eq!(report["ok"], true, "{report}");
+    assert!(out.join("manifest-1.json").is_file());
+    assert!(out.join("catalog-1.json").is_file());
+    sandbox.0.close().unwrap();
+}
+
 fn noninteractive_choices() {
     let sandbox = Sandbox::new();
     let exe = env::current_exe().unwrap();
@@ -906,6 +920,8 @@ fn main() {
     argument_screening();
     codex_entries();
     workspace_and_errors();
+    #[cfg(windows)]
+    setup_creates_long_output_path();
     text_descriptions();
     setup_and_use();
     setup_points_to_switch();

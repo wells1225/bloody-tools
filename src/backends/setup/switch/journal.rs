@@ -1283,6 +1283,33 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn long_private_paths_keep_owner_only_access() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let padding = 247usize.saturating_sub(base.as_os_str().encode_wide().count());
+        let parent = base.join("a".repeat(padding.max(1)));
+        let child = parent.join("b".repeat(25));
+        crate::backends::setup::output::private_folder(&child).unwrap();
+        for path in [&parent, &child] {
+            assert!(path.is_dir());
+            assert_eq!(
+                access_list(&path.canonicalize().unwrap()),
+                "D:P(A;OICI;FA;;;OW)"
+            );
+        }
+        let file = child.join("copy");
+        drop(change::private_file(&file).unwrap());
+        assert_eq!(
+            access_list(&file.canonicalize().unwrap()),
+            "D:P(A;;FA;;;OW)"
+        );
+        dir.close().unwrap();
+    }
+
+    #[cfg(windows)]
     fn access_list(path: &Path) -> String {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::{
