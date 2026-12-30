@@ -27,12 +27,51 @@ fn tool(name: &str, description: &str) -> Value {
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}})
 }
 
+fn claude_file() -> std::path::PathBuf {
+    std::path::Path::new("..").join("claude").join(".claude.json")
+}
+
+fn codex_file() -> std::path::PathBuf {
+    std::path::Path::new("..").join("codex").join("config.toml")
+}
+
+fn change_claude(change: impl FnOnce(&mut Value)) {
+    if let Ok(text) = std::fs::read_to_string(claude_file())
+        && let Ok(mut value) = serde_json::from_str::<Value>(&text)
+    {
+        change(&mut value);
+        let _ = std::fs::write(claude_file(), value.to_string());
+    }
+}
+
 pub fn run() {
-    let mut args = std::env::args().skip(2);
-    let name = args.next().unwrap();
-    let modes: Vec<String> = args.collect();
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let name = args.first().cloned().unwrap();
+    let modes: Vec<String> = args.iter().skip(1).cloned().collect();
     let has = |mode: &str| modes.iter().any(|m| m == mode);
     event(&format!("start {name}"));
+    event(&format!("args {}", hash_hex(args.join("\0").as_bytes())));
+    for mode in &modes {
+        if mode == "save" {
+            change_claude(|value| value["numStartups"] = json!(2));
+        } else if let Some(server) = mode.strip_prefix("change:") {
+            let server = server.to_owned();
+            change_claude(move |value| {
+                let entry = &mut value["mcpServers"][&server];
+                if !entry["env"].is_object() {
+                    entry["env"] = json!({});
+                }
+                entry["env"]["TOUCH"] = json!("1");
+            });
+        } else if let Some(server) = mode.strip_prefix("change-codex:") {
+            if let Ok(text) = std::fs::read_to_string(codex_file())
+                && let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>()
+            {
+                doc["mcp_servers"][server]["enabled"] = toml_edit::value(true);
+                let _ = std::fs::write(codex_file(), doc.to_string());
+            }
+        }
+    }
     if has("dead") {
         std::process::exit(1);
     }
