@@ -159,6 +159,37 @@ fn explains_project_servers_saved_for_another_folder() {
     let project = place(&report, "Claude Code", "this project");
     assert!(moved(project, "local"));
     assert!(report["warning"].is_null());
+
+    write_claude(
+        &sandbox,
+        &json!({"projects": {parent: {"mcpServers": {
+            "brisk-project": {"command": "brisk", "args": ["mcp"]}
+        }}}}),
+    );
+    assert!(switch(&sandbox, &[])["warning"].is_null());
+    let text = String::from_utf8(sandbox.run(&["switch"], "").stdout).unwrap();
+    assert!(!text.contains(hint), "{text}");
+}
+
+fn switch_rejects_options_it_cannot_carry_over() {
+    let sandbox = Sandbox::new();
+    for flag in [
+        "--allow-write",
+        "--allow-git",
+        "--allow-system",
+        "--allow-browser",
+        "--browser=missing",
+        "--blood=missing",
+        "--catalog=missing",
+    ] {
+        let error = switch_error(&sandbox, &[flag]);
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("switch"), "{message}");
+        assert!(
+            message.contains(flag.split('=').next().unwrap()),
+            "{message}"
+        );
+    }
 }
 
 fn stays_with_a_reason() {
@@ -475,6 +506,7 @@ fn a_brisk_that_is_turned_off_takes_no_servers() {
 pub fn run() {
     lists_all_three_places();
     explains_project_servers_saved_for_another_folder();
+    switch_rejects_options_it_cannot_carry_over();
     stays_with_a_reason();
     only_one_client();
     piped_yes_changes_nothing();
