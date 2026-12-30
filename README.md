@@ -128,6 +128,7 @@ Start with [the agent setup guide](docs/agents.md). The [sample request stream](
 | Ranked filename matches, YAML queries, Markdown outlines and sections | `fuzzy`, `yaml`, `markdown` | [Blood utilities](docs/blood.md) on demand |
 | Filter or slice CSV and TSV, read TOML, sort lines, transform JSON arrays | `csv`, `toml`, `sort`, `array` | [Blood utilities](docs/blood.md) on demand |
 | Rendered text, HTML, Markdown, links, metadata, and PNG screenshots | `browse` | [Blood Browser](docs/browser.md) on demand |
+| Markdown and links from one public page without JavaScript | `--firecrawl FILE scrape URL` | [Firecrawl Blood](docs/scrape.md), installed separately |
 | Knowledge-graph notes (`@modelcontextprotocol/server-memory`) | `setup` (`memory`) | [Brisk Memory](docs/memory.md) in Blood on demand (no Node needed) |
 | Structured step-by-step thinking (`@modelcontextprotocol/server-sequential-thinking`) | `setup` (`sequential-thinking`) | [Brisk Thinking](docs/thinking.md) in Blood on demand (no Node needed) |
 | Timezone lookups and conversions (`mcp-server-time`) | `setup` (`time`) | [Brisk Time](docs/time.md) in Blood on demand (no Python needed) |

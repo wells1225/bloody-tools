@@ -10,6 +10,7 @@ mod discovery;
 mod document;
 mod external;
 mod files;
+mod firecrawl;
 mod git;
 mod health;
 mod protocol;

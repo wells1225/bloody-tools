@@ -55,6 +55,9 @@ fn global_paths_accept_inline_values_and_reject_ambiguity() {
         &["--browser", "a", "--browser=b", "mcp"],
         &["--allow-browser", "--browser=b", "mcp"],
         &["--allow-browser", "--allow-browser", "rpc"],
+        &["--firecrawl=", "rpc"],
+        &["--firecrawl", "a", "--firecrawl=b", "mcp"],
+        &["--firecrawl", "relative", "rpc"],
         &["--blood=", "sort"],
         &["--blood", "a", "--blood=b", "mcp"],
     ] {
@@ -69,7 +72,13 @@ fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
     let exe = f.0.path().join(format!("brisk{}", env::consts::EXE_SUFFIX));
     fs::copy(support::bin(), &exe).unwrap();
     let project = f.0.path().join("project");
-    for path in ["project/blood/btoml", "blood/bcsv", "blood/blood-browser"] {
+    for path in [
+        "project/blood/btoml",
+        "project/blood/fcb",
+        "blood/bcsv",
+        "blood/blood-browser",
+        "blood/fcb",
+    ] {
         f.file(&format!("{path}{}", env::consts::EXE_SUFFIX), "");
     }
     let run = |args: &[&str]| {
@@ -106,6 +115,8 @@ fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
     assert!(check(&[], "toml"));
     let other = project.join("blood");
     let flags = ["--blood", other.to_str().unwrap()];
+    assert!(check(&[], "scrape"));
+    assert!(check(&flags, "scrape"));
     assert!(check(&flags, "csv"));
     assert!(!check(&flags, "toml"));
     let writable = ["--root", "..", "--allow-write"];
@@ -214,22 +225,113 @@ fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
 }
 
 #[test]
-fn invalid_page_requests_never_reach_the_executable() {
+fn scrape_requires_its_own_trusted_executable() {
     let f = Fixture::new();
+    let exe = std::env::current_exe().unwrap();
+    let path = exe.to_str().unwrap();
+    let url = "https://example.org/";
+    assert_eq!(
+        f.value(&["--browser", path, "scrape", url])["error"]["code"],
+        "denied"
+    );
+    for command in ["setup", "switch"] {
+        let error = f.value(&["--firecrawl", path, command]);
+        assert_eq!(error["error"]["code"], "invalid_argument");
+    }
+    let copy = f.0.path().join("fcb.exe");
+    std::fs::copy(&exe, &copy).unwrap();
+    let local = copy.to_str().unwrap();
+    for mode in ["rpc", "mcp", "call"] {
+        assert_eq!(
+            f.value(&["--firecrawl", local, mode])["error"]["code"],
+            "denied"
+        );
+    }
+    assert!(
+        f.run(
+            &["--firecrawl", local, "rpc", "--trust-workspace-programs"],
+            b""
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        f.value(&[
+            "--firecrawl",
+            local,
+            "rpc",
+            "--allow-write",
+            "--trust-workspace-programs"
+        ])["error"]["code"],
+        "invalid_argument"
+    );
+    let list = message(1, "tools/list", json!({}));
+    let call = message(
+        2,
+        "tools/call",
+        json!({"name":"brisk_scrape","arguments":{"url":url}}),
+    );
+    let wrapper = message(
+        3,
+        "tools/call",
+        json!({"name":"brisk_run","arguments":{"tool":"scrape","args":{"url":url}}}),
+    );
+    for full in [false, true] {
+        let mut flags = vec!["--browser", path];
+        if full {
+            flags.push("--full");
+        }
+        let disabled = mcp(&f, &flags, &[list.clone(), call.clone()]);
+        assert!(
+            !disabled[1]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "brisk_scrape")
+        );
+        assert_eq!(content(&disabled[2])["error"]["code"], "denied");
+        flags.extend(["--firecrawl", path]);
+        let enabled = mcp(&f, &flags, &[list.clone(), wrapper.clone()]);
+        let tools = enabled[1]["result"]["tools"].as_array().unwrap();
+        let scrape = tools.iter().find(|t| t["name"] == "brisk_scrape").unwrap();
+        assert_eq!(scrape["annotations"]["openWorldHint"], true);
+        assert_eq!(scrape["annotations"]["readOnlyHint"], false);
+        assert_eq!(scrape["inputSchema"]["required"], json!(["url"]));
+        assert_eq!(
+            scrape["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .len(),
+            3
+        );
+        if full {
+            assert_eq!(enabled[2]["error"]["code"], -32602);
+        } else {
+            assert_eq!(content(&enabled[2])["error"]["code"], "denied");
+        }
+    }
+}
+
+#[test]
+fn scrape_rejects_invalid_requests_before_launch() {
     let bad = [
-        json!({}),
+        json!({"url":"https://example.org/","html":"hello"}),
+        json!({"url":"https://example.org/","headers":{}}),
+        json!({"url":"https://example.org/","public_only":false}),
+        json!({"url":"https://example.org/","timeout_ms":99}),
+        json!({"url":"https://example.org/","timeout_ms":30001}),
+        json!({"url":"https://example.org/","bytes":131073}),
+    ];
+    assert_invalid_pages("scrape", "--firecrawl", &bad);
+}
+
+#[test]
+fn invalid_page_requests_never_reach_the_executable() {
+    let bad = [
         json!({"url":"https://example.org","html":"hello"}),
         json!({"html":""}),
         json!({"html":"\0"}),
         json!({"html":"x".repeat(12289)}),
-        json!({"url":"file:///tmp/example"}),
-        json!({"url":"http://user:pw@example.org"}),
-        json!({"url":"https:///host"}),
-        json!({"url":"https://example.org\\@other"}),
-        json!({"url":"http://example.org:70000"}),
-        json!({"url":"--output=local"}),
-        json!({"url":"https://example.org/ a"}),
-        json!({"url":"http://[broken]:80"}),
         json!({"html":"hi","format":"eval"}),
         json!({"html":"hi","selector":"a\nb"}),
         json!({"html":"hi","wait_for":"  "}),
@@ -239,15 +341,30 @@ fn invalid_page_requests_never_reach_the_executable() {
         json!({"html":"hi","command":"untrusted"}),
         json!({"html":"hi","headers":{}}),
     ];
+    assert_invalid_pages("browse", "--browser", &bad);
+}
+
+fn assert_invalid_pages(tool: &str, flag: &str, extra: &[Value]) {
+    let f = Fixture::new();
+    let mut bad = vec![
+        json!({}),
+        json!({"url":"file:///tmp/example"}),
+        json!({"url":"http://user:pw@example.org"}),
+        json!({"url":"https:///host"}),
+        json!({"url":"https://example.org\\@other"}),
+        json!({"url":"http://example.org:70000"}),
+        json!({"url":"--output=local"}),
+        json!({"url":"https://example.org/ a"}),
+        json!({"url":"http://[broken]:80"}),
+        json!({"url":format!("https://example.org/{}", "a".repeat(4096))}),
+    ];
+    bad.extend_from_slice(extra);
     let input = bad
         .iter()
-        .map(|args| format!("{}\n", json!({"tool":"browse","args":args})))
+        .map(|args| format!("{}\n", json!({"tool":tool,"args":args})))
         .collect::<String>();
     let engine = std::env::current_exe().unwrap();
-    let out = f.run(
-        &["--browser", engine.to_str().unwrap(), "rpc"],
-        input.as_bytes(),
-    );
+    let out = f.run(&[flag, engine.to_str().unwrap(), "rpc"], input.as_bytes());
     assert!(out.status.success());
     let rows: Vec<Value> = std::str::from_utf8(&out.stdout)
         .unwrap()
@@ -576,6 +693,8 @@ fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
         ("bcsv", vec!["csv"]),
         ("btoml", vec!["toml"]),
         ("bsort", vec!["sort"]),
+        ("fcb", vec!["scrape"]),
+        ("firecrawl", vec!["scrape"]),
         ("wc", vec!["count"]),
         ("df", vec!["health"]),
         #[cfg(any(target_os = "linux", windows))]

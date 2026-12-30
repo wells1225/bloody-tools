@@ -2,6 +2,8 @@
 mod blood;
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/firecrawl.rs"]
+mod firecrawl;
 #[path = "support/peer.rs"]
 mod fixture;
 #[path = "support/gateway.rs"]
@@ -1105,6 +1107,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--gateway") {
         return gateway::peer();
     }
+    if std::env::args().nth(1).as_deref() == Some("scrape") {
+        return firecrawl::peer();
+    }
     if std::env::args().nth(1).as_deref() == Some("--helper") {
         #[cfg(windows)]
         assert!(hidden_console_with(
@@ -1143,6 +1148,8 @@ fn main() {
     println!("ok: serial switches, slow shutdown and isolated Node cache paths");
     browser::test();
     println!("ok: isolated browser, startup flags, budget, timeout and specialist switching");
+    firecrawl::test();
+    println!("ok: isolated public scrape, cloud disabled, output limits and timeout");
     pinned_node_profile();
     println!("ok: prepared program and source changes block launch and indexing");
     blood::test();

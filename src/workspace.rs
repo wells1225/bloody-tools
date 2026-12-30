@@ -18,6 +18,7 @@ pub(crate) struct Workspace {
     pub discovery: std::cell::OnceCell<crate::discovery::Index>,
     pub backends: crate::backends::Backends,
     pub browser: Option<PathBuf>,
+    pub firecrawl: Option<PathBuf>,
     pub blood: crate::blood::Programs,
 }
 
@@ -89,6 +90,7 @@ impl Workspace {
         backends: crate::backends::Backends,
         browser: &crate::blood::Browser,
         blood: Option<&Path>,
+        firecrawl: Option<&Path>,
     ) -> Result<Self> {
         let root = root.canonicalize()?;
         if !root.is_dir() {
@@ -98,6 +100,9 @@ impl Workspace {
             permissions.write || (!permissions.direct && !permissions.trust_workspace_programs);
         Ok(Self {
             browser: browser.resolve(&root, programs_outside)?,
+            firecrawl: firecrawl
+                .map(|path| crate::external::resolve(path, &root, programs_outside))
+                .transpose()?,
             blood: crate::blood::programs(blood, &root, programs_outside)?,
             root,
             permissions,
@@ -107,15 +112,13 @@ impl Workspace {
     }
     pub fn check(&self, tool: &Tool) -> Result<()> {
         let p = &self.permissions;
-        if p.direct && !matches!(tool.access, Access::Browser | Access::Blood) {
-            return Ok(());
-        }
         match tool.access {
             Access::Read => Ok(()),
-            Access::Change if p.write => Ok(()),
-            Access::Git if p.git => Ok(()),
-            Access::System if p.system => Ok(()),
+            Access::Change if p.direct || p.write => Ok(()),
+            Access::Git if p.direct || p.git => Ok(()),
+            Access::System if p.direct || p.system => Ok(()),
             Access::Browser if self.browser.is_some() => Ok(()),
+            Access::Firecrawl if self.firecrawl.is_some() => Ok(()),
             Access::Blood if self.blood.contains_key(tool.name) => Ok(()),
             Access::Blood => Err(Error::denied(format!(
                 "{} needs its Blood program. Install the bundle outside the workspace or use --blood DIR at process startup.",
