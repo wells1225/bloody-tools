@@ -557,6 +557,43 @@ mod tests {
     }
 
     #[test]
+    fn the_new_entry_must_list_every_tool_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = |name: &str, read_only: bool| {
+            json!({"name": name, "description": "d", "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": read_only}})
+        };
+        let mut server: Server = serde_json::from_value(json!({
+            "server_name": "a", "command": "a", "allow": ["one", "two"]
+        }))
+        .unwrap();
+        for name in ["one", "two"] {
+            let schema = serde_json::from_value(tool(name, false)).unwrap();
+            server.tools.insert(name.into(), schema);
+        }
+        let new = BTreeMap::from([("a".to_owned(), server)]);
+        // A program that answers with this list, whatever it is asked.
+        let passes = |tools: Vec<Value>| {
+            let answer = dir.path().join("answer");
+            let line = json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
+            fs::write(&answer, format!("{line}\n")).unwrap();
+            let answer = answer.to_str().unwrap();
+            let entry = if cfg!(windows) {
+                json!({"command": "cmd", "args": ["/D", "/C", "type", answer]})
+            } else {
+                json!({"command": "cat", "args": [answer]})
+            };
+            let entry = Hidden::new(entry.to_string());
+            works(&Kind::ClaudeUser, &entry, &new, dir.path())
+        };
+        let (one, two) = (tool("a__one", false), tool("a__two", false));
+        assert!(passes(vec![one.clone(), two.clone()]));
+        assert!(!passes(vec![one.clone()]));
+        assert!(!passes(vec![one, tool("a__two", true)]));
+        assert!(!passes(vec![]));
+    }
+
+    #[test]
     fn list_read_strips_bom_and_enforces_size_limit() {
         let dir = tempfile::tempdir().unwrap();
         let with_bom = dir.path().join("catalog-1.json");

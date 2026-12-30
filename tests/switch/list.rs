@@ -322,6 +322,25 @@ fn project_brisk_blocks_user_place() {
     assert!(moved(project, "local"), "{project}");
 }
 
+fn settings_that_cannot_be_edited_exactly_block_the_place() {
+    let sandbox = Sandbox::new();
+    write_codex(
+        &sandbox,
+        &format!(
+            "mcp_servers.brisk.command = \"brisk\"\nmcp_servers.brisk.args = [\"mcp\"]\n\n[mcp_servers.docs]\ncommand = {}\n",
+            json!(exe_path())
+        ),
+    );
+    let report = switch(&sandbox, &[]);
+    let codex = place(&report, "Codex", "all projects");
+    let blocked = codex["blocked"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{codex}"));
+    assert!(blocked.contains("cannot be edited exactly"), "{blocked}");
+    assert!(blocked.contains("brisk setup"), "{blocked}");
+    assert!(!moved(codex, "docs"), "{codex}");
+}
+
 fn an_entry_named_brisk_may_be_another_program() {
     let sandbox = Sandbox::new();
     write_claude(
@@ -413,6 +432,7 @@ pub fn run() {
     piped_yes_changes_nothing();
     official_memory_is_listed_as_itself();
     project_brisk_blocks_user_place();
+    settings_that_cannot_be_edited_exactly_block_the_place();
     an_entry_named_brisk_may_be_another_program();
     a_brisk_that_is_turned_off_takes_no_servers();
     same_name_in_another_project_stays();

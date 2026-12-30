@@ -343,15 +343,11 @@ pub(crate) fn run(
     }
     let undo_command = undo_command(opts.out.as_ref().map(|_| out.as_path()))?;
     let can_ask = !json && io::stdin().is_terminal() && io::stdout().is_terminal();
-    let agreed = |w: &mut _, question: &str| {
-        Ok::<_, Error>(opts.yes || can_ask && choose::confirm(w, question)?)
-    };
-
     if journal::unfinished(&out)?.is_some() {
         if !json {
             writeln!(w, "An earlier switch stopped halfway.")?;
         }
-        if agreed(w, "Put everything back first?")? {
+        if !opts.yes && can_ask && choose::confirm(w, "Put everything back first?")? {
             return undo(&out, json, w);
         }
         if json {
@@ -359,12 +355,12 @@ pub(crate) fn run(
             writeln!(
                 w,
                 "{}",
-                json!({"ok":true,"changed":false,"unfinished":true,"undo":undo})
+                json!({"ok":!opts.yes,"changed":false,"unfinished":true,"undo":undo})
             )?;
         } else {
             writeln!(w, "To put everything back, run\n  {undo_command}")?;
         }
-        return Ok(0);
+        return Ok(if opts.yes { 2 } else { 0 });
     }
 
     let places = places::load(root, &out, opts.only, &opts.keep);
@@ -409,7 +405,7 @@ pub(crate) fn run(
             "Move these {count} servers into Brisk? Brisk starts each one to read its list of tools."
         ),
     };
-    if count == 0 || !agreed(w, &question)? {
+    if count == 0 || !(opts.yes || can_ask && choose::confirm(w, &question)?) {
         if json {
             print_json(w, true, &rows, None)?;
         } else {

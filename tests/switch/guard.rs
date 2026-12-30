@@ -146,6 +146,48 @@ fn a_project_file_with_the_same_name_keeps_it() {
     assert!(moved(user, "other"), "{user}");
 }
 
+fn a_project_file_with_its_own_brisk_blocks_the_place() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("work");
+    write_claude(
+        &sandbox,
+        &json!({
+            "mcpServers": {"github": server()},
+            "projects": {root.to_str().unwrap(): {"mcpServers": {"local": server()}}}
+        }),
+    );
+    write_codex(
+        &sandbox,
+        &format!("[mcp_servers.docs]\ncommand = {}\n", json!(exe_path())),
+    );
+    fs::write(
+        sandbox.path("work/.mcp.json"),
+        json!({"mcpServers": {"brisk": server()}}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir(sandbox.path("work/.codex")).unwrap();
+    fs::write(
+        sandbox.path("work/.codex/config.toml"),
+        "[mcp_servers.brisk]\ncommand = \"brisk\"\n",
+    )
+    .unwrap();
+    let report = switch(&sandbox);
+    for (client, file) in [
+        ("Claude Code", ".mcp.json"),
+        ("Codex", ".codex/config.toml"),
+    ] {
+        let place = place(&report, client, "all projects");
+        assert_eq!(
+            place["blocked"],
+            format!("the project file {file} has its own `brisk` entry"),
+            "{place}"
+        );
+        assert_eq!(place["move"], json!([]), "{place}");
+    }
+    let project = place(&report, "Claude Code", "this project");
+    assert!(moved(project, "local"), "{project}");
+}
+
 fn other_servers_still_move() {
     let sandbox = Sandbox::new();
     write_claude(
@@ -173,5 +215,6 @@ pub fn run() {
     rules_in_another_listed_project_count();
     codex_hooks_that_name_the_server_keep_it();
     a_project_file_with_the_same_name_keeps_it();
+    a_project_file_with_its_own_brisk_blocks_the_place();
     other_servers_still_move();
 }

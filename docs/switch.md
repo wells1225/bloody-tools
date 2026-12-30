@@ -32,7 +32,7 @@ Servers used everywhere go into an entry named `brisk` in Claude Code and in Cod
 
 ## Options
 
-- `--keep NAME` leaves that server alone. Repeat it for more servers.
+- `--keep NAME` leaves that server alone. Repeat it for more servers. A name that no server has is an error.
 - `--only claude` or `--only codex` handles one client only.
 - `--yes` answers yes without asking, for scripts.
 - `--json` prints the plan and result as JSON.
@@ -76,7 +76,8 @@ A whole client stays as it is, shown before the question while the other client 
 | Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
 | Its Brisk entry uses a catalog that `brisk setup` or `brisk switch` did not write. | Point the entry at a catalog that one of them wrote, or leave it as it is. |
-| For Claude Code's all-projects place, some project has its own entry named `brisk`. | Remove that project's `brisk` entry if you want the all-projects servers to move. |
+| Some project has its own entry named `brisk`, in Claude Code's settings, its `.mcp.json` or its Codex settings. One would hide the other there. | Remove that project's `brisk` entry if you want the all-projects servers to move. |
+| A settings file in one of your listed projects cannot be read. Brisk cannot tell what it forbids. | Repair the file that the message names. A project whose folder is gone or offline is skipped. |
 
 "Always allow" rules work the other way round:
 
@@ -99,7 +100,7 @@ Run `brisk switch --undo`.
 - Otherwise undo puts back only the entries Brisk moved and keeps everything else that changed since. Claude Code rewrites its settings file often, so this is the normal case.
 - If you added a server again with other settings, or edited the Brisk entry, undo leaves that alone and says so.
 - Running undo again goes one switch further back.
-- If a switch was interrupted or could not put a file back, the next run finds it and offers to undo it first.
+- If a switch was interrupted or could not put a file back, the next run finds it and offers to undo it first. With `--yes` it stops with exit code 2 and prints the undo command.
 
 Undo changes nothing else in your settings files.
 

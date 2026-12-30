@@ -89,6 +89,14 @@ impl Rules {
             Kind::ClaudeUser | Kind::ClaudeProject(_) => rules.load_claude(&mut reader)?,
             Kind::Codex => rules.load_codex(&mut reader)?,
         }
+        // One of the two would hide the other in that project.
+        let own = |(_, servers): &&(String, BTreeSet<String>)| servers.contains(&rules.entry);
+        if let Some((file, _)) = rules.project_servers.iter().find(own) {
+            return Err(format!(
+                "the project file {file} has its own `{}` entry",
+                rules.entry
+            ));
+        }
         Ok(rules)
     }
 

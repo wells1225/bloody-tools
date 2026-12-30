@@ -467,11 +467,8 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
             let Some(value) = value.as_object() else {
                 continue;
             };
-            // Opening a network path can take many seconds, or start WSL.
-            let network = key.starts_with(r"\\") || key.starts_with("//");
             if sources::matches_root(key, root)
-                || (!network
-                    && Path::new(key).is_absolute()
+                || (Path::new(key).is_absolute()
                     && same_file::is_same_file(key, root).unwrap_or(false))
             {
                 out.matching.push(key.clone());
@@ -606,12 +603,35 @@ fn build_place(
             Err(reason) => place.blocked = Some(reason),
         }
     }
+    if place.blocked.is_none()
+        && let Err(why) = try_edit(&place)
+    {
+        place.blocked = Some(stays_as_it_is(super::label(&place.kind).0, why));
+    }
     if place.blocked.is_some() {
         for server in &mut place.servers {
             server.state = State::Stay("nothing here can move".into());
         }
     }
     Some(place)
+}
+
+/// Finds settings that cannot be edited exactly before any server starts.
+fn try_edit(place: &Place) -> Result<(), &'static str> {
+    let moving = |server: &&Found| matches!(server.state, State::Move { .. });
+    let remove: Vec<_> = place.servers.iter().filter(moving).collect();
+    if remove.is_empty() {
+        return Ok(());
+    }
+    let entry = Hidden::new(match place.kind {
+        Kind::Codex => "command = \"brisk\"".into(),
+        _ => r#"{"command":"brisk"}"#.into(),
+    });
+    let edit = super::Edit {
+        remove: remove.iter().map(|server| server.name.as_str()).collect(),
+        put: vec![(place.kind.entry_name(), &entry)],
+    };
+    super::edit(&place.kind, place.text.expose(), &edit).map(drop)
 }
 
 fn load_claude(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet<String>) {

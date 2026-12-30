@@ -238,6 +238,10 @@ fn slot_record(slot: &Slot) -> SlotRecord {
     }
 }
 
+fn copy_name(index: usize) -> String {
+    format!("file-{}", index + 1)
+}
+
 /// A folder without a record belongs to a switch that stopped before it changed anything.
 fn load_journal(dir: &Path) -> Result<Option<Journal>> {
     let data = match fs::read(dir.join("journal.json")) {
@@ -247,10 +251,9 @@ fn load_journal(dir: &Path) -> Result<Option<Journal>> {
     };
     let journal: Journal = serde_json::from_slice(&data).map_err(|_| record_error(dir))?;
     if journal.version != 1
-        || journal
-            .files
-            .iter()
-            .any(|f| f.slots.iter().any(|s| slot_kind(s).is_err()))
+        || journal.files.iter().enumerate().any(|(index, f)| {
+            f.copy != copy_name(index) || f.slots.iter().any(|s| slot_kind(s).is_err())
+        })
     {
         return Err(record_error(dir));
     }
@@ -332,7 +335,7 @@ fn try_file(
     for slot in &change.slots {
         updated = edit_slot(slot, &updated)?;
     }
-    let copy = format!("file-{}", index + 1);
+    let copy = copy_name(index);
     write_private_atomic(&dir.join(&copy), original.as_bytes())?;
     let record = FileRecord {
         path: path
@@ -1205,9 +1208,71 @@ mod tests {
             }
         }
         #[cfg(windows)]
-        {
-            println!("Windows access list check skipped: no ACL helper in tests");
+        for name in ["journal.json", "file-1", "file-2"] {
+            let access = access_list(&folder.join(name));
+            assert_eq!(access, "D:P(A;;FA;;;OW)", "wrong access to {name}");
         }
+    }
+
+    #[cfg(windows)]
+    fn access_list(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::{
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+                },
+                DACL_SECURITY_INFORMATION, GetFileSecurityW,
+            },
+        };
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut descriptor = [0u64; 512];
+        let mut needed = 0;
+        let mut text = std::ptr::null_mut();
+        let mut length = 0;
+        unsafe {
+            assert_ne!(
+                GetFileSecurityW(
+                    path.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    descriptor.as_mut_ptr().cast(),
+                    size_of_val(&descriptor) as u32,
+                    &mut needed,
+                ),
+                0
+            );
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor.as_mut_ptr().cast(),
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    &mut length,
+                ),
+                0
+            );
+            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, length as usize));
+            LocalFree(text.cast());
+            sddl.trim_end_matches('\0').to_owned()
+        }
+    }
+
+    #[test]
+    fn a_record_cannot_name_a_file_outside_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
+        let switched = fs::read(&claude).unwrap();
+        fs::write(dir.path().join("elsewhere"), "SENTINEL-elsewhere").unwrap();
+        let record = folder.join("journal.json");
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        journal["files"][0]["copy"] = "../../elsewhere".into();
+        fs::write(&record, journal.to_string()).unwrap();
+        assert!(undo(&out).is_err());
+        assert!(fs::read(&claude).unwrap() == switched);
     }
 
     #[test]

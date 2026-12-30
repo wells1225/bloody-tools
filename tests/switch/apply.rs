@@ -371,6 +371,8 @@ pub fn run() {
     settings_that_change_while_servers_start();
     one_client_fails_the_other_is_put_back();
     a_later_server_joins();
+    servers_in_one_brisk_get_only_their_own_key();
+    plain_text_says_what_to_do_next();
     an_unfinished_switch_is_found_first();
     undo_without_a_switch();
     undo_finds_another_folder();
@@ -642,6 +644,62 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
+fn servers_in_one_brisk_get_only_their_own_key() {
+    let sandbox = Sandbox::new();
+    let mut servers = serde_json::Map::new();
+    for name in ["a", "b"] {
+        let mut server = peer(name, &["keys"]);
+        let key = format!("KEY_{}", name.to_uppercase());
+        server["env"] = json!({key: format!("SENTINEL-{name}")});
+        servers.insert(name.into(), server);
+    }
+    write_claude(&sandbox, &json!({"mcpServers": servers}));
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    fs::remove_file(sandbox.path("work/events")).unwrap();
+    let entry = claude(&sandbox)["mcpServers"]["brisk"].clone();
+    call_entry(
+        entry["command"].as_str().unwrap(),
+        &entry_args(&entry),
+        &entry_env(&entry),
+        &sandbox.path("work"),
+        &["a__echo", "b__echo"],
+    );
+    let mut seen = Vec::new();
+    let mut server = "";
+    let log = events(&sandbox);
+    for line in log.lines() {
+        if let Some(name) = line.strip_prefix("start ") {
+            server = name;
+        } else if let Some(key) = line.strip_prefix("env KEY_") {
+            seen.push(format!("{server} {key}"));
+        }
+    }
+    seen.sort();
+    let expected = [("a", "A"), ("b", "B")]
+        .map(|(name, key)| format!("{name} {key} {}", hash_hex(&format!("SENTINEL-{name}"))));
+    assert_eq!(seen, expected, "{log}");
+}
+
+fn plain_text_says_what_to_do_next() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    let output = sandbox.run(&["switch", "--yes"], "");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in [
+        "Moved into Brisk\n  github\n",
+        "\nRestart Claude Code.\nTo undo, run\n",
+        " switch --undo\n",
+        "It contains keys. Delete it when you no longer need to undo.",
+    ] {
+        assert!(text.contains(part), "missing {part:?} in {text}");
+    }
+}
+
 fn an_unfinished_switch_is_found_first() {
     let sandbox = Sandbox::new();
     write_claude(
@@ -670,7 +728,14 @@ fn an_unfinished_switch_is_found_first() {
     assert_eq!(report["changed"], false, "{report}");
     assert_eq!(snapshot(&sandbox), switched);
 
-    let put_back = sandbox.run(&["switch", "--yes", "--json"], "");
+    // `--yes` agrees to a move, not to an undo.
+    let (refused, report) = switch_yes(&sandbox, &["--only", "codex"]);
+    assert_eq!(refused.status.code(), Some(2), "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["unfinished"], true, "{report}");
+    assert_eq!(snapshot(&sandbox), switched);
+
+    let put_back = sandbox.run(&["switch", "--undo", "--json"], "");
     assert!(put_back.status.success(), "{put_back:?}");
     let report: Value = serde_json::from_slice(&put_back.stdout).unwrap();
     assert_eq!(report["changed"], true, "{report}");
