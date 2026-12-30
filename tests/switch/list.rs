@@ -411,6 +411,9 @@ pub fn run() {
     not_available_to_agents();
     keep_with_an_unknown_name_is_an_error();
     settings_values_never_appear();
+    project_path_through_link_matches_workspace();
+    duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place();
+    browser_server_command_and_package_flag_stay();
 }
 
 fn foreign_catalog_or_root_blocks_place() {
@@ -618,4 +621,111 @@ env = {{ CODEX_KEY = "SENTINEL-codex" }}
     let codex = place(&report, "Codex", "all projects");
     assert!(moved(codex, "codexmove"), "{codex}");
     assert_eq!(snapshot(&sandbox), before);
+}
+
+fn link_folder(from: &std::path::Path, to: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, from).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([from, to])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+fn project_path_through_link_matches_workspace() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    let link = sandbox.path("work-link");
+    link_folder(&link, &work);
+    write_claude(
+        &sandbox,
+        &json!({
+            "projects": {link.to_str().unwrap(): {"mcpServers": {"local": server()}}}
+        }),
+    );
+    let report = switch(&sandbox, &[]);
+    let project = place(&report, "Claude Code", "this project");
+    assert!(moved(project, "local"), "{project}");
+}
+
+fn duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place() {
+    let sandbox = Sandbox::new();
+    let out = sandbox.path("Brisk");
+    fs::create_dir_all(&out).unwrap();
+    let own = out.join("catalog-1.json");
+    fs::write(out.join("manifest-1.json"), r#"{"version":1,"servers":{}}"#).unwrap();
+    fs::write(&own, r#"{"version":1,"servers":{}}"#).unwrap();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {
+            "brisk": {
+                "command": exe_path(),
+                "args": ["--catalog", "/foreign.json", "--catalog", own.to_str().unwrap(), "mcp"]
+            },
+            "github": server()
+        }}),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    assert!(user["blocked"].is_string(), "{user}");
+
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {
+            "brisk": {"command": "brisk", "args": []},
+            "github": server()
+        }}),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    assert!(user["blocked"].is_string(), "{user}");
+
+    let sandbox = Sandbox::new();
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.brisk]\ncommand = \"brisk\"\nargs = [\"mcp\"]\nenv_vars = [{{ name = \"TOKEN\", source = \"remote\" }}]\n[mcp_servers.github]\ncommand = {}\n",
+            json!(exe_path())
+        ),
+    );
+    let report = switch(&sandbox, &[]);
+    let codex = place(&report, "Codex", "all projects");
+    assert!(codex["blocked"].is_string(), "{codex}");
+}
+
+fn browser_server_command_and_package_flag_stay() {
+    let sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = env::current_exe().unwrap();
+    #[cfg(windows)]
+    let cmd_name = "chrome-devtools-mcp.exe";
+    #[cfg(unix)]
+    let cmd_name = "chrome-devtools-mcp";
+    let cmd_path = bin.join(cmd_name);
+    fs::copy(&exe, &cmd_path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cmd_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {
+            "devtools": {"command": "chrome-devtools-mcp"},
+            "pw": {"command": exe_path(), "args": ["--package=@playwright/mcp@latest"]}
+        }}),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    let browser = "it keeps a browser open, and Brisk closes idle servers";
+    assert_eq!(stayed(user, "devtools").as_deref(), Some(browser));
+    assert_eq!(stayed(user, "pw").as_deref(), Some(browser));
 }
