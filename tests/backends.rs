@@ -834,6 +834,200 @@ fn overlapping_addresses_are_refused(_: &Fixture) {
     );
 }
 
+fn missing_list_method_counts_as_empty(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("servers.json", extras_source(None, true).to_string());
+    f.file("mode", "extras-missing-templates");
+    assert_eq!(
+        f.value(&["index", "servers.json", "missing.json"])["indexed"],
+        1
+    );
+    let catalog: Value =
+        serde_json::from_slice(&fs::read(f.0.path().join("missing.json")).unwrap()).unwrap();
+    let offered = &catalog["servers"]["demo"]["offered"];
+    assert!(offered["resources"].is_object(), "{catalog}");
+    assert!(offered.get("templates").is_none(), "{catalog}");
+    f.file("mode", "extras-list-error");
+    let reply = f.value(&["index", "servers.json", "error.json"]);
+    assert!(!f.0.path().join("error.json").exists());
+    assert_eq!(reply["error"]["code"], "backend", "{reply}");
+}
+
+fn bad_names_and_addresses_are_refused(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-file");
+    let source = extras_source(None, true);
+    f.file("servers.json", source.to_string());
+    let long_name = "a".repeat(123);
+    let long_uri = format!("docs://{}", "b".repeat(2042));
+    let rows: Vec<(Value, Option<&str>)> = vec![
+        (json!({"prompts":[{"name":"bad name"}]}), None),
+        (json!({"prompts":[{"name":long_name}]}), None),
+        (json!({"resources":[{"uri":""}]}), None),
+        (json!({"resources":[{"uri":long_uri}]}), None),
+        (json!({"resources":[{"uri":"docs://a\u{1}b"}]}), None),
+        (json!({"resources":[{"uri":"docs/no-colon"}]}), None),
+        (
+            json!({"templates":[{"uriTemplate":"{path}"}]}),
+            Some("Brisk cannot tell which server owns this address pattern"),
+        ),
+        (json!({"prompts":[{"name":"p"},{"name":"p"}]}), None),
+        (
+            json!({"resources":[{"uri":"docs://same"},{"uri":"docs://same"}]}),
+            None,
+        ),
+        (
+            json!({"templates":[{"uriTemplate":"docs://{x}"},{"uriTemplate":"docs://{x}"}]}),
+            None,
+        ),
+        (json!({"prompts":[{"name":"p","arguments":"nope"}]}), None),
+        (json!({"prompts":[{"name":"p","arguments":["who"]}]}), None),
+        (
+            json!({"prompts":[{"name":"p","arguments":[{"description":"x"}]}]}),
+            None,
+        ),
+        (
+            json!({"prompts":[{"name":"p","arguments":[{"name":1}]}]}),
+            None,
+        ),
+    ];
+    for (i, (extras, phrase)) in rows.iter().enumerate() {
+        f.file("extras.json", extras.to_string());
+        let dest = format!("bad-{i}.json");
+        let reply = f.value(&["index", "servers.json", &dest]);
+        assert!(!f.0.path().join(&dest).exists(), "{extras}");
+        assert_eq!(reply["error"]["code"], "catalog", "{extras}: {reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("demo:"), "{extras}: {message}");
+        if let Some(phrase) = phrase {
+            assert!(message.contains(phrase), "{extras}: {message}");
+        }
+    }
+    let mut with_offered = source.clone();
+    with_offered["servers"]["demo"]["offered"] = json!({"prompts":{"p":{"name":"p"}}});
+    f.file("offered-source.json", with_offered.to_string());
+    let offered_reply = f.value(&["index", "offered-source.json", "refused.json"]);
+    let mut with_tools = source.clone();
+    with_tools["servers"]["demo"]["tools"] =
+        json!({"echo":{"name":"echo","inputSchema":{"type":"object"}}});
+    f.file("tools-source.json", with_tools.to_string());
+    let tools_reply = f.value(&["index", "tools-source.json", "refused-tools.json"]);
+    assert_eq!(offered_reply["error"]["code"], "catalog", "{offered_reply}");
+    assert_eq!(
+        offered_reply["error"]["message"], tools_reply["error"]["message"]
+    );
+    f.file("mode", "extras");
+    assert_eq!(
+        f.value(&["index", "servers.json", "valid.json"])["indexed"],
+        1
+    );
+    let mut catalog: Value =
+        serde_json::from_slice(&fs::read(f.0.path().join("valid.json")).unwrap()).unwrap();
+    catalog["servers"]["demo"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extras");
+    f.file("no-extras.json", catalog.to_string());
+    let reply = f.value(&["--catalog", "no-extras.json", "tools"]);
+    assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+}
+
+fn unknown_names_get_the_right_code(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[
+            req(1, "prompts/get", json!({"name":"demo__missing"})),
+            req(
+                2,
+                "prompts/get",
+                json!({"name":"demo__greet","arguments":{"who":5}}),
+            ),
+            req(3, "prompts/get", json!({"arguments":{}})),
+            req(4, "resources/read", json!({})),
+            req(5, "resources/read", json!({"uri":"other://nobody"})),
+        ],
+    );
+    assert_eq!(rows[1]["error"]["code"], -32602, "{}", rows[1]);
+    assert_eq!(rows[2]["error"]["code"], -32602, "{}", rows[2]);
+    assert_eq!(rows[3]["error"]["code"], -32602, "{}", rows[3]);
+    assert_eq!(rows[4]["error"]["code"], -32602, "{}", rows[4]);
+    assert_eq!(rows[5]["error"]["code"], -32002, "{}", rows[5]);
+    assert_eq!(rows[5]["error"]["message"], "Resource not found", "{}", rows[5]);
+    assert!(
+        trace(&f).is_empty(),
+        "bad requests launched the backend: {}",
+        trace(&f)
+    );
+}
+
+fn a_lost_prompt_is_not_asked_twice(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-die");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[req(
+            1,
+            "prompts/get",
+            json!({"name":"demo__greet","arguments":{"who":"Ada"}}),
+        )],
+    );
+    assert!(rows[1].get("error").is_some(), "{}", rows[1]);
+    assert_eq!(rows[1]["error"]["code"], -32603, "{}", rows[1]);
+    let events = trace(&f);
+    let count = events
+        .lines()
+        .filter(|line| line.starts_with("prompts/get"))
+        .count();
+    assert_eq!(count, 1, "{events}");
+}
+
+fn server_errors_stay_private(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-server-error");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[req(1, "prompts/get", json!({"name":"demo__greet"}))],
+    );
+    assert_eq!(rows[1]["error"]["code"], -32603, "{}", rows[1]);
+    assert!(
+        !rows[1].to_string().contains("private server failure text"),
+        "{}",
+        rows[1]
+    );
+    let events = trace(&f);
+    assert_eq!(
+        events
+            .lines()
+            .filter(|line| line.starts_with("prompts/get"))
+            .count(),
+        1,
+        "{events}"
+    );
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--parallel=1") {
         return blood::peer();
@@ -905,4 +1099,14 @@ fn main() {
     println!("ok: address routing prefers exact addresses and longer patterns");
     overlapping_addresses_are_refused(&f);
     println!("ok: overlapping addresses are refused in source and catalog");
+    missing_list_method_counts_as_empty(&f);
+    println!("ok: a missing list method counts as empty and other errors fail");
+    bad_names_and_addresses_are_refused(&f);
+    println!("ok: bad prompt names, addresses and arguments are refused");
+    unknown_names_get_the_right_code(&f);
+    println!("ok: unknown prompts, bad arguments and missing addresses get the right code");
+    a_lost_prompt_is_not_asked_twice(&f);
+    println!("ok: a lost prompt reply is not retried");
+    server_errors_stay_private(&f);
+    println!("ok: backend prompt errors keep their own text private");
 }
