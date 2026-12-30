@@ -1,6 +1,7 @@
 mod client;
 #[cfg(windows)]
 mod console;
+mod extras;
 mod gateway;
 #[allow(dead_code)]
 mod hidden;
@@ -27,6 +28,7 @@ use std::{
 
 const MAX_CATALOG: usize = 512 * 1024;
 const MAX_TOOLS: usize = 128;
+const MAX_EXTRAS: usize = 128;
 
 #[derive(Default)]
 struct SchemaBudget {
@@ -109,6 +111,10 @@ struct Server {
     actions: BTreeMap<String, Schema>,
     #[serde(default)]
     tools: BTreeMap<String, Schema>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    extras: bool,
+    #[serde(default, skip_serializing_if = "extras::Extras::is_empty")]
+    offered: extras::Extras,
 }
 
 fn config_error(message: &str) -> Error {
@@ -282,8 +288,16 @@ impl Server {
                     "Missing or invalid tool schemas. Run brisk index on the source manifest",
                 ));
             }
-        } else if !self.tools.is_empty() {
+        } else if !self.tools.is_empty() || !self.offered.is_empty() {
             return Err(config_error("Use the source manifest as input to index"));
+        }
+        if indexed && !self.offered.is_empty() {
+            if !self.extras {
+                return Err(config_error(&format!(
+                    "{alias}: Set extras to true to use offered prompts and resources"
+                )));
+            }
+            self.offered.validate(alias)?;
         }
         Ok(())
     }
@@ -323,14 +337,36 @@ impl Manifest {
             ));
         }
         let mut total = 0;
+        let mut extras_total = 0;
         for (alias, s) in &manifest.servers {
             s.validate(alias, indexed)?;
             total += s.allow.len() + s.actions.len();
+            extras_total += s.offered.len();
         }
         if total > MAX_TOOLS {
             return Err(config_error("A catalog may include up to 128 tools"));
         }
+        if extras_total > MAX_EXTRAS {
+            return Err(config_error(
+                "A catalog may include up to 128 prompts, resources and templates",
+            ));
+        }
+        manifest.check_extras()?;
         Ok(manifest)
+    }
+
+    fn check_extras(&self) -> Result<()> {
+        let servers: Vec<_> = self.servers.iter().collect();
+        for (i, (left_alias, left)) in servers.iter().enumerate() {
+            for (right_alias, right) in &servers[i + 1..] {
+                if let Some(address) = left.offered.clash(&right.offered) {
+                    return Err(config_error(&format!(
+                        "Servers {left_alias} and {right_alias} claim the same address: {address}"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -343,6 +379,7 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     }
     let mut manifest = Manifest::load(source, false)?;
     let mut count = 0;
+    let mut extras_total = 0;
     let mut budget = SchemaBudget::default();
     for (alias, s) in &mut manifest.servers {
         let with_alias = |mut e: Error| {
@@ -359,14 +396,22 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
             .map_err(|_| config_error("Invalid tool catalog"))?;
         s.actions = serde_json::from_value(snapshot["actions"].take())
             .map_err(|_| config_error("Invalid action catalog"))?;
+        s.offered = extras::Extras::from_lists(alias, snapshot["offered"].take())?;
         s.validate(alias, true)?;
         count += s.tools.len() + s.actions.len();
+        extras_total += s.offered.len();
         if count > MAX_TOOLS {
             return Err(config_error(
                 "A catalog may include up to 128 tools and actions",
             ));
         }
+        if extras_total > MAX_EXTRAS {
+            return Err(config_error(
+                "A catalog may include up to 128 prompts, resources and templates",
+            ));
+        }
     }
+    manifest.check_extras()?;
     let bytes = serde_json::to_vec(&manifest).map_err(|_| config_error("Cannot encode catalog"))?;
     if bytes.len() > MAX_CATALOG {
         return Err(config_error("Reduce the catalog to 512 KiB"));

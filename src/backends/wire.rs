@@ -17,6 +17,8 @@ pub(super) struct Peer {
     /// Tool-list notices received, and how many the last comparison covered.
     notices: u64,
     checked: u64,
+    offers_prompts: bool,
+    offers_resources: bool,
 }
 
 fn invalid() -> Error {
@@ -63,6 +65,8 @@ impl Peer {
             tools: None,
             notices: 0,
             checked: 0,
+            offers_prompts: false,
+            offers_resources: false,
         }
     }
 
@@ -128,6 +132,20 @@ impl Peer {
     }
 
     pub(super) fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
+        match self.exchange_code(method, params)? {
+            Ok(result) => Ok(result),
+            Err(code) => Err(Error::new(
+                "backend",
+                format!("Backend rejected {method} with JSON-RPC code {code}"),
+            )),
+        }
+    }
+
+    fn exchange_code(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<std::result::Result<Value, i64>> {
         self.next += 1;
         let mut request = json!({"jsonrpc":"2.0","id":self.next,"method":method});
         request["params"] = params;
@@ -148,15 +166,12 @@ impl Peer {
             }
             if msg.get("error").is_some() {
                 let code = msg["error"]["code"].as_i64().unwrap_or(-32603);
-                return Err(Error::new(
-                    "backend",
-                    format!("Backend rejected {method} with JSON-RPC code {code}"),
-                ));
+                return Ok(Err(code));
             }
             if !msg["result"].is_object() {
                 return Err(invalid());
             }
-            return Ok(msg["result"].take());
+            return Ok(Ok(msg["result"].take()));
         }
         Err(Error::limit(
             "Too many MCP notifications before the response",
@@ -244,8 +259,96 @@ impl Peer {
                 "Unexpected backend name. Check the manifest.",
             ));
         }
+        if self.config.extras {
+            self.offers_prompts = response["capabilities"]["prompts"].is_object();
+            self.offers_resources = response["capabilities"]["resources"].is_object();
+        }
         self.ready(&response)?;
         self.allowed_tools(budget)
+    }
+
+    fn list_extra(
+        &mut self,
+        method: &str,
+        items_key: &str,
+        keep: &[&str],
+        budget: &mut SchemaBudget,
+    ) -> Result<Vec<Value>> {
+        let mut params = json!({});
+        let mut out = Vec::new();
+        for _ in 0..8 {
+            let list = match self.exchange_code(method, params)? {
+                Ok(list) => list,
+                Err(-32601) => return Ok(Vec::new()),
+                Err(code) => {
+                    return Err(Error::new(
+                        "backend",
+                        format!("Backend rejected {method} with JSON-RPC code {code}"),
+                    ));
+                }
+            };
+            let current = list[items_key].as_array().ok_or_else(invalid)?;
+            for item in current {
+                let Value::Object(mut item) = item.clone() else {
+                    return Err(invalid());
+                };
+                item.retain(|key, _| keep.contains(&key.as_str()));
+                let item = Value::Object(item);
+                budget.add(&item)?;
+                out.push(item);
+            }
+            if let Some(cursor) = list.get("nextCursor").and_then(Value::as_str) {
+                params = json!({"cursor": cursor});
+            } else {
+                return Ok(out);
+            }
+        }
+        Err(Error::limit("Backend catalog exceeds eight pages"))
+    }
+
+    fn list_extras(&mut self, budget: &mut SchemaBudget) -> Result<Value> {
+        let mut offered = Map::new();
+        if self.offers_prompts {
+            let prompts = self.list_extra(
+                "prompts/list",
+                "prompts",
+                &["name", "title", "description", "arguments"],
+                budget,
+            )?;
+            offered.insert("prompts".into(), Value::Array(prompts));
+        }
+        if self.offers_resources {
+            let resources = self.list_extra(
+                "resources/list",
+                "resources",
+                &[
+                    "uri",
+                    "name",
+                    "title",
+                    "description",
+                    "mimeType",
+                    "size",
+                    "annotations",
+                ],
+                budget,
+            )?;
+            let templates = self.list_extra(
+                "resources/templates/list",
+                "resourceTemplates",
+                &[
+                    "uriTemplate",
+                    "name",
+                    "title",
+                    "description",
+                    "mimeType",
+                    "annotations",
+                ],
+                budget,
+            )?;
+            offered.insert("resources".into(), Value::Array(resources));
+            offered.insert("templates".into(), Value::Array(templates));
+        }
+        Ok(Value::Object(offered))
     }
 
     /// Lists the allowed tools and compares them with the catalog.
@@ -329,9 +432,11 @@ impl Peer {
                 } else {
                     json!({})
                 };
+                let offered = self.list_extras(&mut budget)?;
                 let mut result = json!({});
                 result["tools"] = Value::Object(self.tools.take().ok_or_else(invalid)?);
                 result["actions"] = actions;
+                result["offered"] = offered;
                 Ok(result)
             }
             Request::Call(name, args) => {

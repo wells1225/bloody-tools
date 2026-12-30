@@ -83,6 +83,8 @@ impl Launch {
             warden_workspace: false,
             actions: BTreeMap::new(),
             tools: BTreeMap::new(),
+            extras: false,
+            offered: Default::default(),
         }
     }
 
