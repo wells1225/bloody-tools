@@ -21,6 +21,18 @@ py -3.11 -B scripts/smoke.py "dist/native/windows-x64/brisk-$version-windows-x64
 
 SignTool uses SHA-256 for the file and timestamp digests. The checks cover all twelve executables and the original `install.ps1`. Each must have a valid embedded Authenticode signature, the expected signer and a timestamp. To check the script yourself, save it to disk unchanged and run `Get-AuthenticodeSignature -LiteralPath .\install.ps1`. Check the publisher before running it. Piping a download into `iex` does not perform this check.
 
+### Windows builds without Authenticode
+
+Brisk 0.7.0 uses a GitHub release attestation for all uploaded files. Windows can still report an unknown publisher. For this release, package on Windows without `--sign-windows`. Choose the checksum policy explicitly during both the smoke test and assembly.
+
+```powershell
+py -3.11 -B scripts/package.py inputs windows-x64 --own-tools target/own-tools --out dist/native/windows-x64
+if ($LASTEXITCODE) { throw 'Packaging failed' }
+py -3.11 -B scripts/smoke.py dist/native/windows-x64/brisk-0.7.0-windows-x64.zip --allow-unsigned-windows --receipt dist/native/windows-x64.json
+```
+
+The Windows test verifies the unmodified source installer and records `checksums`. It rejects a simultaneous `--expect-signed`. The Mac still requires the expected signer and notarization tickets.
+
 ## Apple Silicon
 
 Use an authorized [Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) and its private key in the Mac's Keychain. The Account Holder can create the certificate in Xcode under **Settings → Accounts → Manage Certificates**. Apple Development and Developer ID Installer certificates serve other purposes.
@@ -68,6 +80,8 @@ Transfer each platform directory and its sibling JSON receipt to one trusted `di
 python3 -B scripts/assemble_release.py dist/native --out dist/verified
 ```
 
-The new directory contains the three original archives, the signed Windows installer, the Linux host's shell installer and a fresh `SHA256SUMS` for those five files. Check the list with `sha256sum -c SHA256SUMS` from that directory on Linux. Keep receipts, submission state and credentials private. Assembly does not publish anything.
+The default command requires Authenticode. For the 0.7.0 Windows checksum policy, append `--allow-unsigned-windows`. The new directory contains the three original archives, the Windows installer, the Linux host's shell installer, and a fresh `SHA256SUMS` for those five files. Check the list with `sha256sum -c SHA256SUMS` from that directory on Linux. Keep receipts, submission state, and credentials private. Assembly does not publish anything.
+
+Stage the separate Windows [Firecrawl package](scrape.md#get-firecrawl-blood) alongside those files for 0.7.0. Add its SHA-256 to the manifest. Recheck the full manifest, upload the files to a draft, and compare the downloaded copies with the local originals before publication. Immutable releases lock the tag and assets at publication. [Verify the signed release and each asset](downloads.md#verify-a-download) after publication.
 
 For offline regression checks, run `scripts/test_package.py`, `scripts/test_signing.py` and `scripts/test_assemble_release.py` with Python. The tests simulate signing responses. Only the native commands above establish real signing and notarization results.

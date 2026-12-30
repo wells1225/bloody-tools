@@ -1,16 +1,20 @@
 # Brisk downloads
 
-## Brisk 0.6.0
+## Brisk 0.7.0
 
 Choose the installer for a guided setup or the archive for a portable copy. Both include the data tools, Blood Browser, and the Memory, Thinking, and Time servers. Apple Silicon requires [macOS 15 or later](apple-silicon.md).
 
 | Platform | Brisk with Blood tools | Installer |
 | --- | --- | --- |
-| Windows x64 | [ZIP](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.ps1) |
-| Apple Silicon | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
-| Linux x86-64 | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
+| Windows x64 | [ZIP](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.ps1) |
+| Apple Silicon | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.sh) |
+| Linux x86-64 | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.sh) |
 
-[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS) · [Source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.zip) · [Source tar.gz](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.tar.gz) · [Release notes](https://github.com/wells1225/brisk/releases/tag/v0.6.0)
+[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.7.0/SHA256SUMS) · [Source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.7.0.zip) · [Source tar.gz](https://github.com/wells1225/brisk/archive/refs/tags/v0.7.0.tar.gz) · [Release notes](https://github.com/wells1225/brisk/releases/tag/v0.7.0)
+
+The Mac programs have Apple Developer ID signatures and notarization. The Windows ZIP and installer have no Authenticode signature. Windows can show an unknown publisher.
+
+For `brisk scrape`, get the separate [Firecrawl Blood ZIP for Windows](https://github.com/wells1225/brisk/releases/download/v0.7.0/firecrawl-blood-0.5.0-windows-x64.zip) or the [Mac and Linux downloads](scrape.md#get-firecrawl-blood). Brisk does not start Firecrawl unless you enable it.
 
 ## Source builds
 
@@ -20,17 +24,40 @@ Follow the [build instructions](build.md) for Brisk and the Blood programs. To i
 
 ## Verify a download
 
+For 0.7.0, use a recent [GitHub CLI](https://cli.github.com/) to verify the signed release record and the file you downloaded. Replace the filename with the exact name of your archive, installer, or checksum file. Stop if either command fails.
+
+```sh
+gh release verify v0.7.0 --repo wells1225/brisk
+gh release verify-asset v0.7.0 brisk-0.7.0-windows-x64.zip --repo wells1225/brisk
+```
+
+GitHub's attestation binds the release assets to the tag and commit. It does not give Windows a verified publisher. The source archives that GitHub generates and software hosted in other repositories are outside this attestation.
+
+### Compare the checksum
+
 Download the file and `SHA256SUMS` from the same release. Run the command for your system in the download folder. Replace the example filename if you chose a different file.
 
 | System | Command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash -Algorithm SHA256 -LiteralPath .\brisk-0.6.0-windows-x64.zip` |
-| macOS | `shasum -a 256 brisk-0.6.0-macos-arm64.tar.gz` |
-| Linux | `sha256sum brisk-0.6.0-linux-x86_64.tar.gz` |
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 -LiteralPath .\brisk-0.7.0-windows-x64.zip` |
+| macOS | `shasum -a 256 brisk-0.7.0-macos-arm64.tar.gz` |
+| Linux | `sha256sum brisk-0.7.0-linux-x86_64.tar.gz` |
 
 Compare the full result with the entry for that filename. Ignore letter case. If the values differ, stop before opening the file. GitHub's automatic source archives have no entry in the release checksum file.
 
 ## Older releases
+
+### Brisk 0.6.0
+
+This release introduced `brisk switch`. Mac programs in 0.6.0 lack Developer ID signing and notarization. The Windows programs lack Authenticode signatures.
+
+| Platform | Brisk with Blood tools | Installer |
+| --- | --- | --- |
+| Windows x64 | [ZIP](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.ps1) |
+| Apple Silicon | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
+| Linux x86-64 | [tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
+
+[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS) · [Source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.zip) · [Source tar.gz](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.tar.gz) · [Release notes](https://github.com/wells1225/brisk/releases/tag/v0.6.0)
 
 ### Brisk 0.5.0
 

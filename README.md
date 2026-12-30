@@ -8,17 +8,21 @@ AI coding agents keep every connected tool server running. Brisk opens a server 
 
 ## Downloads
 
-[Brisk 0.6.0](https://github.com/wells1225/brisk/releases/tag/v0.6.0) is the latest release. Each archive includes Brisk, the Blood data tools, and Blood Browser.
+[Brisk 0.7.0](https://github.com/wells1225/brisk/releases/tag/v0.7.0) is the latest release. Each archive includes Brisk, the Blood data tools, and Blood Browser.
 
 | System | Portable archive | Installer |
 | --- | --- | --- |
-| Windows x64 | [Download ZIP](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.ps1) |
-| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
-| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh) |
+| Windows x64 | [Download ZIP](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.ps1) |
+| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.sh) |
+| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.sh) |
 
-[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS) · [0.6.0 source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.6.0.zip) · [All downloads and older versions](docs/downloads.md)
+[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.7.0/SHA256SUMS) · [0.7.0 source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.7.0.zip) · [All downloads and older versions](docs/downloads.md)
 
-New in 0.6.0, [`brisk switch`](docs/switch.md) moves compatible Claude Code and Codex servers into Brisk. You can also use the included [Memory](docs/memory.md), [Thinking](docs/thinking.md), and [Time](docs/time.md) servers.
+GitHub signs a [release attestation](docs/downloads.md#verify-a-download) that covers the archives, installers, and checksums. The Mac programs have Apple Developer ID signatures and notarization. Windows may show an unknown publisher because the programs and PowerShell installer lack Authenticode signatures.
+
+New in 0.7.0, [`brisk scrape`](docs/scrape.md) reads one public page, PDF, or Word document with a separate copy of Firecrawl Blood. It returns Markdown, links, and metadata. Scraping stays off until you supply `--firecrawl` and the executable's absolute path. Brisk disables cloud fallback. [Get Firecrawl for Windows, Mac, or Linux](docs/scrape.md#get-firecrawl-blood).
+
+The download includes [Memory](docs/memory.md), [Thinking](docs/thinking.md), and [Time](docs/time.md). Memory reuses unchanged notes across requests. [Indexed Recall](https://github.com/wells1225/brisk/tree/v0.7.0/tools/recall) is a separate, optional source build.
 
 ## Install
 
@@ -26,13 +30,13 @@ New in 0.6.0, [`brisk switch`](docs/switch.md) moves compatible Claude Code and 
 
 Copy this request into your agent's chat.
 
-> Install Brisk from https://github.com/wells1225/brisk/releases/latest. Verify the archive for my system against `SHA256SUMS`, unpack it, and run `brisk setup --json`. Keep any existing memory setup unchanged. Otherwise, ask me here once, "Enable Brisk Memory? I can save notes on this computer and use them across sessions and projects." Unless I say yes, finish with Memory off.
+> Install Brisk from https://github.com/wells1225/brisk/releases/latest. Verify the GitHub release attestation and check the archive for my system against `SHA256SUMS`, unpack it, and run `brisk setup --json`. Keep any existing memory setup unchanged. Otherwise, ask me here once, "Enable Brisk Memory? I can save notes on this computer and use them across sessions and projects." Unless I say yes, finish with Memory off.
 
 The download includes [Memory](docs/memory.md#how-to-turn-it-on). You can enable it later without downloading Brisk again. [Setup for agents](docs/setup.md#use-scripts-or-agents) explains how to select individual tools.
 
 ### In a terminal
 
-Run the command for your system to install the latest release.
+These commands run the latest installer directly. To verify it before you run it, [download the installer and check the release attestation](docs/downloads.md#verify-a-download) first.
 
 **Windows x64** (PowerShell)
 
@@ -66,7 +70,7 @@ To choose individual tools and apply the settings yourself, run `brisk setup`.
 
 ## Other ways to install
 
-For a manual install, [download the archive](#downloads) and [check its SHA-256](docs/downloads.md#verify-a-download). Unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
+For a manual install, [download the archive](#downloads) and [check its SHA-256](docs/downloads.md#verify-a-download). Unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. On [macOS](docs/apple-silicon.md), keep Gatekeeper and quarantine enabled. On Linux ARM64, [build from source](#build-and-verify).
 
 To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
 
@@ -85,9 +89,9 @@ Run these commands from the unpacked archive. In PowerShell, use `.\brisk.exe` i
 ./brisk health
 ```
 
-The release prints `brisk 0.6.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+The release prints `brisk 0.7.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
 
-Try the data tools included in 0.6.0.
+Try the data tools included in 0.7.0.
 
 ```sh
 ./brisk csv examples/latency.csv filter --column ms --op '>' --value 15

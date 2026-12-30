@@ -2,7 +2,7 @@
 install_brisk() {
     set -eu
     umask 077
-    version=0.6.0
+    version=0.7.0
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) system=linux-x86_64 ;;
         Darwin-arm64)

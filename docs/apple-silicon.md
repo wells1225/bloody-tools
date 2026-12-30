@@ -1,18 +1,18 @@
 # Run Brisk on Apple Silicon
 
-The [Brisk 0.6.0 package for Apple Silicon](https://github.com/wells1225/brisk/releases/download/v0.6.0/brisk-0.6.0-macos-arm64.tar.gz) requires **macOS 15 or later** for the bundled Blood programs. Check your macOS version before you run the [0.6.0 installer](https://github.com/wells1225/brisk/releases/download/v0.6.0/install.sh).
+The [Brisk 0.7.0 package for Apple Silicon](https://github.com/wells1225/brisk/releases/download/v0.7.0/brisk-0.7.0-macos-arm64.tar.gz) requires **macOS 15 or later** for the bundled Blood programs. Check your macOS version before you run the [0.7.0 installer](https://github.com/wells1225/brisk/releases/download/v0.7.0/install.sh).
 
-**Gatekeeper may block each executable.** Prebuilt downloads are not signed with an Apple Developer ID or notarized (0.4.0 binaries carried ad hoc signatures; recheck each release's files), so macOS Gatekeeper can reject downloaded binaries until you explicitly allow them or build from source.
+The Brisk 0.7.0 archive contains twelve programs signed with an Apple Developer ID and notarized by Apple. Gatekeeper can check their tickets online. The separate Firecrawl download has its own distribution policy.
 
 ## Check the download
 
-Download the archive and its [SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.6.0/SHA256SUMS). In Terminal, go to your download directory and compare the full digest against the entry for your file. For [other releases](downloads.md#older-releases), use the matching checksum list and filename.
+Download the archive and its [SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.7.0/SHA256SUMS). In Terminal, go to your download directory and compare the full digest against the entry for your file. For [other releases](downloads.md#older-releases), use the matching checksum list and filename.
 
 ```sh
-shasum -a 256 brisk-0.6.0-macos-arm64.tar.gz
+shasum -a 256 brisk-0.7.0-macos-arm64.tar.gz
 ```
 
-If any digest differs, stop. The checksum file is unsigned and cannot establish who supplied the download. Obtain the files from a trusted source.
+If any digest differs, stop. Also [verify GitHub's signed record of the download](downloads.md#verify-a-download). Keep the archive intact for verification.
 
 ## Run the core
 
@@ -27,9 +27,7 @@ Check that the version matches the archive name and that the search finds line 2
 
 To pin a project, run `./brisk --root /absolute/path/to/project mcp` over standard input and output. Use an absolute path to the program in the client.
 
-If macOS blocks an unnotarized or unidentified program, stop if you are unsure about the download or your organization requires signed software. For software whose source and integrity you have verified and whose use your policy permits, [Apple describes a per-app exception](https://support.apple.com/en-us/102445). Attempt to open the program once. Go to **System Settings → Privacy & Security**, find the notice for that program and select **Open Anyway** if offered. Confirm **Open** if prompted. This creates an exception for that program. Each optional executable may receive its own assessment. Command-line tools may not show that option.
-
-Keep Gatekeeper enabled. The data tools retain upstream README files that discuss removing quarantine. That is upstream advice. Brisk recommends leaving quarantine in place. Do not override malware, revoked authorization or damaged-file warnings. If local policy blocks the program, use an approved build from the reviewed source or wait for notarized downloads. No exceptions or system changes were applied during testing.
+If macOS reports an unidentified developer, a missing ticket, or a damaged program, stop. Check your network connection and verify the download. Keep Gatekeeper and quarantine enabled. Some upstream files describe removing quarantine. Leave it in place.
 
 ## Bundled tools
 

@@ -17,7 +17,7 @@ It stores entities, relations, and observations in a local JSONL notes file and 
 
 For files up to 8 MiB, a running server can reuse one parsed snapshot across consecutive `search_nodes` and `open_nodes` calls or consecutive saves. Each call still opens the file and checks its actual bytes. A writer checks under the usual lock and keeps a snapshot only after the replacement succeeds. A read after a write, a write after a read, or a changed file requires another parse. Files with malformed lines retain their normal warnings. The size cutoff applies to the file, not total RAM.
 
-For ranked English results with a byte budget and optional compressed originals, see [Brisk Recall](../tools/recall/README.md). This optional Rust server uses a separate project database. The nine Memory tools and their JSONL format stay the same.
+For ranked English results with a byte budget and optional compressed originals, see [Brisk Recall](https://github.com/wells1225/brisk/blob/v0.7.0/tools/recall/README.md). This optional Rust server uses a separate project database. The nine Memory tools and their JSONL format stay the same.
 
 ## How to turn it on
 

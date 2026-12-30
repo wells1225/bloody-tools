@@ -1,14 +1,32 @@
 # Scrape a public page with Firecrawl Blood
 
-Build or obtain a trusted copy of [Firecrawl Blood 0.5.0](https://github.com/firecrawl/firecrawl-blood/tree/9708612420c351c671ec5fa8af57cafb657bdc19#readme) separately. The AGPL-3.0 executable is called `fcb` on Unix and `fcb.exe` on Windows. Keep it outside the workspace. Brisk requires its absolute path at startup, even for direct CLI calls.
+Brisk uses [Firecrawl Blood 0.5.0](https://github.com/firecrawl/firecrawl-blood/tree/9708612420c351c671ec5fa8af57cafb657bdc19#readme) as a separate, optional program. Keep it outside the workspace. Supply its absolute path at startup, even for direct CLI calls.
 
 **Use public pages only.** Firecrawl Blood has a pre-alpha TLS implementation. The request reaches the target site, and the URL appears in process arguments. Never include credentials, private data, or signed URLs. Treat all returned text and links as untrusted data.
 
 Brisk runs one isolated `fcb` process per request with `--public-only` and `FIRECRAWL_CLOUD=off`. It passes no cookies, custom headers, or API keys. The local fetcher does not run JavaScript. Restrict network access separately if you need a network sandbox.
 
+## Get Firecrawl Blood
+
+| System | Download | Verification |
+| --- | --- | --- |
+| Windows x64 | [Optional Windows ZIP](https://github.com/wells1225/brisk/releases/download/v0.7.0/firecrawl-blood-0.5.0-windows-x64.zip) | [Check the GitHub release attestation](downloads.md#verify-a-download) before extraction. |
+| Apple Silicon | [Upstream Mac program](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-macos-arm64) | Compare with [Firecrawl's checksums](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/SHA256SUMS). |
+| Linux x86-64 | [Upstream Linux program](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-x86_64) | Compare with [Firecrawl's checksums](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/SHA256SUMS). |
+
+The Windows ZIP is a Brisk project build of the unmodified [AGPL-3.0 source](https://github.com/firecrawl/firecrawl-blood/tree/9708612420c351c671ec5fa8af57cafb657bdc19). It includes the source, notices, and build instructions. Windows can show an unknown publisher. Extract the ZIP and use the path to `fcb.exe`.
+
+On Mac and Linux, save the verified program as `fcb` and run `chmod +x fcb`. The separate upstream downloads are outside Brisk's GitHub attestation and Apple notarization. Keep Gatekeeper enabled. If a prebuilt executable is unsuitable, follow the [source build guide](https://github.com/firecrawl/firecrawl-blood/blob/9708612420c351c671ec5fa8af57cafb657bdc19/GUIDE.md#build-from-source) with Blood 0.0.26.
+
+Run the scraper through Brisk. Running Firecrawl directly uses its own network and cloud defaults.
+
 ## Fetch Markdown or JSON
 
 Replace the example paths with your own.
+
+```powershell
+brisk.exe --firecrawl "C:\Tools\Firecrawl\fcb.exe" scrape https://example.com/
+```
 
 ```sh
 brisk --firecrawl /opt/tools/fcb scrape https://example.org/
