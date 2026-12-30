@@ -367,6 +367,7 @@ pub fn run() {
     without_yes_nothing_is_written();
     a_deny_rule_for_one_tool_keeps_the_server();
     markdown_hooks_are_checked_before_moving_a_server();
+    unrelated_agent_tools_allow_both_servers_to_move();
     an_allow_rule_is_reported();
     settings_that_change_while_servers_start();
     one_client_fails_the_other_is_put_back();
@@ -531,6 +532,35 @@ fn markdown_hooks_are_checked_before_moving_a_server() {
             assert!(stayed(user, "github").is_some_and(|why| why.contains(file)));
             assert_eq!(claude(&sandbox), settings);
         }
+    }
+}
+
+fn unrelated_agent_tools_allow_both_servers_to_move() {
+    for line in [
+        "tools: [Read, mcp__chrome-devtools__click]",
+        "allowed-tools: Bash(*), mcp__linear__list",
+        "allowed-tools: Read(**/*.md), mcp__linear__list",
+    ] {
+        let sandbox = Sandbox::new();
+        let settings = json!({"mcpServers": {
+            "github": peer("github", &["delete"]),
+            "files": peer("files", &[])
+        }});
+        write_claude(&sandbox, &settings);
+        let agents = sandbox.path("claude/agents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("browser.md"), format!("---\n{line}\n---\n")).unwrap();
+        let (out, report) = switch_yes(&sandbox, &[]);
+        assert!(out.status.success(), "{line}: {report}");
+        let user = place(&report, "Claude Code", "all projects");
+        let mut moved = moved_names(user);
+        moved.sort();
+        assert_eq!(moved, ["files", "github"], "{line}: {user}");
+        assert_eq!(
+            keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
+            ["brisk"],
+            "{line}"
+        );
     }
 }
 

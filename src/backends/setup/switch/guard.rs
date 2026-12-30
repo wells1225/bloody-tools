@@ -1131,6 +1131,8 @@ mod tests {
                 true,
             ),
             ("hooks: {PreToolUse: [{matcher: 'mcp__git.*'}]}", true),
+            ("hooks: {PreToolUse: [{matcher: 'mcp__(?!brisk).*'}]}", true),
+            ("hooks:\n  PreToolUse:\n    - matcher: 'mcp__.* ('", true),
             ("hooks: {PreToolUse: [{matcher: 'mcp__.*'}]}", false),
             ("allowed-tools: Read, mcp__brisk__*", true),
             ("tools:\n  - Read\n  - mcp__brisk", true),
@@ -1150,6 +1152,35 @@ mod tests {
             let stays = rules.stays("github", "brisk", "github", &tools);
             assert_eq!(stays.is_some(), expected, "{lines}: {stays:?}");
             assert!(stays.is_none_or(|why| why.contains("agents/deploy.md")));
+        }
+    }
+
+    #[test]
+    fn agent_front_matter_leaves_unrelated_servers_free_to_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = config_dirs(temp.path());
+        let file = temp.path().join("agents/browser.md");
+        let tools = ["delete_repo".to_owned()];
+        for (lines, blocked) in [
+            ("tools: [Read, mcp__chrome-devtools__click]", None),
+            ("allowed-tools: Bash(*), mcp__linear__list", None),
+            ("allowed-tools: Read(**/*.md), mcp__linear__list", None),
+            ("{matcher: 'mcp__.*', hooks: [{command: pre-check}]}", None),
+            ("description: >\n  note (see mcp__other__tool", None),
+            ("tools: [Read, mcp__github__delete_repo]", Some("github")),
+        ] {
+            write(&file, &format!("---\n{lines}\n---\n"));
+            for server in ["github", "files"] {
+                let rules = load(&dirs, Kind::ClaudeUser, "{}", server, server).unwrap();
+                let stays = rules
+                    .mentions(server)
+                    .or_else(|| rules.stays(server, "brisk", server, &tools));
+                assert_eq!(
+                    stays.is_some(),
+                    blocked == Some(server),
+                    "{server}: {lines}: {stays:?}"
+                );
+            }
         }
     }
 
