@@ -563,11 +563,11 @@ fn front_matter(text: &str) -> impl Iterator<Item = &str> {
 
 /// Agents, skills and commands can have tool lists and hooks of their own.
 fn front_matter_splits(text: &str, names: &[(ToolName, ToolName)]) -> bool {
-    let splits_one = |text: &str| {
-        rule_splits(text, names)
-            || Matcher::read(text, false).is_none_or(|matcher| matcher.splits(names))
-    };
-    let splits = |text: &str| {
+    let splits = |text: &str, fail_closed: bool| {
+        let splits_one = |text: &str| {
+            rule_splits(text, names)
+                || Matcher::read(text, false).map_or(fail_closed, |matcher| matcher.splits(names))
+        };
         // YAML double quotes turn a doubled backslash into one regex backslash.
         text.contains("mcp__")
             && (splits_one(text)
@@ -577,16 +577,14 @@ fn front_matter_splits(text: &str, names: &[(ToolName, ToolName)]) -> bool {
         .filter(|line| !line.starts_with("description:"))
         .any(|line| {
             let line = line.trim().trim_start_matches("- ");
-            let value = line
-                .split_once(": ")
-                .map_or(line, |(_, value)| value)
-                .trim();
+            let (key, value) = line.split_once(": ").unwrap_or(("", line));
+            let value = value.trim();
             // An inline YAML map is not itself a regex. Check its fields below.
             let inline_map = value.starts_with('{') && value.ends_with('}');
-            (!inline_map && splits(value.trim_matches(['"', '\''])))
+            (!inline_map && splits(value.trim_matches(['"', '\'']), key.trim() == "matcher"))
                 || line
                     .split([' ', ',', '"', '\'', '[', ']', '{', '}'])
-                    .any(splits)
+                    .any(|token| splits(token, true))
         })
 }
 
