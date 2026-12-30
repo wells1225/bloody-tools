@@ -6,9 +6,23 @@ AI coding agents keep every connected tool server running. Brisk opens a server 
 
 [On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory one minute after listing tools was 259.6 MiB for the direct connections and 2.04 MiB for Brisk and its console host.
 
+## Downloads
+
+[Brisk 0.5.0](https://github.com/wells1225/brisk/releases/tag/v0.5.0) is the latest release. Each archive includes Brisk, the Blood data tools, and Blood Browser.
+
+| System | Portable archive | Installer |
+| --- | --- | --- |
+| Windows x64 | [Download ZIP](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.ps1) |
+| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.sh) |
+| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/brisk/releases/download/v0.5.0/brisk-0.5.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/brisk/releases/download/v0.5.0/install.sh) |
+
+[SHA256SUMS](https://github.com/wells1225/brisk/releases/download/v0.5.0/SHA256SUMS) · [0.5.0 source ZIP](https://github.com/wells1225/brisk/archive/refs/tags/v0.5.0.zip) · [All downloads and older versions](docs/downloads.md)
+
+For `brisk switch`, [download the source from `main`](https://github.com/wells1225/brisk/archive/refs/heads/main.zip) and [build 0.6.0-dev.1](docs/build.md). [Build the Blood programs](docs/build.md#build-the-blood-programs) to add the new data tools and bundled Memory, Thinking, and Time servers.
+
 ## Install
 
-The commands below install the latest published release. For `brisk switch` and the new Blood tools, use the local `0.6.0-dev.1` archive or [build it from source](docs/build.md#build-the-blood-programs). This development build uses a separate folder from `0.5.0`.
+Run the command for your system to install the latest release.
 
 **Windows x64** (PowerShell)
 
@@ -22,13 +36,11 @@ irm https://github.com/wells1225/brisk/releases/latest/download/install.ps1 | ie
 curl -fsSL https://github.com/wells1225/brisk/releases/latest/download/install.sh | sh
 ```
 
-The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Setup leaves your client settings alone.
+The installer checks the archive's SHA-256 and starts [setup](https://github.com/wells1225/brisk/blob/v0.5.0/docs/setup.md). Setup leaves your client settings alone.
 
 ## Move the tools you already use
 
-Run `brisk switch` in a terminal. It shows the tool servers in Claude Code and Codex that can move into Brisk and the ones that stay, asks once, then moves them. `brisk switch --undo` puts everything back. See [one-step switching](docs/switch.md).
-
-Or run `brisk setup` and follow these steps:
+In 0.5.0, run `brisk setup` and follow these steps.
 
 1. Enter the numbers of servers you trust. Brisk starts them to list their tools.
 2. Choose which tools your agent may use. Use the range shown for all or press Enter to skip.
@@ -36,13 +48,15 @@ Or run `brisk setup` and follow these steps:
 4. Restart your client and give your agent the printed request to test one tool from each server.
 5. Save a private copy of the originals. Remove only the servers whose tool worked.
 
+In the development build, [`brisk switch`](docs/switch.md) shows which Claude Code and Codex servers can move into Brisk. Confirm once to move them. Run `brisk switch --undo` to restore the previous settings.
+
 ## Try it with your agent
 
 > Use Brisk to list the files in this project. Which file should I read first?
 
 ## Other ways to install
 
-For a manual install, [download the archive and SHA256SUMS](https://github.com/wells1225/brisk/releases/latest). Check the hash and unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
+For a manual install, [download the archive](#downloads) and [check its SHA-256](docs/downloads.md#verify-a-download). Unpack the whole archive into an empty folder. Run `.\brisk.exe setup` in PowerShell or `./brisk setup` on Mac or Linux from that folder. The files are unsigned and not notarized. Windows or [macOS](docs/apple-silicon.md) may block them. On Linux ARM64, [build from source](#build-and-verify).
 
 To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
 
@@ -50,22 +64,29 @@ To use `brisk` from any folder, add the folder that contains the executable to P
 
 ## Try the packaged executable
 
-Run these commands from the unpacked development build. In PowerShell, use `.\brisk.exe` in place of `./brisk`.
+Run these commands from the unpacked archive. In PowerShell, use `.\brisk.exe` in place of `./brisk`.
 
 ```sh
 ./brisk --version
 ./brisk tools "last lines of a log"
 ./brisk csv examples/latency.csv
-./brisk csv examples/latency.csv filter --column ms --op '>' --value 15
-./brisk fuzzy srvcyml examples
-./brisk yaml examples/service.yaml /server/port
-./brisk markdown examples/guide.md section --heading "Start the worker"
 ./brisk grep timeout examples/events.jsonl
 ./brisk jsonl examples/events.jsonl /message --where /level --eq error --raw
 ./brisk health
 ```
 
-The filter keeps `compile,32`. Fuzzy search finds `examples/service.yaml`, and the YAML query returns `8080`. The Markdown section includes the readiness check. The text search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+The release prints `brisk 0.5.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+
+After you [build and package the development version](docs/build.md#assemble-and-test-a-release), try the new data tools.
+
+```sh
+./brisk csv examples/latency.csv filter --column ms --op '>' --value 15
+./brisk fuzzy srvcyml examples
+./brisk yaml examples/service.yaml /server/port
+./brisk markdown examples/guide.md section --heading "Start the worker"
+```
+
+The filter keeps `compile,32`. Fuzzy search finds `examples/service.yaml`, and the YAML query returns `8080`. The Markdown section includes the readiness check.
 
 For an existing project, pass the root once. Paths inside a request are relative to that directory.
 
@@ -94,6 +115,8 @@ For an existing project, pass the root once. Paths inside a request are relative
 Start with [the agent setup guide](docs/agents.md). The [sample request stream](examples/requests.jsonl) works from this folder. A session starts with workspace reads enabled. Add native Git, host metrics, and changes separately. An optional catalog grants additional powers independently of these flags.
 
 ## What Brisk can replace
+
+The [0.5.0 command reference](https://github.com/wells1225/brisk/blob/v0.5.0/docs/commands.md) covers the published release. Fuzzy search, YAML, Markdown, CSV and TSV filtering and slicing, and the bundled Memory, Thinking, and Time servers require the development build.
 
 | Work | Brisk commands | Runtime needed |
 | --- | --- | --- |
