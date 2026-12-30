@@ -198,8 +198,6 @@ pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> R
     Ok(())
 }
 
-// Used by brisk switch, which is being built.
-#[allow(dead_code)]
 pub(crate) fn replaceable(path: &Path) -> Result<()> {
     let parent = path
         .parent()

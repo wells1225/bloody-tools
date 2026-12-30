@@ -84,7 +84,7 @@ impl<'de> Deserialize<'de> for CodexEntry {
     }
 }
 
-fn alias(name: &str) -> String {
+pub(super) fn alias(name: &str) -> String {
     let mut alias = String::new();
     for c in name.chars().take(64) {
         match c {
@@ -114,7 +114,7 @@ pub(super) fn client_path(path: &Path) -> &Path {
     path
 }
 
-fn matches_root(project: &str, root: &Path) -> bool {
+pub(super) fn matches_root(project: &str, root: &Path) -> bool {
     #[cfg(windows)]
     {
         let project = project.replace('/', r"\");
@@ -126,6 +126,22 @@ fn matches_root(project: &str, root: &Path) -> bool {
     {
         Path::new(project) == root
     }
+}
+
+pub(super) fn claude_path() -> Option<PathBuf> {
+    env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(env::home_dir)
+        .map(|p| p.join(".claude.json"))
+}
+
+pub(super) fn codex_path() -> Option<PathBuf> {
+    env::var_os("CODEX_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|p| p.join(".codex")))
+        .map(|p| p.join("config.toml"))
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -293,11 +309,7 @@ impl Inventory {
 
     pub fn load(root: &Path, files: &[PathBuf], json: bool, bundled_dir: Option<&Path>) -> Self {
         let mut inventory = Self::default();
-        let claude = env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .or_else(env::home_dir)
-            .map(|p| p.join(".claude.json"));
+        let claude = claude_path();
         inventory.source("Claude Code", claude, json, |inv, data| {
             inv.json(
                 Scope::Claude("user"),
@@ -306,27 +318,19 @@ impl Inventory {
                 Some(root),
             )
         });
-        let codex = env::var_os("CODEX_HOME")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| env::home_dir().map(|p| p.join(".codex")));
-        inventory.source(
-            "Codex",
-            codex.map(|p| p.join("config.toml")),
-            json,
-            |inv, data| {
-                let config: Codex = toml::from_str(data).map_err(|_| "invalid TOML config")?;
-                for (name, CodexEntry(entry)) in config.mcp_servers {
-                    inv.add(
-                        Scope::Codex,
-                        "Codex",
-                        name,
-                        entry.ok_or("invalid server configuration"),
-                    );
-                }
-                Ok(())
-            },
-        );
+        let codex = codex_path();
+        inventory.source("Codex", codex, json, |inv, data| {
+            let config: Codex = toml::from_str(data).map_err(|_| "invalid TOML config")?;
+            for (name, CodexEntry(entry)) in config.mcp_servers {
+                inv.add(
+                    Scope::Codex,
+                    "Codex",
+                    name,
+                    entry.ok_or("invalid server configuration"),
+                );
+            }
+            Ok(())
+        });
         let local = root.join(".mcp.json");
         for file in files {
             let scope = if same_file::is_same_file(file, &local).unwrap_or(false) {
