@@ -584,7 +584,7 @@ fn front_matter_splits(text: &str, names: &[(ToolName, ToolName)]) -> bool {
             (!inline_map && splits(value.trim_matches(['"', '\'']), key.trim() == "matcher"))
                 || line
                     .split([' ', ',', '"', '\'', '[', ']', '{', '}'])
-                    .any(|token| splits(token, true))
+                    .any(|token| splits(token, token.contains("(?") || line.contains("matcher")))
         })
 }
 
