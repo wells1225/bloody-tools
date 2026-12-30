@@ -398,18 +398,21 @@ def check_exit(exe, env, shell):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--client", choices=["claude", "codex", "both"])
-    parser.add_argument("--expect-signed", metavar="CERT_SHA1",
-                        help="Verify the publisher, timestamp and native trust before installation")
+    trust = parser.add_mutually_exclusive_group()
+    trust.add_argument("--expect-signed", metavar="CERT_SHA1",
+                       help="Verify the publisher, timestamp and native trust before installation")
+    trust.add_argument("--allow-unsigned-windows", action="store_true",
+                       help="Check Windows package hashes and source installers without Authenticode")
     parser.add_argument("--receipt", type=Path,
                         help="Write a new private assembly receipt after all native checks pass")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run without -O to enable checks")
     archive = args.archive.resolve(strict=True)
-    if args.expect_signed is not None or args.receipt:
+    if args.expect_signed is not None or args.receipt or args.allow_unsigned_windows:
         if __package__:
             from . import assemble_release as release
         else:
@@ -418,7 +421,8 @@ def main():
         if args.receipt and (args.receipt.exists() or args.receipt.is_symlink()):
             parser.error("Choose a new receipt path")
         try:
-            proof = release.check_native(archive, args.expect_signed)
+            proof = release.check_native(archive, args.expect_signed,
+                                         allow_unsigned_windows=args.allow_unsigned_windows)
         except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile) as exc:
             parser.error(str(exc))
         print(f"OK  verified {proof['verification']} for {archive.name}")

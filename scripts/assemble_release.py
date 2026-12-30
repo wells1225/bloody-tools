@@ -1,4 +1,4 @@
-"""Collect tested native packages without repacking them or replacing the signed installer."""
+"""Collect tested native packages without repacking them or replacing the checked installers."""
 
 import argparse
 import json
@@ -67,10 +67,10 @@ def checked_programs(archive, system):
     return {name: data[name] for name in sorted(programs)}
 
 
-def check_installers(folder, system):
+def check_installers(folder, system, verification):
     for name, expected in pkg.installer_files().items():
         actual = (folder / name).read_bytes()
-        if system == "windows-x64" and name == "install.ps1":
+        if verification == "authenticode" and name == "install.ps1":
             body, marker, block = actual.replace(b"\r\n", b"\n").partition(b"\n# SIG # Begin signature block\n")
             if (not marker or not block.rstrip().endswith(b"# SIG # End signature block")
                     or not all(line.startswith(b"# ") for line in block.splitlines())):
@@ -93,8 +93,9 @@ def checked_manifest(folder, system):
     return pkg.digest_bytes(sums)
 
 
-def receipt(system, digest):
-    return {"platform": system, "version": pkg.VERSION, "verification": CHECKS[system],
+def receipt(system, digest, allow_unsigned_windows):
+    verification = "checksums" if system == "windows-x64" and allow_unsigned_windows else CHECKS[system]
+    return {"platform": system, "version": pkg.VERSION, "verification": verification,
             "manifest_sha256": digest}
 
 
@@ -114,25 +115,28 @@ def check_signatures(programs, installer, fingerprint):
             signing.verify_windows(installer, fingerprint)
 
 
-def check_native(archive, fingerprint):
+def check_native(archive, fingerprint, *, allow_unsigned_windows=False):
     systems = {"win32": "windows-x64", "darwin": "macos-arm64", "linux": "linux-x86_64"}
     system = systems.get(sys.platform)
     if system is None or archive.name != archive_name(system):
         raise ValueError("Use the release archive built for this host and version")
-    if system == "linux-x86_64":
+    if allow_unsigned_windows:
+        if system != "windows-x64" or fingerprint is not None:
+            raise ValueError("--allow-unsigned-windows requires a Windows archive without --expect-signed")
+    elif system == "linux-x86_64":
         if fingerprint is not None:
             raise ValueError("Linux release checks use checksums only")
     elif not fingerprint or not re.fullmatch(r"[0-9A-Fa-f]{40}", fingerprint):
         raise ValueError("Supply the public signing certificate fingerprint with --expect-signed")
-    digest = checked_manifest(archive.parent, system)
+    proof = receipt(system, checked_manifest(archive.parent, system), allow_unsigned_windows)
     programs = checked_programs(archive, system)
     if fingerprint:
         check_signatures(programs, archive.with_name("install.ps1"), fingerprint)
-    check_installers(archive.parent, system)
-    return receipt(system, digest)
+    check_installers(archive.parent, system, proof["verification"])
+    return proof
 
 
-def assemble(source, output):
+def assemble(source, output, *, allow_unsigned_windows=False):
     signing.require_fresh(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -149,10 +153,11 @@ def assemble(source, output):
                 if path.is_symlink() or not path.is_file():
                     raise ValueError(f"Expected a regular file at {path}")
                 shutil.copyfile(path, copied / name)
-            if proof != receipt(system, checked_manifest(copied, system)):
+            expected = receipt(system, checked_manifest(copied, system), allow_unsigned_windows)
+            if proof != expected:
                 raise ValueError(f"Package does not match its native smoke receipt for {system}")
             checked_programs(copied / archive, system)
-            check_installers(copied, system)
+            check_installers(copied, system, expected["verification"])
             (copied / archive).rename(stage / archive)
             if system in INSTALLERS:
                 name = INSTALLERS[system]
@@ -164,12 +169,14 @@ def assemble(source, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path, help="Native package folders and trusted smoke receipts")
     parser.add_argument("--out", type=Path, required=True, help="New directory for the six release assets")
+    parser.add_argument("--allow-unsigned-windows", action="store_true",
+                        help="Require the checksum-only Windows receipt and the unmodified source installer")
     args = parser.parse_args()
     try:
-        assemble(args.source, args.out)
+        assemble(args.source, args.out, allow_unsigned_windows=args.allow_unsigned_windows)
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
     print(f"Assembled Brisk {pkg.VERSION} in {args.out}")

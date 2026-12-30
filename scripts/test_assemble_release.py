@@ -63,9 +63,9 @@ class ReleaseTest(unittest.TestCase):
     def receipt(self, system):
         return self.root / (system + ".json")
 
-    def run_assembler(self, success=False):
+    def run_assembler(self, success=False, *options):
         proc = subprocess.run([sys.executable, "-B", str(pkg.ROOT / "scripts/assemble_release.py"),
-                               str(self.root), "--out", str(self.out)], capture_output=True, text=True)
+                               str(self.root), "--out", str(self.out), *options], capture_output=True, text=True)
         self.assertEqual(proc.returncode == 0, success, proc.stderr)
         if not success:
             self.assertFalse(self.out.exists())
@@ -106,6 +106,59 @@ class ReleaseTest(unittest.TestCase):
         d["verification"] = "checksums"
         p.write_bytes(json.dumps(d).encode())
         self.run_assembler()
+
+    def unsigned_windows(self):
+        archive = self.packages["windows-x64"]
+        archive.with_name("install.ps1").write_bytes(pkg.installer_files()["install.ps1"])
+        self._refresh("windows-x64")
+        self.receipt("windows-x64").unlink()
+        return archive
+
+    def test_unsigned_windows_needs_consent_at_both_steps(self):
+        archive = self.unsigned_windows()
+        proof = self.receipt("windows-x64")
+        args = ["smoke.py", str(archive), "--receipt", str(proof)]
+        with (mock.patch.object(sys, "platform", "win32"), mock.patch.object(sys, "argv", args),
+              mock.patch.object(smoke, "WINDOWS", False), mock.patch.object(smoke, "smoke") as install,
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            with self.assertRaises(SystemExit):
+                smoke.main()
+            install.assert_not_called()
+            self.assertFalse(proof.exists())
+            args.append("--allow-unsigned-windows")
+            smoke.main()
+            install.assert_called_once()
+        self.assertEqual(json.loads(proof.read_bytes())["verification"], "checksums")
+        self.run_assembler()
+        self.run_assembler(True, "--allow-unsigned-windows")
+        self.assertEqual((self.out / "install.ps1").read_bytes(), pkg.installer_files()["install.ps1"])
+
+    def test_unsigned_option_cannot_replace_a_native_signature_check(self):
+        cases = [("darwin", "macos-arm64", None), ("linux", "linux-x86_64", None),
+                 ("win32", "windows-x64", "C" * 40), ("win32", "windows-x64", "")]
+        for host, system, fingerprint in cases:
+            with self.subTest(host=host, fingerprint=fingerprint), mock.patch.object(sys, "platform", host):
+                with self.assertRaises(ValueError):
+                    release.check_native(self.packages[system], fingerprint, allow_unsigned_windows=True)
+        self.run_assembler(False, "--allow-unsigned-windows")
+
+    def test_unsigned_windows_keeps_exact_installer_and_mac_checks(self):
+        archive = self.unsigned_windows()
+        with mock.patch.object(sys, "platform", "win32"):
+            receipt = release.check_native(archive, None, allow_unsigned_windows=True)
+        self.receipt("windows-x64").write_text(json.dumps(receipt), encoding="utf-8")
+        mac = self.receipt("macos-arm64")
+        original = mac.read_bytes()
+        mac.write_text(json.dumps({**json.loads(original), "verification": "checksums"}), encoding="utf-8")
+        self.run_assembler(False, "--allow-unsigned-windows")
+        mac.write_bytes(original)
+        archive.with_name("install.ps1").write_bytes(b"other installer")
+        self._refresh("windows-x64")
+        receipt["manifest_sha256"] = pkg.digest(archive.with_name("SHA256SUMS"))
+        self.receipt("windows-x64").write_text(json.dumps(receipt), encoding="utf-8")
+        with mock.patch.object(sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "install.ps1"):
+            release.check_native(archive, None, allow_unsigned_windows=True)
+        self.run_assembler(False, "--allow-unsigned-windows")
 
     def test_missing_receipt(self):
         self.receipt("macos-arm64").unlink()

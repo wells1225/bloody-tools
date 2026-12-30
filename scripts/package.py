@@ -276,7 +276,8 @@ def describe_signed_copy(files, ext, sources, old_browser_hash):
         status = (b"The Mac programs in this archive have Developer ID signatures and Apple notarization. "
                   b"Keep Gatekeeper and quarantine enabled.")
         pages.extend(f"blood/upstream/{name}/README.md" for name in DATA_TOOLS)
-    notice = (b"> " + status + b" The checksum file is unsigned. "
+    notice = (b"> " + status + b" The checksum file is unsigned by the packager. "
+              b"Verify the GitHub release attestation separately. "
               b"References to unsigned or ad hoc signed programs below describe the original downloads.\n\n")
     for path in pages:
         if path in files:
