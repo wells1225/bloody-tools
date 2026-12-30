@@ -30,8 +30,80 @@ pub fn event(s: &str) {
         .unwrap();
 }
 
+fn extras_spec(tag: &str) -> Value {
+    let (prompts, resources, templates) = match tag {
+        "a" => (
+            json!([
+                {"name":"greet","description":"Greet from A","arguments":[{"name":"who"}]},
+                {"name":"summary","description":"Summarize from A"}
+            ]),
+            json!([{"uri":"docs://a/readme","name":"a-readme","mimeType":"text/plain"}]),
+            json!([{"uriTemplate":"docs://a/{path}","name":"a-file"}]),
+        ),
+        "b" => (
+            json!([{"name":"draft","description":"Draft from B"}]),
+            json!([{"uri":"docs://b/readme","name":"b-readme"}]),
+            json!([{"uriTemplate":"docs://b/{path}","name":"b-file"}]),
+        ),
+        _ => (
+            json!([
+                {"name":"greet","title":"Greet","description":"Say hello",
+                 "arguments":[{"name":"who","description":"Person","required":true}],
+                 "icons":[{"src":"ignored"}]},
+                {"name":"notes","description":"List notes"}
+            ]),
+            json!([{"uri":"docs://readme","name":"readme","title":"Read me",
+                "description":"Docs","mimeType":"text/plain","size":12,
+                "annotations":{"audience":["user"]},"extra":"dropped"}]),
+            json!([
+                {"uriTemplate":"docs://{path}","name":"docs-file"},
+                {"uriTemplate":"docs://dir/{path}","name":"dir-file"}
+            ]),
+        ),
+    };
+    json!({"prompts": prompts, "resources": resources, "templates": templates})
+}
+
+fn spec_list<'a>(spec: &'a Value, key: &str) -> &'a [Value] {
+    spec[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn owns_prompt(spec: &Value, name: &str) -> bool {
+    spec_list(spec, "prompts")
+        .iter()
+        .any(|prompt| prompt["name"] == name)
+}
+
+fn owns_uri(spec: &Value, uri: &str) -> bool {
+    spec_list(spec, "resources")
+        .iter()
+        .any(|resource| resource["uri"] == uri)
+        || spec_list(spec, "templates").iter().any(|template| {
+            template["uriTemplate"]
+                .as_str()
+                .is_some_and(|template| {
+                    let prefix = template
+                        .split_once('{')
+                        .map_or(template, |(before, _)| before);
+                    uri.starts_with(prefix)
+                })
+        })
+}
+
 pub fn peer() {
     let mode = fs::read_to_string("mode").unwrap_or_default();
+    let extras_mode = mode.starts_with("extras");
+    let tag = if std::env::args().nth(1).as_deref() == Some("--peer") {
+        std::env::args().nth(2).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let spec = if mode == "extras-file" {
+        let text = fs::read_to_string("extras.json").unwrap_or_else(|_| "{}".into());
+        serde_json::from_str::<Value>(&text).unwrap()
+    } else {
+        extras_spec(&tag)
+    };
     if mode == "launcher" && std::env::args().nth(2).is_none() {
         #[cfg(windows)]
         assert!(hidden_console_with(std::process::id()));
@@ -80,9 +152,78 @@ pub fn peer() {
             }
         }
         let result = match message["method"].as_str().unwrap() {
-            "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},
-                "serverInfo":{"name":if repo.is_some(){"repo-warden"}else if mode=="wrong"{"different"}else{"test-peer"},"version":"1.2"}}),
+            "initialize" => {
+                let capabilities = if extras_mode {
+                    json!({"tools":{},"prompts":{},"resources":{}})
+                } else {
+                    json!({"tools":{}})
+                };
+                json!({"protocolVersion":"2024-11-05","capabilities":capabilities,
+                    "serverInfo":{"name":if repo.is_some(){"repo-warden"}else if mode=="wrong"{"different"}else{"test-peer"},"version":"1.2"}})
+            }
             "notifications/initialized" => continue,
+            "prompts/list" => json!({
+                "prompts": spec.get("prompts").cloned().unwrap_or_else(|| json!([]))
+            }),
+            "resources/list" => json!({
+                "resources": spec.get("resources").cloned().unwrap_or_else(|| json!([]))
+            }),
+            "resources/templates/list"
+                if matches!(mode.as_str(), "extras-missing-templates" | "extras-list-error") =>
+            {
+                let code = if mode == "extras-missing-templates" {
+                    -32601
+                } else {
+                    -32000
+                };
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"no templates"}})
+                );
+                continue;
+            }
+            "resources/templates/list" => json!({
+                "resourceTemplates": spec.get("templates").cloned().unwrap_or_else(|| json!([]))
+            }),
+            "prompts/get" => {
+                let name = message["params"]["name"].as_str().unwrap();
+                event(&format!("prompts/get {name}"));
+                if mode == "extras-die" {
+                    return;
+                }
+                if mode == "extras-server-error" {
+                    println!(
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"private server failure text"}})
+                    );
+                    continue;
+                }
+                if !owns_prompt(&spec, name) {
+                    println!(
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unknown prompt"}})
+                    );
+                    continue;
+                }
+                let args = message["params"]
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                json!({"messages":[{"role":"user","content":{
+                    "type":"text","text":format!("{name} {args}")}}]})
+            }
+            "resources/read" => {
+                let uri = message["params"]["uri"].as_str().unwrap();
+                event(&format!("resources/read {uri}"));
+                if !owns_uri(&spec, uri) {
+                    println!(
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"unknown resource"}})
+                    );
+                    continue;
+                }
+                json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":format!("read {uri}")}]})
+            }
             "tools/list" if mode == "heavy-pages" || mode == "large-pages" => {
                 let page = message["params"]["cursor"]
                     .as_str()

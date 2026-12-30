@@ -1,7 +1,7 @@
 use super::{Schema, config_error, valid_name};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -243,10 +243,16 @@ impl Extras {
     }
 }
 
+#[cfg(test)]
 fn extras(prompts: &[&str], resources: &[&str], templates: &[&str]) -> Extras {
     let map = |keys: &[&str]| {
         keys.iter()
-            .map(|key| ((*key).to_owned(), Schema::from(Value::Object(Map::new()))))
+            .map(|key| {
+                (
+                    (*key).to_owned(),
+                    Schema::from(Value::Object(serde_json::Map::new())),
+                )
+            })
             .collect::<BTreeMap<_, _>>()
     };
     Extras {
