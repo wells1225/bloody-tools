@@ -105,6 +105,62 @@ fn rules_in_another_listed_project_count() {
     assert!(!moved(user, "github"), "{user}");
 }
 
+#[cfg(windows)]
+fn an_unchecked_network_project_blocks_only_shared_servers() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("work").canonicalize().unwrap();
+    // The NUL keeps even a broken build from making a real network request.
+    for remote in [
+        "\\\\brisk-check.invalid\\share\\project\0",
+        "//wsl.localhost/distro/project\0",
+        "\\\\?\\UNC\\brisk-check.invalid\\share\\project\0",
+    ] {
+        write_claude(
+            &sandbox,
+            &json!({
+                "mcpServers": {"shared": server()},
+                "projects": {
+                    (remote): {},
+                    (root.to_str().unwrap()): {"mcpServers": {"local": server()}}
+                }
+            }),
+        );
+        write_codex(
+            &sandbox,
+            &format!(
+                "[mcp_servers.shared]\ncommand = {}\n[projects.{}]\ntrust_level = \"trusted\"\n",
+                json!(exe_path()),
+                json!(remote)
+            ),
+        );
+        let report = switch(&sandbox);
+        for client in ["Claude Code", "Codex"] {
+            let shared = place(&report, client, "all projects");
+            assert_eq!(shared["move"], json!([]), "{shared}");
+            assert!(
+                shared["blocked"]
+                    .as_str()
+                    .is_some_and(|why| why.contains("network")),
+                "{shared}"
+            );
+        }
+        assert!(moved(
+            place(&report, "Claude Code", "this project"),
+            "local"
+        ));
+        assert!(!report.to_string().contains("brisk-check.invalid"));
+    }
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"shared": server()}, "projects": {(root.to_str().unwrap()): {}}}),
+    );
+    let report = switch(&sandbox);
+    assert!(moved(
+        place(&report, "Claude Code", "all projects"),
+        "shared"
+    ));
+}
+
 fn codex_hooks_that_name_the_server_keep_it() {
     let sandbox = Sandbox::new();
     write_codex(
@@ -213,6 +269,8 @@ fn other_servers_still_move() {
 pub fn run() {
     an_agent_file_that_names_the_server_keeps_it();
     rules_in_another_listed_project_count();
+    #[cfg(windows)]
+    an_unchecked_network_project_blocks_only_shared_servers();
     codex_hooks_that_name_the_server_keep_it();
     a_project_file_with_the_same_name_keeps_it();
     a_project_file_with_its_own_brisk_blocks_the_place();
