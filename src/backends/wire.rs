@@ -1,4 +1,7 @@
-use super::{SchemaBudget, Server, client::Request, valid_tool, validate_response};
+use super::{
+    SchemaBudget, Server, client::Request, valid_tool, validate_prompt, validate_read,
+    validate_response,
+};
 use crate::{
     Error, MAX_FRAME, Result, VERSION,
     workspace::{Line, line},
@@ -455,6 +458,24 @@ impl Peer {
                     .exchange("tools/call", params)
                     .map_err(Error::uncertain)?;
                 validate_response(&result).map_err(Error::uncertain)?;
+                Ok(result)
+            }
+            Request::Prompt(name, args) => {
+                self.verify_tools()?;
+                let mut params = json!({"name": name});
+                params["arguments"] = Value::Object(args);
+                let result = self
+                    .exchange("prompts/get", params)
+                    .map_err(Error::uncertain)?;
+                validate_prompt(&result).map_err(Error::uncertain)?;
+                Ok(result)
+            }
+            Request::Read(uri) => {
+                self.verify_tools()?;
+                let result = self
+                    .exchange("resources/read", json!({"uri": uri}))
+                    .map_err(Error::uncertain)?;
+                validate_read(&result).map_err(Error::uncertain)?;
                 Ok(result)
             }
         }

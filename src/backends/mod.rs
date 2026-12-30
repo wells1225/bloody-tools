@@ -642,8 +642,12 @@ impl Backends {
                 "Provide toolId and a one-line reason for the Gateway",
             ));
         }
+        self.deliver(root, alias, Request::Call(tool.into(), args))
+    }
+
+    fn deliver(&self, root: &Path, alias: &str, request: Request) -> Result<Value> {
+        let server = &self.servers[alias];
         let mut live = self.live.borrow_mut();
-        let request = Request::Call(tool.into(), args);
         let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
             let entry = live.remove(i);
             match entry.1.request(request) {
@@ -672,6 +676,68 @@ impl Backends {
         }
         outcome
     }
+
+    pub fn offers_prompts(&self) -> bool {
+        self.servers
+            .values()
+            .any(|server| !server.offered.prompts.is_empty())
+    }
+
+    pub fn offers_resources(&self) -> bool {
+        self.servers.values().any(|server| {
+            !server.offered.resources.is_empty() || !server.offered.templates.is_empty()
+        })
+    }
+
+    pub fn prompts(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers.iter().flat_map(|(alias, server)| {
+            server.offered.prompts.iter().map(move |(name, prompt)| {
+                let mut out = prompt.value();
+                out["name"] = format!("{alias}__{name}").into();
+                out
+            })
+        })
+    }
+
+    pub fn resources(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers
+            .values()
+            .flat_map(|server| server.offered.resources.values().map(Schema::value))
+    }
+
+    pub fn templates(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers
+            .values()
+            .flat_map(|server| server.offered.templates.values().map(Schema::value))
+    }
+
+    pub fn prompt(&self, root: &Path, name: &str, args: Map<String, Value>) -> Result<Value> {
+        let (alias, prompt) = name
+            .split_once("__")
+            .filter(|(alias, prompt)| {
+                self.servers
+                    .get(*alias)
+                    .is_some_and(|server| server.offered.prompts.contains_key(*prompt))
+            })
+            .ok_or_else(|| Error::new("unknown_prompt", "Unknown prompt"))?;
+        self.deliver(root, alias, Request::Prompt(prompt.to_owned(), args))
+    }
+
+    pub fn read(&self, root: &Path, uri: &str) -> Result<Value> {
+        let alias = self
+            .servers
+            .iter()
+            .filter_map(|(alias, server)| {
+                server
+                    .offered
+                    .owns(uri)
+                    .map(|score| (alias.as_str(), score))
+            })
+            .max_by_key(|&(_, score)| score)
+            .map(|(alias, _)| alias)
+            .ok_or_else(|| Error::new("not_found", "Resource not found"))?;
+        self.deliver(root, alias, Request::Read(uri.to_owned()))
+    }
 }
 
 pub(crate) fn as_rpc(result: Value) -> Value {
@@ -684,12 +750,30 @@ pub(crate) fn as_rpc(result: Value) -> Value {
     response
 }
 
-fn validate_response(result: &Value) -> Result<()> {
-    if !result["content"].is_array() || result.get("isError").is_some_and(|x| !x.is_boolean()) {
-        return Err(Error::new("backend", "Invalid MCP tool response"));
-    }
+fn check_size(result: &Value) -> Result<()> {
     if encoded_len(result) > MAX_FRAME - 2048 {
         return Err(Error::limit("Backend response exceeds the frame budget"));
     }
     Ok(())
+}
+
+fn validate_response(result: &Value) -> Result<()> {
+    if !result["content"].is_array() || result.get("isError").is_some_and(|x| !x.is_boolean()) {
+        return Err(Error::new("backend", "Invalid MCP tool response"));
+    }
+    check_size(result)
+}
+
+fn validate_prompt(result: &Value) -> Result<()> {
+    if !result["messages"].is_array() {
+        return Err(Error::new("backend", "Invalid MCP prompt response"));
+    }
+    check_size(result)
+}
+
+fn validate_read(result: &Value) -> Result<()> {
+    if !result["contents"].is_array() {
+        return Err(Error::new("backend", "Invalid MCP resource response"));
+    }
+    check_size(result)
 }
