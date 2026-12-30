@@ -1,12 +1,12 @@
 /// Entrypoint, MCP catalog, strict argument decoding, CLI handling, and stdio loop for brisk-git.
-/// Part 1: 8 read-only Git tools on the shared brisk_mcp_stdio loop.
+/// 9 read-only Git tools on the shared brisk_mcp_stdio loop.
 namespace brisk_git
 
 pub const SERVER_NAME: str = "brisk-git"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
 
-priv const USAGE: str = "Usage: brisk-git [--transport stdio] [--version]"
+priv const USAGE: str = "Usage: brisk-git [--repository PATH] [--transport stdio] [--version]"
 
 priv const SCHEMA_STATUS: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"}},\"required\":[\"repo_path\"],\"type\":\"object\"}"
 
@@ -84,8 +84,14 @@ priv fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
         mcp.Schema.parse(SCHEMA_BRANCH)?,
     ).with_annotations(read_only_annotations())
 
+    let t9 = mcp.Tool.new(
+        "git_remote",
+        "Lists the repository's remotes with their fetch and push URLs, like `git remote -v`. Credentials embedded in a URL's userinfo, query values or fragment are shown as <redacted>; path segments are shown as configured",
+        mcp.Schema.parse(SCHEMA_STATUS)?,
+    ).with_annotations(read_only_annotations())
+
     mcp.Catalog.new(mcp.Catalog.Spec {
-        tools: [move t1, move t2, move t3, move t4, move t5, move t6, move t7, move t8],
+        tools: [move t1, move t2, move t3, move t4, move t5, move t6, move t7, move t8, move t9],
         resources: .Disabled,
     })?
 }
@@ -528,10 +534,14 @@ priv fn parse_args_object(raw: str, tool_name: str) -> ParsedCallArgs fails { Ba
 }
 
 priv fn make_tool_error(message: str) -> mcp.Tool.Result {
-    mcp.Tool.Result.error(filter_error_text(message))
+    mcp.Tool.Result.error(redact_urls_in(message))
 }
 
-priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn make_git_error(path: str, message: str, git_text: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    mcp.Tool.Result.error(git_error_text(path, GitErr { message: message.clone(), git_text: git_text.clone() }))
+}
+
+priv fn handle_tool_call(allowed: Option<AllowedRepo>, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let parsed_opt: Option<ParsedCallArgs> = try {
         Option.Some(parse_args_object(call.arguments_raw, call.name)?)
     } catch {
@@ -540,8 +550,13 @@ priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys
     let .Some(args) = move parsed_opt else {
         return make_tool_error("Invalid arguments")
     }
-    let .Some(repo_path) = move args.repo_path else {
+    let .Some(given_path) = move args.repo_path else {
         return make_tool_error("Missing required argument: repo_path")
+    }
+    let repo_path = try {
+        check_repo_path(allowed, given_path)?
+    } catch {
+        GitErr { message, .. } => return make_tool_error(message),
     }
 
     if call.name == "git_diff_summary" {
@@ -555,7 +570,7 @@ priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys
         let json_opt: Option<str> = try {
             Option.Some(cmd_git_diff_summary(repo_path, scope, target)?)
         } catch {
-            GitErr { message } => return make_tool_error(message),
+            GitErr { message, git_text } => return make_git_error(repo_path, message, git_text),
         }
         let .Some(json_text) = move json_opt else {
             return make_tool_error("Internal error")
@@ -596,11 +611,13 @@ priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys
                 return make_tool_error("Missing required argument: branch_type")
             }
             Option.Some(cmd_git_branch(repo_path, branch_type, args.contains, args.not_contains)?)
+        } else if call.name == "git_remote" {
+            Option.Some(cmd_git_remote(repo_path)?)
         } else {
             return make_tool_error("Unknown tool: ${call.name}")
         }
     } catch {
-        GitErr { message } => return make_tool_error(message),
+        GitErr { message, git_text } => return make_git_error(repo_path, message, git_text),
     }
     let .Some(text) = move text_opt else {
         return make_tool_error("Internal error")
@@ -616,7 +633,7 @@ priv fn handle_tool_call(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys
 
 priv enum CliAction {
     Version,
-    Run,
+    Run { repository: Option<str> },
     Error { message: str },
 }
 
@@ -635,19 +652,27 @@ priv fn validate_transport(val: str) -> Option<str> {
 priv fn parse_cli_args(args: [str]) -> CliAction {
     let show_version = false
     let seen_transport = false
+    let repository: Option<str> = .None
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
-        // Refuse --repository / -r immediately at start; never start and ignore confinement.
-        if arg == "--repository"
-            || arg.starts_with("--repository=")
-            || arg == "-r"
-            || arg.starts_with("-r=")
-            || (arg.starts_with("-r") && arg.len() > 2u64)
-        {
-            return .Error {
-                message: "--repository is not implemented yet in brisk-git; refusing to start without repository confinement.",
+        if arg == "--repository" || arg == "-r" || arg.starts_with("--repository=") {
+            if repository is .Some(_) {
+                return .Error { message: "Repeated option '--repository'. ${USAGE}" }
             }
+            let joined = arg.starts_with("--repository=")
+            let value = if joined {
+                arg[13u64..arg.len()].clone()
+            } else if i + 1u64 < args.len() {
+                args[i + 1u64].clone()
+            } else {
+                ""
+            }
+            if value.is_empty() {
+                return .Error { message: "--repository needs a path. ${USAGE}" }
+            }
+            repository = .Some(move value)
+            i = i + (if joined { 1u64 } else { 2u64 })
         } else if arg == "--version" || arg == "-V" {
             if show_version {
                 return .Error { message: "Repeated option '${arg}'. ${USAGE}" }
@@ -675,25 +700,38 @@ priv fn parse_cli_args(args: [str]) -> CliAction {
         }
     }
     if show_version {
-        if seen_transport {
-            return .Error { message: "'--version' cannot be combined with '--transport'. ${USAGE}" }
+        if seen_transport || repository is .Some(_) {
+            let other = if seen_transport { "--transport" } else { "--repository" }
+            return .Error { message: "'--version' cannot be combined with '${other}'. ${USAGE}" }
         }
         return .Version
     }
-    .Run
+    .Run { repository: move repository }
+}
+
+/// Print one line that says why the server does not start.
+priv fn refuse_start(message: str) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Process } {
+    brisk_mcp_stdio.fail_stderr(redact_urls_in(message).replace("\n", " ").replace("\r", " "), 1u8)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Threads, std.sys.Process, std.sys.Fs } {
     let args = std.os.args()
-    match parse_cli_args(args.view_of()) {
+    let allowed: Option<AllowedRepo> = match parse_cli_args(args.view_of()) {
         .Version => {
             brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-git ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            return brisk_mcp_stdio.fail_stderr(message, 1u8)
+            return refuse_start(message)
         }
-        .Run => {}
+        .Run { repository } => match repository {
+            .None => .None,
+            .Some(path) => try {
+                .Some(find_allowed_repo(path)?)
+            } catch {
+                GitErr { message, .. } => return refuse_start(message),
+            },
+        },
     }
 
     let catalog_opt: Option<mcp.Catalog> = try {
@@ -715,7 +753,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
             .Done { code } => break code,
             .Event { event } => {
                 if event is .CallTool { call } {
-                    let result = handle_tool_call(call)
+                    let result = handle_tool_call(allowed, call)
                     let _ = lp.reply_tool(call.id, move result)
                 }
                 if lp.finish_event([]) is .Some(code) {

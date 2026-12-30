@@ -92,6 +92,12 @@ def main() -> int:
             pkg.write_archive(out, files, ext)
 
             archived = pkg.read_archive(out)
+            for name in ("bfzf", "brisk-yaml", "brisk-markdown"):
+                assert archived[f"blood/{name}{ext}"] == f"built-{name}-{system}".encode()
+                assert b"Anomaly" in archived[f"blood/upstream/{name}/NOTICES.txt"]
+            assert b"Copyright (c) 2026 Anomaly" in archived["blood/upstream/bfzf/LICENSE"]
+            assert archived["blood/upstream/brisk-yaml/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
+            assert archived["blood/upstream/brisk-markdown/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
             # Every own tool is packaged with LICENSE, NOTICES.txt, and listed in blood/SHA256SUMS
             blood_sums = pkg.parse_checksums(
                 Path(td / f"sums_{system}")
@@ -124,12 +130,16 @@ def main() -> int:
                 assert modes["blood/SHA256SUMS"] == 0o644
 
         # 2. Verify tampered checksum is rejected
-        (own_dir / "windows-x64" / "brisk-memory.exe").write_bytes(b"tampered")
-        try:
-            pkg.own_tools(own_dir, "windows-x64", ".exe")
-            raise AssertionError("Expected checksum mismatch error")
-        except ValueError as exc:
-            assert "checksum" in str(exc).lower()
+        for name in ("brisk-memory", "bfzf", "brisk-yaml", "brisk-markdown"):
+            binary = own_dir / "windows-x64" / f"{name}.exe"
+            original = binary.read_bytes()
+            binary.write_bytes(b"tampered")
+            try:
+                pkg.own_tools(own_dir, "windows-x64", ".exe")
+                raise AssertionError(f"Expected checksum failure for {binary.name}")
+            except ValueError as exc:
+                assert "checksum" in str(exc).lower() and binary.name in str(exc)
+            binary.write_bytes(original)
 
         # 3. Verify assert_no_forbidden explicitly blocks brisk-memory-lock-test and brisk-git
         for forbidden in ("blood/brisk-memory-lock-test", "blood/brisk-git.exe"):

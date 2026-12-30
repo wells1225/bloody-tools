@@ -1,0 +1,481 @@
+/// What a git directory named by a call may hold with `--repository`. Such a folder can be ordinary
+/// tracked files, so its links, settings, and object stores are read before any `git` starts.
+namespace brisk_git
+
+const SMALL_FILE: u64 = 1_048_576u64
+
+/// The most files and folders one call looks through, over every git directory and object store it
+/// leads to. Such folders may lie inside each other, and each look at an entry counts.
+const MAX_ENTRIES: u64 = 100_000u64
+
+/// The most object stores one git directory may use, and the most lines that name them, repeated ones
+/// included.
+const MAX_STORES: u64 = 32u64
+
+/// The most bytes the keys of one configuration file may take together.
+const MAX_KEY_BYTES: u64 = 4_194_304u64
+
+// --- Reading git's configuration ---
+
+/// The characters git skips as white space.
+priv fn is_config_space(c: u8) -> bool {
+    c == 32u8 || (c >= 9u8 && c <= 10u8) || c == 13u8
+}
+
+priv fn is_config_name_byte(c: u8) -> bool {
+    is_ascii_alnum(c) || c == 45u8
+}
+
+priv fn text_of(move bytes: std.bytes.Bytes) -> Option<str> {
+    try {
+        Option.Some(std.bytes.Bytes.into_str(move bytes)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+/// The section after a `[` at `at`, as the start of a key, and `at` moved behind its `]`.
+priv fn read_section(b: [u8], mut at: u64) -> Option<str> {
+    let name = std.bytes.Bytes.with_capacity(32u64)
+    // The text ends in a line break, which ends every loop here.
+    while is_config_name_byte(b[at]) || b[at] == 46u8 {
+        name.push_byte(ascii_lower_byte(b[at]))
+        at = at + 1u64
+    }
+    if name.len() == 0u64 {
+        return Option.None
+    }
+    if is_config_space(b[at]) {
+        while is_config_space(b[at]) {
+            if b[at] == 10u8 {
+                return Option.None
+            }
+            at = at + 1u64
+        }
+        if b[at] != 34u8 {
+            return Option.None
+        }
+        at = at + 1u64
+        name.push_byte(46u8)
+        while b[at] != 34u8 {
+            if b[at] == 92u8 {
+                at = at + 1u64
+            }
+            if b[at] == 10u8 {
+                return Option.None
+            }
+            name.push_byte(b[at])
+            at = at + 1u64
+        }
+        at = at + 1u64
+    }
+    if b[at] != 93u8 {
+        return Option.None
+    }
+    at = at + 1u64
+    text_of(move name)
+}
+
+/// The value after a `=`, and `at` moved to the end of its line.
+priv fn read_value(b: [u8], mut at: u64) -> Option<str> {
+    let value = std.bytes.Bytes.with_capacity(64u64)
+    let is_quoted = false
+    // The length without the white space that ends the value so far.
+    let kept = 0u64
+    loop {
+        let c = b[at]
+        if c == 10u8 {
+            if is_quoted {
+                return Option.None
+            }
+            break
+        }
+        at = at + 1u64
+        if !is_quoted && is_config_space(c) {
+            if value.len() > 0u64 {
+                value.push_byte(c)
+            }
+            continue
+        }
+        if !is_quoted && (c == 35u8 || c == 59u8) {
+            at = std.bytes.find_byte(b, at, b.len(), 10u8)
+            break
+        }
+        if c == 34u8 {
+            is_quoted = !is_quoted
+        } else if c == 92u8 {
+            let escaped = b[at]
+            at = at + 1u64
+            if escaped == 34u8 || escaped == 92u8 {
+                value.push_byte(escaped)
+            } else if escaped == 110u8 {
+                value.push_byte(10u8)
+            } else if escaped == 116u8 {
+                value.push_byte(9u8)
+            } else if escaped == 98u8 {
+                value.push_byte(8u8)
+            } else {
+                // Also a value that goes on in the next line.
+                return Option.None
+            }
+        } else {
+            value.push_byte(c)
+        }
+        kept = value.len()
+    }
+    value.truncate(kept)
+    text_of(move value)
+}
+
+/// The settings in `text`, read by git's own rules. None for anything git refuses, and for a value
+/// over more than one line.
+priv fn parse_config(text: str) -> Option<Vec<ConfigEntry>> {
+    let ended = "${text.replace("\r\n", "\n")}\n"
+    let b = std.bytes.of_str(ended)
+    let out: Vec<ConfigEntry> = []
+    let section = ""
+    let key_bytes = 0u64
+    let at = 0u64
+    while at < b.len() {
+        let c = b[at]
+        if is_config_space(c) {
+            at = at + 1u64
+        } else if c == 35u8 || c == 59u8 {
+            at = std.bytes.find_byte(b, at, b.len(), 10u8)
+        } else if c == 91u8 {
+            at = at + 1u64
+            section = read_section(b, mut at)?
+        } else {
+            if section.is_empty() || !is_ascii_alpha(c) {
+                return Option.None
+            }
+            let name_bytes = std.bytes.Bytes.with_capacity(32u64)
+            while is_config_name_byte(b[at]) {
+                name_bytes.push_byte(ascii_lower_byte(b[at]))
+                at = at + 1u64
+            }
+            let name = text_of(move name_bytes)?
+            while b[at] == 32u8 || b[at] == 9u8 {
+                at = at + 1u64
+            }
+            let value = ""
+            if b[at] == 61u8 {
+                at = at + 1u64
+                value = read_value(b, mut at)?
+            } else if b[at] != 10u8 {
+                return Option.None
+            }
+            // Each key repeats the section, so a long one with many settings would fill the memory.
+            key_bytes = key_bytes + section.len() + name.len()
+            if key_bytes > MAX_KEY_BYTES {
+                return Option.None
+            }
+            out.push(ConfigEntry { key: "${section}.${name}", value: move value })
+        }
+    }
+    Option.Some(move out)
+}
+
+/// Whether an ordinary bare repository can have this setting, and it makes none of the nine tools
+/// start a program, contact a remote, or read another place. Everything unknown is a no.
+priv fn is_harmless_setting(entry: ConfigEntry) -> bool {
+    if entry.key == "extensions.refstorage" {
+        // Any other value can name a folder.
+        return entry.value == "files"
+    }
+    if remote_name(entry.key) is .Some(name) {
+        // Not `promisor` and `vcs`: git fetches from the address, or starts a helper.
+        let last = entry.key[(name.len() + 8u64)..entry.key.len()]
+        for known in [
+            "fetch", "followremotehead", "mirror", "prune", "prunetags", "push", "pushurl",
+            "skipdefaultupdate", "skipfetchall", "tagopt", "url",
+        ] {
+            if last == known {
+                return true
+            }
+        }
+        return false
+    }
+    for section in [
+        "branch.", "gc.", "http.", "init.", "maintenance.", "pack.", "receive.", "repack.", "transfer.",
+        "uploadpack.", "url.", "user.",
+    ] {
+        if entry.key.starts_with(section) {
+            return true
+        }
+    }
+    for known in [
+        "core.abbrev", "core.autocrlf", "core.bare", "core.compression", "core.eol", "core.filemode",
+        "core.hidedotfiles", "core.ignorecase", "core.logallrefupdates", "core.longpaths",
+        "core.precomposeunicode", "core.protecthfs", "core.protectntfs", "core.quotepath",
+        "core.repositoryformatversion", "core.safecrlf", "core.sharedrepository", "core.sparsecheckout",
+        "core.sparsecheckoutcone", "core.symlinks", "extensions.noop", "extensions.objectformat",
+        "extensions.worktreeconfig",
+    ] {
+        if entry.key == known {
+            return true
+        }
+    }
+    false
+}
+
+// --- Checks on the disk ---
+
+/// Who can have written a folder inside the root.
+priv enum Origin {
+    /// It is the root, and the owner named it as a bare repository. The folder of an ordinary
+    /// repository holds what a clone checked out.
+    Root,
+    /// It is a `.git` folder or lies in one, and in no working tree that was put in there. Git
+    /// never checks such a path out, in any letter case.
+    DotGit,
+    /// It can have come with a clone.
+    Tracked,
+}
+
+/// Whether there is surely nothing at `path`, not even a link.
+priv fn is_missing(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind == .NotFound,
+    }
+}
+
+/// Whether `dir` holds a `.git` file or folder, as the top of a working tree does, or cannot tell.
+priv fn may_hold_dot_git(dir: str) -> bool needs { std.sys.Fs } {
+    !is_missing(path_join(dir, ".git"))
+}
+
+priv fn origin_of(root: AllowedRepo, dir: str) -> Origin needs { std.sys.Fs } {
+    let cur = dir.clone()
+    loop {
+        if folder_id_at(cur) is .Some(id) {
+            if same_id(id, root.id) {
+                return if root.is_bare && cur == dir { Origin.Root } else { Origin.Tracked }
+            }
+        }
+        if ascii_eq_ignore_case(path_basename(cur), ".git") {
+            return Origin.DotGit
+        }
+        if may_hold_dot_git(cur) {
+            return Origin.Tracked
+        }
+        let up = path_parent(cur)
+        if up == cur {
+            return Origin.Tracked
+        }
+        cur = up
+    }
+}
+
+priv enum SmallFile {
+    Missing,
+    /// Outside, too long, no plain text, or not readable.
+    Refused,
+    Text { text: str },
+}
+
+priv fn read_small_file(root: AllowedRepo, path: str) -> SmallFile needs { std.sys.Fs } {
+    let .Some(resolved) = resolve_inside(root, path) else {
+        return SmallFile.Refused
+    }
+    let bytes = try {
+        let st = std.sys.Fs.lstat(resolved)?
+        if st.kind != .File || st.len > SMALL_FILE {
+            return SmallFile.Refused
+        }
+        std.sys.Fs.read(resolved)?
+    } catch {
+        std.sys.IoError { kind, .. } => return if kind == .NotFound { SmallFile.Missing } else { SmallFile.Refused },
+    }
+    match text_of(std.bytes.Bytes.from_vec(move bytes)) {
+        .Some(text) => if path_has_nul(text) { SmallFile.Refused } else { SmallFile.Text { text: text } },
+        .None => SmallFile.Refused,
+    }
+}
+
+/// Whether a `..` in `path` comes after a name. Git, and Windows, apply such a `..` to the text in
+/// one place and after following a link in another, so it can name two folders.
+priv fn has_late_dotdot(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    let after_name = path_is_abs(path) || is_win_rooted_without_drive(path)
+    let from = 0u64
+    let i = 0u64
+    while i <= b.len() {
+        if i == b.len() || is_sep(b[i]) {
+            let part = path[from..i]
+            if part == ".." {
+                if after_name {
+                    return true
+                }
+            } else if !part.is_empty() && part != "." {
+                after_name = true
+            }
+            from = i + 1u64
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// The folder that `written`, found in one of git's files, names from the resolved folder `base`,
+/// if it is inside the root.
+priv fn resolve_written(root: AllowedRepo, base: str, written: str) -> Option<str> needs { std.sys.Fs } {
+    if has_late_dotdot(written) {
+        return Option.None
+    }
+    if is_win_rooted_without_drive(written) {
+        let drive = extract_win_drive_prefix(base)?
+        return resolve_inside(root, "${drive}${written}")
+    }
+    resolve_inside(root, path_join(base, written))
+}
+
+/// Whether `dir` holds only files and folders at every depth: no link, nothing unreadable, and no
+/// more than `budget` of them. They are taken off `budget`.
+priv fn holds_no_link(dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
+    let todo: Vec<str> = [dir.clone()]
+    let next = 0u64
+    while next < todo.len() {
+        let at = todo[next].clone()
+        next = next + 1u64
+        let listing = try { std.sys.Fs.list_lossless(at)? } catch { std.sys.IoError { .. } => return false, }
+        if !listing.invalid.is_empty() || listing.entries.len() > budget {
+            return false
+        }
+        budget = budget - listing.entries.len()
+        for entry in listing.entries {
+            if entry.kind == .Dir {
+                todo.push(path_join(at, entry.name))
+            } else if entry.kind != .File {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Whether the main parts of the git directory `dir`, where they are links, lead inside the root.
+priv fn keeps_main_parts_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs } {
+    for part in ["HEAD", "config", "config.worktree", "index", "packed-refs", "refs", "info", "objects", "objects/info", "objects/pack"] {
+        if resolve_inside(root, path_join(dir, part)) is .None {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the settings in `dir`, which git reads for the git directory `git_dir`, keep git inside
+/// the root. Those that can be tracked may hold nothing but harmless ones: a work tree, even
+/// one inside, would make git read what a tracked `index` lists and run a tracked hook.
+priv fn has_safe_settings(root: AllowedRepo, git_dir: str, dir: str, is_tracked: bool) -> bool needs { std.sys.Fs } {
+    for name in ["config", "config.worktree"] {
+        let text = match read_small_file(root, path_join(dir, name)) {
+            .Missing => continue,
+            .Refused => return false,
+            .Text { text } => text.clone(),
+        }
+        let .Some(entries) = parse_config(text) else {
+            return false
+        }
+        for entry in entries {
+            if entry.key.starts_with("include.") || entry.key.starts_with("includeif.") {
+                return false
+            }
+            if is_tracked && !is_harmless_setting(entry) {
+                return false
+            }
+            if entry.key == "core.worktree" {
+                let .Some(worktree) = resolve_written(root, git_dir, entry.value) else {
+                    return false
+                }
+                if !can_be_listed(path_parent(worktree)) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The object stores that the store `dir` borrows from, or None when one is outside the root or
+/// cannot be read as git reads it, or when there are too many. `lines` counts them over all stores.
+priv fn borrowed_stores(root: AllowedRepo, dir: str, mut lines: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in ["alternates", "http-alternates"] {
+        let text = match read_small_file(root, path_join(path_join(dir, "info"), name)) {
+            .Missing => continue,
+            .Refused => return Option.None,
+            .Text { text } => text.clone(),
+        }
+        for line in split_lines(text) {
+            if line.is_empty() || line.starts_with("#") {
+                continue
+            }
+            // Before the path is looked up, which takes far longer than reading the line.
+            if lines == MAX_STORES {
+                return Option.None
+            }
+            lines = lines + 1u64
+            // Git reads a line that starts with a quote as an escaped path.
+            if name == "http-alternates" || line.starts_with("\"") {
+                return Option.None
+            }
+            out.push(resolve_written(root, dir, line)?)
+        }
+    }
+    Option.Some(move out)
+}
+
+/// Whether every object store git reads for the git directory `dir` is inside the root, also those
+/// that a borrowed store borrows from.
+priv fn keeps_stores_inside(root: AllowedRepo, dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
+    let .Some(own) = resolve_inside(root, path_join(dir, "objects")) else {
+        return false
+    }
+    let stores: Vec<str> = [own]
+    let lines = 0u64
+    let next = 0u64
+    while next < stores.len() {
+        let store = stores[next].clone()
+        next = next + 1u64
+        if is_missing(store) {
+            // Git passes over it, and each further look at a deep path takes long.
+            continue
+        }
+        // The first is a part of `dir`, which is checked as a whole.
+        if next > 1u64 && origin_of(root, store) is .Tracked && !holds_no_link(store, mut budget) {
+            return false
+        }
+        let .Some(borrowed) = borrowed_stores(root, store, mut lines) else {
+            return false
+        }
+        for found in borrowed {
+            if !stores.contains(found) {
+                stores.push(found.clone())
+            }
+        }
+        if stores.len() > MAX_STORES {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether git stays inside the root when it reads `dir` for the git directory `git_dir`: that
+/// folder itself, or the one with its shared data. Both are resolved and inside. The `HEAD` and
+/// `index` of a `git_dir` that can be tracked must not meet settings such a folder may not have,
+/// so its shared data gets the same checks, wherever it is.
+priv fn is_safe_git_dir(root: AllowedRepo, git_dir: str, dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
+    let is_tracked = match origin_of(root, dir) {
+        .Root => return true,
+        .DotGit => dir != git_dir && origin_of(root, git_dir) is .Tracked,
+        .Tracked => true,
+    }
+    if !has_safe_settings(root, git_dir, dir, is_tracked) || !keeps_stores_inside(root, dir, mut budget) {
+        return false
+    }
+    if is_tracked { holds_no_link(dir, mut budget) } else { keeps_main_parts_inside(root, dir) }
+}

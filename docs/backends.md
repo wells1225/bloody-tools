@@ -2,7 +2,7 @@
 
 Use a catalog when a specialist already implements a workflow, such as desktop approvals or repository reviews. Brisk reads cached descriptions locally. Setup probes, indexing, and calls start the configured programs. An idle native session needs no Node, Python, or backend process.
 
-[Run `brisk setup`](setup.md) to import existing client entries. Follow the manual steps below to configure a new server or set advanced options.
+Use [`brisk switch`](switch.md) to move existing Claude Code or Codex servers into Brisk. Use [`brisk setup`](setup.md) to choose individual tools and print connection commands. Follow the manual steps below to configure a new server or set advanced options.
 
 ## Prepare a trusted manifest
 

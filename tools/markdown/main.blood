@@ -1,0 +1,156 @@
+namespace brisk_markdown
+
+priv const MAX_INPUT: u64 = 1_048_576
+priv const MAX_OUTPUT: u64 = 131_072
+
+priv enum Request {
+    Outline { max_level: u64 }
+    Index(u64)
+    Heading(str)
+}
+
+priv fn parse_args(args: [str]) -> Option<Request> {
+    if args.len == 1 && args[0] == "outline" { return .Some(.Outline(6)) }
+    if args.len != 3 { return .None }
+    if args[0] == "section" && args[1] == "--heading" {
+        return .Some(.Heading(std.text.trim(args[2])))
+    }
+    if args[2].starts_with("+") { return .None }
+    let n = try { std.num.parse_u64(args[2])? } catch {
+        std.Malformed | std.Overflow => return .None,
+    }
+    if args[0] == "outline" && args[1] == "--max-level" && n >= 1 && n <= 6 {
+        return .Some(.Outline(n))
+    }
+    if args[0] == "section" && args[1] == "--index" { return .Some(.Index(n)) }
+    .None
+}
+
+@derive(Copy)
+priv struct Position {
+    line: u64 = 1
+    offset: u64 = 0
+}
+
+priv fn Position.take_line_end(mut pos: Position, src: [u8]) -> u64 {
+    let end = std.bytes.find_byte2(src, pos.offset, src.len, '\r', '\n')
+    pos.offset = end
+    if pos.offset < src.len && src[pos.offset] == '\r' { pos.offset += 1 }
+    if pos.offset < src.len && src[pos.offset] == '\n' { pos.offset += 1 }
+    pos.line += 1
+    end
+}
+
+priv fn front_matter_end(doc: str) -> Position {
+    let pos = Position {}
+    if !doc.starts_with("---") { return pos }
+    let first = pos.take_line_end(doc)
+    if std.text.trim_end(doc[0..first]) != "---" { return Position {} }
+    while pos.offset < doc.len {
+        let start = pos.offset
+        let end = pos.take_line_end(doc)
+        let line = std.text.trim_end(doc[start..end])
+        if line == "---" || line == "..." { return pos }
+    }
+    Position {}
+}
+
+priv struct Heading {
+    level: u64
+    title: str
+    start: Position
+}
+
+priv fn headings(doc: str) -> (Vec<Heading>, Position) {
+    let next = front_matter_end(doc)
+    let base = next.offset
+    let items: Vec<Heading> = []
+    let depth: u64 = 0
+    md.parse_events(doc[base..doc.len], .CommonMark) { batch, mut _ =>
+        for i in 0..batch.events.len() {
+            match batch.events[i] {
+                .Quote(count) => depth += count,
+                .Item { position: .First, .. } => depth += 1,
+                .EndList { count, .. } | .EndQuote(count) => depth -= count,
+                .Heading { level, text } => {
+                    if depth != 0 { continue }
+                    // The block span starts after indentation. Keep the whole line for slicing.
+                    let marker = base + batch.sources[i].start
+                    let start = next
+                    while next.offset <= marker && next.offset < doc.len {
+                        start = next
+                        let _ = next.take_line_end(doc)
+                    }
+                    let title = std.text.from_utf8_lossy(text.slice(batch.text))
+                    if title.contains("\n") { title = std.text.replace(title, "\n", " ") }
+                    if title.contains("\t") { title = std.text.replace(title, "\t", " ") }
+                    items.push(Heading { level, title, start })
+                },
+                _ => {},
+            }
+        }
+    }
+    while next.offset < doc.len { let _ = next.take_line_end(doc) }
+    (move items, next)
+}
+
+priv fn section_end(items: [Heading], index: u64, eof: Position) -> Position {
+    let level = items[index].level
+    let next = index + 1
+    while next < items.len && items[next].level > level { next += 1 }
+    if next < items.len { items[next].start } else { eof }
+}
+
+priv fn execute() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let .Some(request) = parse_args(args) else { return 2 }
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut input, MAX_INPUT + 1 - input.len())? > 0 {
+        if input.len() > MAX_INPUT { return 5 }
+    }
+    let doc = input.into_str()?
+    if doc.contains("\x00") { return 2 }
+
+    let (items, eof) = headings(doc)
+    let outline = request is .Outline
+    let out = std.json.Writer.new()
+    if outline { out.begin_array() }
+    let found = false
+    for i in 0..items.len() {
+        let item = items[i]
+        let selected = match request {
+            .Outline(max_level) => item.level <= max_level,
+            .Index(n) => i == n,
+            .Heading(title) => {
+                let name = std.text.trim_view(item.title)
+                std.bytes.eq_ignore_ascii_case(name, 0, name.len, title)
+            },
+        }
+        if !selected { continue }
+        if !outline && found { return 4 }
+        found = true
+        let end = section_end(items, i, eof)
+        out.begin_object()
+        out.field_u64("index", i)
+        out.field_u64("level", item.level)
+        out.field_str("title", item.title)
+        out.field_u64("line", item.start.line)
+        out.field_u64("end_line", end.line - 1)
+        if !outline { out.field_str("text", doc[item.start.offset..end.offset]) }
+        out.end_object()
+        if out.len() > MAX_OUTPUT { return 5 }
+    }
+    if outline { out.end_array() } else if !found { return 3 }
+    if out.len() > MAX_OUTPUT { return 5 }
+    out.newline()
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try { execute()? } catch { std.sys.IoError | std.Malformed => 2 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    run()
+}

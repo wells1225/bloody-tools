@@ -1,0 +1,153 @@
+namespace brisk_yaml
+
+priv const MAX_INPUT: u64 = 262_144
+priv const MAX_OUTPUT: u64 = 1_048_576
+priv const MAX_DEPTH: u64 = 64
+priv const MAX_ALIASES: u64 = 256
+
+@derive(Copy)
+priv enum Fault {
+    Invalid,
+    Missing,
+    MultipleDocuments,
+    NonFinite,
+    Limit,
+}
+
+priv fn parse(input: [u8], multiple: bool) -> yaml.Doc fails { Fault } {
+    let options = yaml.Options {
+        max_depth: MAX_DEPTH,
+        max_nodes: 32_768,
+        max_alias_expansions: MAX_ALIASES,
+        max_decoded_bytes: MAX_OUTPUT,
+        max_input_bytes: MAX_INPUT,
+        allow_duplicate_keys: false,
+        validate_aliases: true,
+    }
+    try {
+        if multiple { yaml.parse_all_bytes_with(input, options)? }
+        else { yaml.parse_bytes_with(input, options)? }
+    } catch {
+        yaml.Error { kind, .. } => match kind {
+            .DepthLimit | .NodeLimit | .AliasLimit | .DecodedLimit | .InputTooLarge => fail Fault.Limit,
+            .MultipleDocuments => fail Fault.MultipleDocuments,
+            _ => fail Fault.Invalid,
+        },
+    }
+}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId, mut out: std.json.Writer) fails { Fault } {
+    if doc.is_null(id) { out.null(); return }
+    if doc.as_bool(id) is .Some(v) { out.bool(v); return }
+    if doc.as_i64(id) is .Some(v) { out.i64(v); return }
+    if doc.as_u64(id) is .Some(v) { out.u64(v); return }
+    let .Some(text) = doc.as_str(id) else { fail Fault.Invalid }
+    // A plain integer outside the 64-bit ranges must not lose digits in a float.
+    if text.contains(".") || text.contains("e") || text.contains("E") || doc.tag(id) is .Some(_) {
+        if doc.as_f64(id) is .Some(v) {
+            if !v.is_finite() { fail Fault.NonFinite }
+            out.f64(v)
+            return
+        }
+    }
+    out.str(text)
+}
+
+priv struct Encoder {
+    priv out: std.json.Writer,
+    priv aliases: u64,
+}
+
+priv fn Encoder.resolve(mut enc: Encoder, doc: yaml.Doc, id: yaml.NodeId) -> yaml.NodeId fails { Fault } {
+    let .Some(node) = doc.resolve_with_budget(id, mut enc.aliases) else { fail Fault.Limit }
+    node
+}
+
+priv fn Encoder.mapping(mut enc: Encoder, doc: yaml.Doc, id: yaml.NodeId) fails { Fault } {
+    let names: Vec<str> = []
+    enc.out.begin_object()
+    let child = doc.first_child(id)
+    while child is .Some(key) {
+        let node = enc.resolve(doc, key)?
+        if !(doc.kind(node) is .Scalar) { fail Fault.Invalid }
+        let .Some(name) = doc.as_str(node) else { fail Fault.Invalid }
+        enc.out.key(name)
+        names.push(move name)
+        let .Some(value) = doc.next_child(id, key) else { fail Fault.Invalid }
+        enc.write_node(doc, value)?
+        child = doc.next_child(id, value)
+    }
+    enc.out.end_object()
+    // Distinct typed YAML keys can have identical JSON names, e.g. 1 and "1".
+    names.sort_unstable()
+    let i = 1u64
+    while i < names.len() {
+        if names[i] == names[i - 1] { fail Fault.Invalid }
+        i += 1
+    }
+}
+
+priv fn Encoder.write_node(mut enc: Encoder, doc: yaml.Doc, id: yaml.NodeId) fails { Fault } {
+    if enc.out.depth() >= MAX_DEPTH || enc.out.len() >= MAX_OUTPUT { fail Fault.Limit }
+    let node = enc.resolve(doc, id)?
+    match doc.kind(node) {
+        .Scalar => scalar(doc, node, mut enc.out)?,
+        .Map => enc.mapping(doc, node)?,
+        .Seq => {
+            enc.out.begin_array()
+            let child = doc.first_child(node)
+            while child is .Some(value) {
+                enc.write_node(doc, value)?
+                child = doc.next_child(node, value)
+            }
+            enc.out.end_array()
+        },
+        .Doc | .Alias => fail Fault.Invalid,
+    }
+    if enc.out.len() >= MAX_OUTPUT { fail Fault.Limit }
+}
+
+priv fn convert(input: [u8], index: Option<u64>) -> str fails { Fault } {
+    let doc = parse(input, index is .Some(_))?
+    let .Some(root) = doc.doc_root(index ?? 0) else { fail Fault.Missing }
+    let enc = Encoder { out: std.json.Writer.new(), aliases: MAX_ALIASES }
+    enc.write_node(doc, root)?
+    std.json.Writer.finish(move enc.out)
+}
+
+priv fn run(index: Option<u64>) needs { std.sys.Stdio } fails { Fault, std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    loop {
+        let remaining = MAX_INPUT + 1 - input.len()
+        if std.sys.Stdio.read_in_max(mut input, remaining)? == 0 { break }
+        if input.len() > MAX_INPUT { fail Fault.Limit }
+    }
+    let result = convert(input.view_of(), index)?
+    std.sys.Stdio.write_out(result)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let index: Option<u64> = if args.len() == 0 {
+        .None
+    } else if args.len() == 2 && args[0] == "--doc" {
+        let i = try { std.num.parse_u64(args[1])? } catch {
+            std.Malformed { .. } => return 2,
+            std.Overflow { .. } => return 2,
+        }
+        if i > 1000 { return 2 }
+        .Some(i)
+    } else { return 2 }
+    try {
+        run(index)?
+        0u8
+    } catch {
+        Fault.Invalid => 2u8,
+        Fault.Missing => 3u8,
+        Fault.MultipleDocuments => 4u8,
+        Fault.Limit => 5u8,
+        Fault.NonFinite => 6u8,
+        std.sys.IoError { .. } => 2u8,
+    }
+}

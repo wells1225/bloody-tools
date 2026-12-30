@@ -316,6 +316,25 @@ pub(crate) fn find(ws: &Workspace, a: &Args) -> Result<Reply> {
     listing(ws, a, false)
 }
 
+pub(crate) fn fuzzy_input(ws: &Workspace, a: &Args) -> Result<(String, usize)> {
+    let mut walk = Walk::new(ws, a, 64)?;
+    let mut names = String::new();
+    walk.run(a.path(), |path, kind| {
+        if kind == Kind::File {
+            let name = ws.relative(path)?;
+            if names.len() + name.len() + 1 > crate::MAX_FRAME {
+                return Err(Error::limit(
+                    "Fuzzy paths exceed 1 MiB. Narrow path, glob or depth",
+                ));
+            }
+            names.push_str(&name);
+            names.push('\0');
+        }
+        Ok(true)
+    })?;
+    Ok((names, walk.skipped))
+}
+
 fn check_count(a: &Args) -> Result<bool> {
     if a.flag("count") && (a.has("limit") || a.has("skip") || a.has("context")) {
         return Err(Error::invalid(

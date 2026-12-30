@@ -3,7 +3,7 @@
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $version = '0.5.0'
+    $version = '0.6.0-dev.1'
     if (!$Source) { $Source = "https://github.com/wells1225/brisk/releases/download/v$version" }
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($env:OS -ne 'Windows_NT' -or $arch -ne 'AMD64') {
@@ -12,7 +12,9 @@
     }
 
     function Test-Bundle($Folder) {
-        foreach ($exe in 'brisk','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\blood-browser','blood\brisk-memory','blood\brisk-thinking','blood\brisk-time') {
+        foreach ($exe in 'brisk','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\bfzf',
+                         'blood\brisk-yaml','blood\brisk-markdown','blood\blood-browser',
+                         'blood\brisk-memory','blood\brisk-thinking','blood\brisk-time') {
             $file = [IO.FileInfo]::new("$Folder\$exe.exe")
             if (!$file.Exists -or !$file.Length) { return $false }
         }

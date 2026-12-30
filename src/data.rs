@@ -85,6 +85,10 @@ fn records(mut reader: impl BufRead, mut process: impl FnMut(&[u8]) -> Result<bo
 }
 
 pub(crate) fn json(ws: &Workspace, a: &Args) -> Result<Reply> {
+    project(a, || limited(ws.open(a.path())?, MAX_FRAME))
+}
+
+pub(crate) fn project(a: &Args, read: impl FnOnce() -> Result<Vec<u8>>) -> Result<Reply> {
     let p = pointer(a.text("pointer"))?;
     if a.flag("keys") && a.flag("length") || a.flag("raw") && a.flag("pretty") {
         return Err(Error::invalid("Choose keys or length, and raw or pretty"));
@@ -96,7 +100,7 @@ pub(crate) fn json(ws: &Workspace, a: &Args) -> Result<Reply> {
     } else {
         Projection::Value
     };
-    let bytes = limited(ws.open(a.path())?, MAX_FRAME)?;
+    let bytes = read()?;
     let out = document::select(crate::without_bom(&bytes), &p, op)?
         .ok_or_else(|| Error::new("not_found", "JSON Pointer does not exist"))?;
     if encoded_len(&out) > a.bytes() {

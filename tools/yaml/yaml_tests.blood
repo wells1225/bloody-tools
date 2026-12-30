@@ -1,0 +1,64 @@
+namespace brisk_yaml
+
+priv fn render(input: str, index: Option<u64>) -> str {
+    try { convert(input, index)? } catch {
+        Fault.Invalid => "invalid",
+        Fault.Missing => "missing",
+        Fault.MultipleDocuments => "multiple",
+        Fault.NonFinite => "nonfinite",
+        Fault.Limit => "limit",
+    }
+}
+
+test "resolve YAML core scalars and preserve strings and object keys" {
+    let input = "on: [true, false, null, ~, 0x10, 0o10, -3, 18446744073709551615]\nquoted: ['true', \"012\", 'null', yes]\n"
+    assert render(input, .None) == "{\"on\":[true,false,null,null,16,8,-3,18446744073709551615],\"quoted\":[\"true\",\"012\",\"null\",\"yes\"]}"
+    assert render("x: |\n  one\n  two\n", .None) == "{\"x\":\"one\\ntwo\\n\"}"
+    assert render("3.125", .None) == "3.125"
+    assert render("18446744073709551616", .None) == "\"18446744073709551616\""
+    assert render("!!str 42", .None) == "\"42\""
+    assert render("!!float 2", .None) == "2.0"
+}
+
+test "require an index for a stream and report absent documents" {
+    let input = "---\na: one\n---\n- two\n"
+    assert render(input, .None) == "multiple"
+    assert render(input, .Some(0)) == "{\"a\":\"one\"}"
+    assert render(input, .Some(1)) == "[\"two\"]"
+    assert render(input, .Some(2)) == "missing"
+    assert render("", .None) == "missing"
+    assert render("# comment\n", .None) == "missing"
+    assert render("---\n", .None) == "null"
+}
+
+test "reject keys that collide in YAML or after conversion to JSON" {
+    assert render("{a: 1, a: 2}", .None) == "invalid"
+    assert render("{1: a, '1': b}", .None) == "invalid"
+    assert render("{[a, b]: c}", .None) == "invalid"
+    assert render("x: [", .None) == "invalid"
+}
+
+test "reject non-finite numbers and keep quoted identifiers literal" {
+    assert render("{x: .nan}", .None) == "nonfinite"
+    assert render("-.Inf", .None) == "nonfinite"
+    assert render("commit: 12e4567", .None) == "nonfinite"
+    assert render("commit: '12e4567'", .None) == "{\"commit\":\"12e4567\"}"
+}
+
+test "resolve anchors with a shared bound on depth and expansion" {
+    assert render("a: &v {b: 1}\nc: *v", .None) == "{\"a\":{\"b\":1},\"c\":{\"b\":1}}"
+    assert render("a: *missing", .None) == "invalid"
+    assert render("a: &v [*v]", .None) == "limit"
+    let input = "a: &a [1, 1]\nb: &b [*a, *a, *a, *a]\nc: &c [*b, *b, *b, *b]\nd: &d [*c, *c, *c, *c]\ne: [*d, *d, *d, *d]"
+    assert render(input, .None) == "limit"
+}
+
+test "enforce the byte and depth limits before emitting any result" {
+    assert render(std.text.repeat("x", 262_145), .None) == "limit"
+    let left = std.text.repeat("[", 65)
+    let right = std.text.repeat("]", 65)
+    assert render("${left}0${right}", .None) == "limit"
+    let value = std.text.repeat("x", 8192)
+    let copies = std.text.repeat("*v, ", 130)
+    assert render("data: &v $value\nlist: [$copies]", .None) == "limit"
+}

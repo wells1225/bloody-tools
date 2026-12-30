@@ -67,6 +67,16 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
+            _ if matches!(
+                (o.words.first().map(String::as_str), s.as_str()),
+                (Some("csv"), "--value")
+                    | (Some("markdown"), "--heading")
+                    | (Some("fuzzy"), "--query")
+            ) =>
+            {
+                o.words.push(s);
+                o.words.extend(it.next());
+            }
             _ if matches!(name, "--root" | "--catalog" | "--browser" | "--blood") => {
                 let path = inline
                     .map(str::to_owned)
@@ -321,6 +331,7 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
                 writeln!(w)?;
             }
         }
+        "markdown" if v.is_object() => write!(w, "{}", v["text"].as_str().unwrap())?,
         "read" | "git" => {
             let s = v["text"].as_str().unwrap_or("");
             if a.flag("numbers") {
@@ -332,7 +343,7 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
                 write!(w, "{s}")?
             }
         }
-        "grep" | "ls" | "find" | "jsonl" if v.is_array() => {
+        "grep" | "ls" | "find" | "fuzzy" | "jsonl" if v.is_array() => {
             for row in v.as_array().unwrap() {
                 if name == "grep" {
                     render_hit(w, row)?
@@ -364,7 +375,7 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
             }
             write!(w, "{}", v["diff"].as_str().unwrap_or(""))?;
         }
-        "json" if a.flag("pretty") => writeln!(w, "{v:#}")?,
+        "json" | "yaml" if a.flag("pretty") => writeln!(w, "{v:#}")?,
         _ if (name == "hash" || a.flag("raw")) && v.is_string() => {
             writeln!(w, "{}", v.as_str().unwrap())?
         }
@@ -543,7 +554,8 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let tool = catalog::lookup(name)?;
     let args = bind(tool, words)?;
     let r = execute(&ws, tool, &args)?;
-    let empty = matches!(name, "grep" | "find") && r.data.as_array().is_some_and(Vec::is_empty);
+    let empty =
+        matches!(name, "grep" | "find" | "fuzzy") && r.data.as_array().is_some_and(Vec::is_empty);
     if o.json {
         writeln!(w, "{}", r.wire())?
     } else {

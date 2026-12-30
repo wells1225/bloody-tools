@@ -21,6 +21,37 @@ Builders can run a single target, such as `cargo test --test workspace --locked 
 
 For the integration tests that expect a standalone binary, copy just the packaged executable to a directory without a `blood` folder. Set `BRISK_TEST_BIN` to that copy's absolute path. Use the smoke test below for the complete archive. Keep the binary and the test host on the same operating system and architecture. The suite creates isolated files and a temporary Git repository.
 
+## Build the Blood programs
+
+Use Blood 0.0.23, a compatible Clang installation and Python 3.11 or newer. Use a trusted local Git checkout or bare mirror of [anomalyco/blood at v0.0.23](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af) for `--source`. The helper reads the pinned `bfzf` and `pkg/fuzzy` source files directly from Git. It leaves the source checkout untouched.
+
+The source repository pins dependencies in `tools/package.lock`. If they are missing from the local Blood cache, run `blood pkg fetch` in `tools` with the pinned compiler first. The build helper checks the dependencies offline, selects the generic CPU target and caps workers at two.
+
+From the Brisk root on Windows x64, use your compiler and source paths.
+
+```powershell
+$env:BLOOD_CC = "$HOME/.llvm/bin/clang.exe"
+py -3.11 -B scripts/build_blood.py windows-x64 --compiler "$HOME/.blood/bin/blood.exe" --source C:/src/blood --out target/own-tools
+```
+
+On Linux x86-64, run the following command. On an Apple Silicon Mac, substitute `macos-arm64` for `linux-x86_64`. Use the native build toolchain for the target.
+
+```sh
+python3 -B scripts/build_blood.py linux-x86_64 --compiler "$HOME/.blood/bin/blood" --source /src/blood --out target/own-tools
+```
+
+Choose a new output folder for each build. It contains `bfzf`, `brisk-yaml`, `brisk-markdown`, `brisk-memory`, `brisk-thinking`, `brisk-time` and `SHA256SUMS`. The [packager](#assemble-and-test-a-release) combines these with the original data utilities and Blood Browser.
+
+For the native reader tests, run the following in `tools` with the pinned compiler and a separate store under `target`. Use the same commands with `markdown` in place of `yaml`.
+
+```sh
+export BLOOD_JOBS=2 BLOOD_THREADS=2
+blood test yaml --db ../target/blood-check --list
+blood test yaml --db ../target/blood-check --engine native
+blood check yaml --db ../target/blood-check
+blood lint yaml --db ../target/blood-check
+```
+
 ## Check bundled Memory, Sequential Thinking, and Time tools
 
 On a fresh clone without built Blood MCP programs in `target/`, `cargo test --locked -j 2 --test setup -- --test-threads=2` prints a `SKIPPED:` line for the bundled setup tests and passes the rest of the suite.
@@ -33,7 +64,7 @@ BRISK_OWN_TOOLS_DIR=/absolute/path/to/target cargo test --locked -j 2 --test set
 
 ## Check real Blood data utilities
 
-Set `BRISK_TEST_BLOOD` to the absolute directory of the four [verified programs](blood.md). The optional test checks synthetic data through the CLI and both MCP modes.
+Set `BRISK_TEST_BLOOD` to the absolute path of the extracted archive's `blood` directory. It must contain all seven [data programs](blood.md). The optional test checks synthetic data through the CLI and both MCP modes.
 
 ```sh
 cargo test --locked -j 2 --test sessions real_blood_data_tools -- --ignored --test-threads=2
@@ -79,7 +110,9 @@ Two builds of the Windows executable from different extraction paths on the test
 
 ## Assemble and test a release
 
-Use Python 3.11 or later. Run these commands from the source root. Put the trusted 0.4.0 core, data and browser archives for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies all three before reading them. It takes the dependency notices from the old core because the dependencies and Rust version are unchanged. Recheck those notices when either changes.
+Use Python 3.11 or later. Run these commands from the source root. Put the trusted 0.4.0 core, data and browser archives for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies all three before reading them. It copies `THIRD-PARTY.txt` and `licenses/` from the old core.
+
+Before publishing, check those notices against the Rust toolchain and `Cargo.lock`. The switch command adds `toml_edit` and its dependencies. Update the notices for any missing crates.
 
 Build for the explicit target so the executable lands in `target/TARGET/release`. For Linux, use the static musl command above. For Mac, run this on Apple Silicon.
 
@@ -87,34 +120,34 @@ Build for the explicit target so the executable lands in `target/TARGET/release`
 cargo build --release --locked -j 2 --target aarch64-apple-darwin --bin brisk
 ```
 
-Put the built `brisk-memory`, `brisk-thinking`, and `brisk-time` binaries and their `SHA256SUMS` in `own-tools`. Use `<system>/<program>` (for example `windows-x64/brisk-memory.exe`, `linux-x86_64/brisk-memory`, `macos-arm64/brisk-memory`) whenever packaging for more than one system; a flat folder (`<program>` + `SHA256SUMS`) is accepted only when packaging for a single system. `--own-tools DIR` is required for building archives (`--verify-only` may omit it to check only the 0.4.0 inputs).
+Pass the [Blood build output](#build-the-blood-programs) with `--own-tools DIR`. One system can use a flat folder. For multiple systems, put each build under its system name and make a top-level `SHA256SUMS` with system-relative names such as `windows-x64/bfzf.exe` and `linux-x86_64/brisk-yaml`. Only `--verify-only` can omit `--own-tools` to check just the 0.4.0 inputs.
 
 On Windows, use the MSVC build above. Replace `py -3.11` with your Python 3.11 interpreter if needed.
 
 ```powershell
-py -3.11 scripts/package.py inputs windows-x64 --own-tools own-tools
-py -3.11 scripts/smoke.py dist/0.5.0/brisk-0.5.0-windows-x64.zip
+py -3.11 scripts/package.py inputs windows-x64 --own-tools target/own-tools
+py -3.11 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-windows-x64.zip
 ```
 
 On Linux, run these commands.
 
 ```sh
-python3 scripts/package.py inputs linux-x86_64 --own-tools own-tools
-python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-linux-x86_64.tar.gz
+python3 scripts/package.py inputs linux-x86_64 --own-tools target/own-tools
+python3 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-linux-x86_64.tar.gz
 ```
 
 On a Mac, run these commands.
 
 ```sh
-python3 scripts/package.py inputs macos-arm64 --own-tools own-tools
-python3 scripts/smoke.py dist/0.5.0/brisk-0.5.0-macos-arm64.tar.gz
+python3 scripts/package.py inputs macos-arm64 --own-tools target/own-tools
+python3 scripts/smoke.py dist/0.6.0-dev.1/brisk-0.6.0-dev.1-macos-arm64.tar.gz
 ```
 
 Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
 
 Use only a trusted build. The smoke test serves the release on localhost and runs the README command in a temporary home. It checks downloads, repeat installs, the printed commands, browser consent, MCP access to a second project, and process exit. It registers Brisk in temporary settings for each installed client. Choose one with `--client claude` or `--client codex`. Without either client it skips registration. No model request or login is needed.
 
-The output directory includes both installers and their checksums. Use a fresh directory for each release. For a local install from disk, run `.\install.ps1 -Source .\dist\0.5.0` where scripts are allowed or `sh install.sh dist/0.5.0`. Both reuse a complete installation and leave incomplete folders alone.
+The output directory includes both installers and their checksums. Use a fresh directory for each build. To try the development version, unpack the archive and run the executable directly. For a local install from disk, run `.\install.ps1 -Source .\dist\0.6.0-dev.1` where scripts are allowed or `sh install.sh dist/0.6.0-dev.1`. Supplying the directory keeps the installer offline. Both installers reuse a complete installation of the same version and leave earlier versions alone.
 
 ## Check a package
 

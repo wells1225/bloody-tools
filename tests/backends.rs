@@ -1047,8 +1047,11 @@ fn server_errors_stay_private(_: &Fixture) {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--parallel=1") {
-        return blood::peer();
+    let exe = std::env::current_exe().unwrap();
+    if let Some(name @ ("bsort" | "bcsv" | "bfzf" | "brisk-yaml" | "brisk-markdown")) =
+        exe.file_stem().and_then(|s| s.to_str())
+    {
+        return blood::peer(name);
     }
     if std::env::args()
         .nth(1)
@@ -1107,6 +1110,8 @@ fn main() {
     println!("ok: prepared program and source changes block launch and indexing");
     blood::test();
     println!("ok: Blood input pipes, deadlines, cleanup and specialist switching");
+    blood::data_tools();
+    println!("ok: Blood arguments, projections, sections and ranked paths");
     extras_off_changes_nothing(&f);
     println!("ok: extras off keeps the old catalog and capabilities");
     lists_start_no_server(&f);

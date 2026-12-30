@@ -1,0 +1,99 @@
+namespace brisk_markdown
+
+priv fn expect(args: [str], input: [u8], code: u8, output: str) fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for arg in args { std.sys.Env.Test.push_arg(arg) }
+        std.sys.Stdio.Capture.feed(input)
+        assert run() == code
+        assert std.sys.Stdio.Capture.stdout_text()? == output
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0
+    }
+}
+
+test "outline includes descendants in the parent range and retains indexes when filtered" {
+    let doc = "intro\n# Top ###\n## A\n### B\nbody\n## C\n# End\n"
+    let top = "{\"index\":0,\"level\":1,\"title\":\"Top\",\"line\":2,\"end_line\":6}"
+    let a = "{\"index\":1,\"level\":2,\"title\":\"A\",\"line\":3,\"end_line\":5}"
+    let b = "{\"index\":2,\"level\":3,\"title\":\"B\",\"line\":4,\"end_line\":5}"
+    let c = "{\"index\":3,\"level\":2,\"title\":\"C\",\"line\":6,\"end_line\":6}"
+    let end = "{\"index\":4,\"level\":1,\"title\":\"End\",\"line\":7,\"end_line\":7}"
+    expect(["outline"], doc, 0, "[$top,$a,$b,$c,$end]\n")?
+    expect(["outline", "--max-level", "1"], doc, 0, "[$top,$end]\n")?
+}
+
+test "section keeps original indentation, CRLF, Unicode, child headings and blank lines" {
+    let doc = "---\r\ntitle: example\r\n# Metadata\r\n---\r\n   # 雪 ###\r\n\r\nCafé\r\n---\r\nbody\r\n\r\n# End"
+    expect(["section", "--index", "0"], doc, 0, "{\"index\":0,\"level\":1,\"title\":\"雪\",\"line\":5,\"end_line\":10,\"text\":\"   # 雪 ###\\r\\n\\r\\nCafé\\r\\n---\\r\\nbody\\r\\n\\r\\n\"}\n")?
+    expect(["section", "--heading", " cAFé "], doc, 0, "{\"index\":1,\"level\":2,\"title\":\"Café\",\"line\":7,\"end_line\":10,\"text\":\"Café\\r\\n---\\r\\nbody\\r\\n\\r\\n\"}\n")?
+    expect(["section", "--index", "2"], doc, 0, "{\"index\":2,\"level\":1,\"title\":\"End\",\"line\":11,\"end_line\":11,\"text\":\"# End\"}\n")?
+}
+
+test "Setext title starts on its first line and stops before the next peer" {
+    let doc = "Title\n===\ntext\n\nNext\n===\n"
+    expect(["section", "--heading", "title"], doc, 0, "{\"index\":0,\"level\":1,\"title\":\"Title\",\"line\":1,\"end_line\":4,\"text\":\"Title\\n===\\ntext\\n\\n\"}\n")?
+}
+
+test "multiline titles are selectable as printed without changing the section source" {
+    let doc = "Start the\r\nworker\tprocess\r\n===\r\ntext\r\n"
+    let title = "Start the worker process"
+    expect(["outline"], doc, 0, "[{\"index\":0,\"level\":1,\"title\":\"$title\",\"line\":1,\"end_line\":4}]\n")?
+    expect(["section", "--heading", "start the worker process"], doc, 0, "{\"index\":0,\"level\":1,\"title\":\"$title\",\"line\":1,\"end_line\":4,\"text\":\"Start the\\r\\nworker\\tprocess\\r\\n===\\r\\ntext\\r\\n\"}\n")?
+    expect(["section", "--heading", "Start"], doc, 3, "")?
+}
+
+test "unclosed front matter leaves the Markdown visible" {
+    expect(["outline"], "---\n# Visible", 0, "[{\"index\":0,\"level\":1,\"title\":\"Visible\",\"line\":2,\"end_line\":2}]\n")?
+}
+
+test "empty ATX titles retain their own source line across mixed line endings" {
+    let doc = "# Before\r\n  ##\rbody\n# After"
+    expect(["section", "--index", "1"], doc, 0, "{\"index\":1,\"level\":2,\"title\":\"\",\"line\":2,\"end_line\":3,\"text\":\"  ##\\rbody\\n\"}\n")?
+}
+
+test "code, lists and block quotes do not contribute headings" {
+    expect(["outline"], "```md\n# backtick\nSetext\n===\n```\n", 0, "[]\n")?
+    let doc = "~~~~md\n# tilde\n~~~\n# still fenced\n~~~~\n\n    # indented\n\n> # quote\n> > ## deep\n\n- # list\n  1. ## nested\n- ### sibling\n\n# Real\n"
+    expect(["outline"], doc, 0, "[{\"index\":0,\"level\":1,\"title\":\"Real\",\"line\":16,\"end_line\":16}]\n")?
+}
+
+test "section title is literal, including leading dashes, quotes and backslashes" {
+    let doc = "###### --mode \"a\\b\" #\n"
+    expect(["section", "--heading", "--mode \"a\\b\""], doc, 0, "{\"index\":0,\"level\":6,\"title\":\"--mode \\\"a\\\\b\\\"\",\"line\":1,\"end_line\":1,\"text\":\"###### --mode \\\"a\\\\b\\\" #\\n\"}\n")?
+}
+
+test "ambiguous and missing selections never emit a partial result" {
+    let doc = "# Same\nprivate body\n## SAME"
+    expect(["section", "--heading", " same "], doc, 4, "")?
+    expect(["section", "--index", "1"], doc, 0, "{\"index\":1,\"level\":2,\"title\":\"SAME\",\"line\":3,\"end_line\":3,\"text\":\"## SAME\"}\n")?
+    expect(["section", "--index", "2"], doc, 3, "")?
+    expect(["section", "--heading", "missing"], doc, 3, "")?
+    expect(["section", "--index", "0"], "", 3, "")?
+    expect(["outline"], "", 0, "[]\n")?
+}
+
+test "only the exact argument forms and decimal ranges are accepted" {
+    expect([], "", 2, "")?
+    expect(["section"], "", 2, "")?
+    expect(["outline", "--max-level", "0"], "", 2, "")?
+    expect(["outline", "--max-level", "7"], "", 2, "")?
+    expect(["outline", "--max-level", "6"], "", 0, "[]\n")?
+    expect(["outline", "--index", "1"], "", 2, "")?
+    expect(["section", "--index", "-1"], "", 2, "")?
+    expect(["section", "--index", "+1"], "", 2, "")?
+    expect(["section", "--index", "18446744073709551616"], "", 2, "")?
+    expect(["section", "--heading", "x", "extra"], "", 2, "")?
+}
+
+test "input must be valid UTF-8 without NUL and at most one MiB" {
+    expect(["outline"], [0xffu8], 2, "")?
+    expect(["outline"], "# abc\x00def", 2, "")?
+    expect(["outline"], std.text.repeat("x", 1_048_576), 0, "[]\n")?
+    expect(["outline"], std.text.repeat("x", 1_048_577), 5, "")?
+}
+
+test "a large outline fails without a partial reply but a narrow selection succeeds" {
+    let rows = std.text.repeat("## x\n", 3000)
+    expect(["outline"], rows, 5, "")?
+    expect(["outline", "--max-level", "1"], rows, 0, "[]\n")?
+    expect(["section", "--index", "0"], rows, 0, "{\"index\":0,\"level\":2,\"title\":\"x\",\"line\":1,\"end_line\":1,\"text\":\"## x\\n\"}\n")?
+}
