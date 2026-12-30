@@ -91,11 +91,7 @@ fn owner_group(path: &Path) -> Result<Vec<u32>> {
     Ok(data)
 }
 
-pub(super) fn prepare(
-    path: &Path,
-    current: &File,
-    temp: NamedTempFile,
-) -> Result<impl FnOnce(&Path, Handle) -> Result<()> + use<>> {
+pub(super) fn check_preserved(path: &Path, current: &File, temp: &NamedTempFile) -> Result<()> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // The borrowed file remains open and info is writable for the full call.
     if unsafe { GetFileInformationByHandle(current.as_raw_handle(), &mut info) } == 0 {
@@ -109,6 +105,15 @@ pub(super) fn prepare(
             "Cannot preserve file owner, group or hard links",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn prepare(
+    path: &Path,
+    current: &File,
+    temp: NamedTempFile,
+) -> Result<impl FnOnce(&Path, Handle) -> Result<()> + use<>> {
+    check_preserved(path, current, &temp)?;
     temp.as_file().sync_all()?;
     let staged = temp.into_temp_path();
     let backup = tempfile::Builder::new()
