@@ -9,7 +9,7 @@ brisk switch
 brisk switch --undo
 ```
 
-It handles Claude Code and Codex only. Cursor and Claude Desktop come in a second phase.
+It handles Claude Code and Codex only.
 
 ## What you will see
 
@@ -41,7 +41,7 @@ With no terminal and no `--yes`, Brisk shows the plan and changes nothing. The c
 
 ## What stays where it is
 
-A server either moves exactly as it is, or stays where it is and is used as before. Nothing is half moved. `brisk switch` never replaces a server with Brisk's own version; `brisk setup` offers that.
+A server either moves exactly as it is, or stays where it is and keeps working as before. Nothing is half moved. `brisk switch` never replaces a server with Brisk's own version; `brisk setup` offers that.
 
 | Reason it stays | What you can do |
 | --- | --- |
@@ -55,7 +55,7 @@ A server either moves exactly as it is, or stays where it is and is used as befo
 | Its arguments look like they contain a key. `brisk setup` refuses those too. | Leave it where it is. |
 | One of its tools has a name Brisk cannot use, or its new full name is over 128 characters. Claude Code drops longer names. | Leave it where it is. |
 | It is `@playwright/mcp` or `chrome-devtools-mcp`. They keep a page open, and Brisk closes idle servers. | Keep it connected directly. |
-| A permission rule or hook gives a different answer for the new tool name than for the old one. This stops a "never do this" rule from silently stopping to apply. | Leave it where it is. |
+| A permission rule or hook gives a different answer for the new tool name than for the old one. This stops a "never do this" rule from quietly no longer applying. | Leave it where it is. |
 | An agent, skill, or command file names the server. | Leave it where it is. |
 | Another project has its own server with the same name. | Leave it where it is. |
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
@@ -96,7 +96,7 @@ Run `brisk switch --undo`.
 - Running undo again goes one switch further back.
 - If a switch was interrupted, the next run finds it and offers to undo it first.
 
-Nothing else in your settings files is touched: your edits to the Brisk entry and servers you added again stay as they are. Without the private copy, undo no longer works.
+Undo changes nothing else in your settings files.
 
 ## Add a server later
 
@@ -107,6 +107,6 @@ Add it to Claude Code or Codex the normal way, then run `brisk switch` again. Se
 - A server that keeps things in memory between calls loses them after a minute without one. Use `--keep`.
 - A server that reads a key from the shell and does not list it in the client's settings will not get it. Use `--undo` or name the key.
 - Written instructions a server sends to the agent are not passed on, nor are roots, sampling or questions to the user.
-- Prompts get a longer name: `/mcp__git__summarize` becomes `/mcp__brisk__git__summarize`. The lists of prompts and resources are the ones from the day of the switch. Run `brisk switch` again to refresh them.
+- Prompts get a longer name: `/mcp__git__summarize` becomes `/mcp__brisk__git__summarize`. The lists of tools, prompts and resources are the ones from the day of the switch. To refresh them, run `brisk switch --undo` and then `brisk switch` again.
 - Calls to different servers run one after another.
 - Company rules sent by a server at sign-in, and hooks inside plugins, cannot be seen from here.
