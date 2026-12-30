@@ -45,6 +45,18 @@ pub(super) fn peer() {
     }});
     match url {
         URL | "https://example.org/ok" => (),
+        "https://example.org/blocked" => {
+            result["data"]["blocked"] = true.into();
+            result["data"]["markdown"] = "".into();
+            result["data"]["metadata"]["statusCode"] = 403.into();
+        }
+        "https://example.org/refused" => {
+            println!(
+                "{}",
+                json!({"success":false,"code":"BLOCKED_TARGET","error":"private diagnostics"})
+            );
+            std::process::exit(1);
+        }
         "https://example.org/cloud" => result["data"]["source"] = "cloud".into(),
         "https://example.org/error" => result["error"] = "private diagnostics".into(),
         "https://example.org/bad" => return println!("private diagnostics"),
@@ -76,6 +88,37 @@ pub(super) fn test() {
         .unwrap();
     assert!(plain.status.success(), "{plain:?}");
     assert_eq!(plain.stdout, "aéx".as_bytes());
+    let warning = String::from_utf8(plain.stderr).unwrap();
+    assert!(warning.contains("local warning"));
+    assert!(!warning.contains("private diagnostics"));
+    let blocked = f.run(
+        &[
+            "--firecrawl",
+            path,
+            "scrape",
+            "https://example.org/blocked",
+            "--timeout-ms",
+            "100",
+        ],
+        b"",
+    );
+    assert!(blocked.status.success());
+    assert!(blocked.stdout.is_empty());
+    assert!(
+        String::from_utf8(blocked.stderr)
+            .unwrap()
+            .contains("HTTP 403")
+    );
+    let refused = f.value(&[
+        "--firecrawl",
+        path,
+        "scrape",
+        "https://example.org/refused",
+        "--timeout-ms",
+        "100",
+    ]);
+    assert_eq!(refused["error"]["code"], "denied");
+    assert!(!refused.to_string().contains("private diagnostics"));
     let reply = f.value(&["--firecrawl", path, "scrape", URL, "--bytes", "2"]);
     assert_eq!(reply["truncated"], true);
     assert_eq!(reply["data"]["markdown"], "a");

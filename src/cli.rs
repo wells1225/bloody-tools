@@ -342,7 +342,17 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
     let v = &r.data;
     match name {
         "csv" | "sort" if v.is_string() => write!(w, "{}", v.as_str().unwrap())?,
-        "scrape" => write!(w, "{}", v["markdown"].as_str().unwrap())?,
+        "scrape" => {
+            if v["blocked"] == true {
+                eprintln!(
+                    "brisk: the site blocked the request (HTTP {})",
+                    v["metadata"]["statusCode"]
+                );
+            } else if let Some(warning) = v["warning"].as_str() {
+                eprintln!("brisk: scrape warning: {warning:?}");
+            }
+            write!(w, "{}", v["markdown"].as_str().unwrap())?;
+        }
         "browse" if v["content"].is_string() => {
             let content = v["content"].as_str().unwrap();
             write!(w, "{content}")?;

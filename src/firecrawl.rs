@@ -21,7 +21,10 @@ struct Response {
 struct Page {
     source: String,
     markdown: String,
+    #[serde(default)]
     links: Vec<String>,
+    #[serde(default)]
+    blocked: bool,
     metadata: Metadata,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -40,8 +43,6 @@ struct Metadata {
     content_type: Option<String>,
     engine: String,
     credits_used: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
 }
 
 fn page(body: &[u8], bytes: usize) -> Result<Reply> {
@@ -59,7 +60,10 @@ fn page(body: &[u8], bytes: usize) -> Result<Reply> {
         || response.error.is_some()
         || data.error.is_some()
         || data.source != "local"
-        || data.metadata.engine != "local-fetch"
+        || !matches!(
+            data.metadata.engine.as_str(),
+            "local-fetch" | "local-pdf" | "local-document"
+        )
         || data.metadata.credits_used != 0
         || !(100..=599).contains(&data.metadata.status_code)
         || data.metadata.url.is_empty()
@@ -80,6 +84,28 @@ fn page(body: &[u8], bytes: usize) -> Result<Reply> {
     let mut reply = Reply::new(value);
     reply.truncated = truncated;
     Ok(reply)
+}
+
+fn failure(body: &[u8]) -> Error {
+    let fallback = || Error::new("firecrawl", "Firecrawl Blood failed.");
+    let Ok(reply) = document::parse(body) else {
+        return fallback();
+    };
+    if reply["success"] != false {
+        return fallback();
+    }
+    match reply["code"].as_str() {
+        Some("BLOCKED_TARGET") => Error::denied("Firecrawl Blood refused a non-public destination"),
+        Some("SCRAPE_TIMEOUT") => Error::new("timeout", "Firecrawl Blood timed out").uncertain(),
+        Some("RESPONSE_TOO_LARGE" | "PAYLOAD_TOO_LARGE") => {
+            Error::limit("Page exceeds Firecrawl Blood's size limit")
+        }
+        Some("UNSUPPORTED_CONTENT_TYPE") => {
+            Error::new("firecrawl", "Unsupported page content type")
+        }
+        Some("DOCUMENT_PARSE_FAILED") => Error::new("firecrawl", "Could not read the document"),
+        _ => fallback(),
+    }
 }
 
 pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
@@ -103,14 +129,64 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
     })? {
         Captured::Truncated(_) => Err(Error::limit("Scraped page exceeds the response budget")),
         Captured::Complete(status, body) if status.success() => page(&body, args.bytes()),
-        Captured::Complete(_, _) => Err(Error::new("firecrawl", "Firecrawl Blood failed.")),
+        Captured::Complete(_, body) => Err(failure(&body)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::page;
+    use super::{failure, page};
     use serde_json::json;
+
+    #[test]
+    fn reports_known_failures_without_echoing_upstream_diagnostics() {
+        for (code, expected) in [
+            ("BLOCKED_TARGET", "denied"),
+            ("SCRAPE_TIMEOUT", "timeout"),
+            ("RESPONSE_TOO_LARGE", "limit"),
+            ("PAYLOAD_TOO_LARGE", "limit"),
+            ("DOCUMENT_PARSE_FAILED", "firecrawl"),
+            ("UNSUPPORTED_CONTENT_TYPE", "firecrawl"),
+            ("UNRECOGNIZED", "firecrawl"),
+        ] {
+            let body = json!({"success":false,"code":code,"error":"private diagnostics"});
+            let err = failure(body.to_string().as_bytes());
+            assert_eq!(err.code, expected);
+            assert_eq!(err.outcome_unknown, code == "SCRAPE_TIMEOUT");
+            assert!(!err.message.contains("private diagnostics"));
+        }
+    }
+
+    #[test]
+    fn local_text_and_documents_can_omit_links() {
+        let url = "https://example.org/document";
+        for engine in ["local-fetch", "local-pdf", "local-document"] {
+            let body = json!({"success":true,"data":{
+                "source":"local","markdown":"Document text",
+                "metadata":{"url":url,"sourceURL":url,"statusCode":200,
+                    "engine":engine,"creditsUsed":0}
+            }});
+            let reply = page(body.to_string().as_bytes(), 1024).unwrap();
+            assert_eq!(reply.data["markdown"], "Document text");
+            assert_eq!(reply.data["links"], json!([]));
+            assert_eq!(reply.data["metadata"]["engine"], engine);
+        }
+    }
+
+    #[test]
+    fn blocked_status_and_warnings_come_from_firecrawl_not_html_meta_tags() {
+        let url = "https://example.org/";
+        let body = json!({"success":true,"data":{
+            "source":"local","markdown":"","links":[],"blocked":true,
+            "warning":"This site did not serve the page.",
+            "metadata":{"url":url,"sourceURL":url,"statusCode":403,
+                "engine":"local-fetch","creditsUsed":0,"warning":["meta","tags"]}
+        }});
+        let reply = page(body.to_string().as_bytes(), 1024).unwrap();
+        assert_eq!(reply.data["blocked"], true);
+        assert_eq!(reply.data["warning"], "This site did not serve the page.");
+        assert!(reply.data["metadata"].get("warning").is_none());
+    }
 
     #[test]
     fn only_local_successes_with_complete_page_data_are_accepted() {
@@ -127,9 +203,11 @@ mod tests {
         for (pointer, value) in [
             ("/success", json!(false)),
             ("/data/source", json!("cloud")),
+            ("/data/links", json!(null)),
             ("/data/links", json!([false])),
             ("/data/markdown", json!(null)),
             ("/data/metadata/engine", json!("cloud")),
+            ("/data/metadata/engine", json!("local-unknown")),
             ("/data/metadata/creditsUsed", json!(1)),
             ("/data/metadata/statusCode", json!("200")),
             ("/data/metadata", json!({})),

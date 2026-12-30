@@ -46,6 +46,7 @@ Set permissions in the launch arguments. An individual request cannot change the
 | `--allow-write` | `brisk_edit`, `brisk_write` | File previews and applied changes inside the workspace |
 | Bundled or `--blood DIR` | `brisk_csv`, `brisk_toml`, `brisk_sort`, `brisk_array`, `brisk_fuzzy`, `brisk_yaml`, `brisk_markdown` | [Blood data tools](blood.md) present in a trusted directory |
 | `--allow-browser` or `--browser FILE` | `brisk_browse` | [Trusted pages](browser.md) with script execution and network access |
+| `--firecrawl FILE` | `brisk_scrape` | [One public page](scrape.md) with a separate Firecrawl Blood executable, no JavaScript, and cloud fallback off |
 
 These names stay separate in compact mode so the client can ask for approval per tool. `brisk_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
 
