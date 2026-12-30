@@ -316,12 +316,18 @@ fn edit_blocks(
         }
     }
     let mut anchor: Option<usize> = None;
+    // A table header after a root-level dotted key would claim any root settings below it.
+    let root_keys = parent.is_some_and(Table::is_dotted);
     for s in servers {
         if edit.remove.iter().any(|name| *name == s.name) || replaced.contains(&s.name) {
             continue;
         }
         let ends = s.blocks.iter().map(|b| b.content_end);
-        let lines = s.key_lines.iter().map(|line| line.end);
+        let lines = s
+            .key_lines
+            .iter()
+            .filter(|_| !root_keys)
+            .map(|line| line.end);
         for end in ends.chain(lines) {
             anchor = Some(anchor.map_or(end, |old| old.max(end)));
         }

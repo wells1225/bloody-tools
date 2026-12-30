@@ -289,7 +289,8 @@ fn edit_slot(slot: &Slot, text: &str) -> Result<String> {
         remove,
         put: vec![(entry, &slot.brisk_after)],
     };
-    super::edit(&slot.kind, text, &edit).map_err(|_| settings_changed())
+    super::edit(&slot.kind, text, &edit)
+        .map_err(|why| Error::invalid(format!("Brisk could not edit the settings because {why}.")))
 }
 
 fn verify_after(slot: &Slot, text: &str) -> Result<()> {
