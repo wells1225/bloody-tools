@@ -563,7 +563,11 @@ mod tests {
 
         let huge = dir.path().join("catalog-2.json");
         let padding = " ".repeat(MAX_CATALOG);
-        fs::write(&huge, format!("{{\"version\":1,\"servers\":{{}}}}{padding}")).unwrap();
+        fs::write(
+            &huge,
+            format!("{{\"version\":1,\"servers\":{{}}}}{padding}"),
+        )
+        .unwrap();
         assert!(List::read(&huge).is_err());
     }
 }
