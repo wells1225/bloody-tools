@@ -57,6 +57,20 @@ pub struct ReadOnlyGraph {
     relations: Vec<RelationInput>,
 }
 
+// A hit skips parsing only. Reopening and comparing the actual bytes also catches
+// same-size in-place edits with a restored timestamp, including other writers.
+priv const CACHE_MAX_BYTES: u64 = 8388608u64
+
+pub struct WriteSnapshot {
+    bytes: std.bytes.Bytes,
+    graph: Graph,
+}
+
+pub struct ReadSnapshot {
+    bytes: std.bytes.Bytes,
+    graph: ReadOnlyGraph,
+}
+
 pub struct EntityInput {
     name: str,
     entity_type: str,
@@ -130,6 +144,8 @@ pub struct GraphStore {
     hostname: str,
     pid: u64,
     unreadable_warns: WarnBudget = WarnBudget {},
+    snapshot: Option<ReadSnapshot> = .None,
+    saved: Option<WriteSnapshot> = .None,
     stale_lock_warns: WarnBudget = WarnBudget {},
 }
 
@@ -842,14 +858,21 @@ priv fn parse_notes_line(line_slice: [u8]) -> ParsedNotesLine {
     }
 }
 
-/// Load the graph strictly for read-only tools (`read_graph`, `search_nodes`, `open_nodes`).
-/// Returns `ReadOnlyGraph`, which has no `raw_line`, `extras_raw`, or `unreadable` buffers
-/// and cannot be passed to `save_graph`.
-priv fn load_graph_for_read(memory_file_path: str, mut warns: WarnBudget) -> ReadOnlyGraph needs { std.sys.Fs } fails { GraphError } {
-    let .Some(file) = open_and_read_notes_file(memory_file_path)? else {
-        return ReadOnlyGraph { entities: [], relations: [] }
+priv fn read_snapshot(mut store: GraphStore) -> ReadSnapshot needs { std.sys.Fs } fails { GraphError } {
+    store.saved = .None
+    let previous = std.mem.replace(mut store.snapshot, .None)
+    let .Some(file) = open_and_read_notes_file(store.memory_file_path)? else {
+        return ReadSnapshot { bytes: std.bytes.Bytes.new(), graph: ReadOnlyGraph { entities: [], relations: [] } }
     }
-
+    match move previous {
+        .Some(old) => {
+            if std.bytes.eq(old.bytes.view_of(), file.bytes.view_of()) {
+                return move old
+            }
+        }
+        .None => {},
+    }
+    let cacheable = file.bytes.len() <= CACHE_MAX_BYTES
     let entities: Vec<EntityInput> = []
     let relations: Vec<RelationInput> = []
     let raw_view = file.bytes.view_of()
@@ -863,7 +886,10 @@ priv fn load_graph_for_read(memory_file_path: str, mut warns: WarnBudget) -> Rea
 
         match parse_notes_line(line_slice) {
             .Blank | .UnknownType => {},
-            .Unreadable { warn } => emit_load_warning(warn, mut warns),
+            .Unreadable { warn } => {
+                cacheable = false
+                emit_load_warning(warn, mut store.unreadable_warns)
+            }
             .Entity { name, entity_type, observations, .. } => {
                 entities.push(EntityInput {
                     name: move name,
@@ -881,13 +907,39 @@ priv fn load_graph_for_read(memory_file_path: str, mut warns: WarnBudget) -> Rea
         }
     }
 
-    ReadOnlyGraph { entities: move entities, relations: move relations }
+    let bytes = if cacheable { move file.bytes } else { std.bytes.Bytes.new() }
+    ReadSnapshot { bytes: move bytes, graph: ReadOnlyGraph { entities: move entities, relations: move relations } }
+}
+
+priv fn retain_read(mut store: GraphStore, move snapshot: ReadSnapshot) {
+    if snapshot.bytes.len() > 0u64 {
+        store.snapshot = .Some(move snapshot)
+    }
+}
+
+priv fn read_entity(e: EntityInput, limit: Option<u64>) -> ReadEntity {
+    let total = e.observations.len()
+    let count = if limit is .Some(n) && n < total { n } else { total }
+    let observations: Vec<str> = []
+    let i = 0u64
+    while i < count {
+        observations.push(e.observations[i].clone())
+        i = i + 1u64
+    }
+    ReadEntity {
+        name: e.name.clone(),
+        entity_type: e.entity_type.clone(),
+        observations: move observations,
+        observation_count: if limit is .Some(_) { .Some(total) } else { .None },
+    }
 }
 
 /// Load the full graph for mutating/saving operations, preserving exact raw line bytes,
 /// extra fields, and unreadable lines. Copies a line only once when it must be kept.
-pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) -> LoadedGraph needs { std.sys.Fs } fails { GraphError } {
-    let .Some(file) = open_and_read_notes_file(memory_file_path)? else {
+priv fn load_for_write(mut store: GraphStore) -> LoadedGraph needs { std.sys.Fs } fails { GraphError } {
+    store.snapshot = .None
+    let saved = std.mem.replace(mut store.saved, .None)
+    let .Some(file) = open_and_read_notes_file(store.memory_file_path)? else {
         return LoadedGraph {
             graph: Graph { entities: [], relations: [] },
             unreadable: [],
@@ -897,6 +949,21 @@ pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) 
         }
     }
     let byte_len = file.bytes.len()
+    match move saved {
+        .Some(old) => {
+            if std.bytes.eq(old.bytes.view_of(), file.bytes.view_of()) {
+                let size = GraphSize {
+                    entities: old.graph.entities.len(),
+                    relations: old.graph.relations.len(),
+                    bytes: byte_len,
+                }
+                return LoadedGraph {
+                    graph: move old.graph, unreadable: [], size: size, existed: true, mode: file.mode,
+                }
+            }
+        }
+        .None => {},
+    }
 
     let entities: Vec<Entity> = []
     let relations: Vec<Relation> = []
@@ -913,7 +980,7 @@ pub fn load_graph_with_unreadable(memory_file_path: str, mut warns: WarnBudget) 
         match parse_notes_line(line_slice) {
             .Blank => {},
             .Unreadable { warn } => {
-                emit_load_warning(warn, mut warns)
+                emit_load_warning(warn, mut store.unreadable_warns)
                 unreadable.push(copy_slice_to_vec(line_slice))
             }
             .UnknownType => unreadable.push(copy_slice_to_vec(line_slice)),
@@ -1089,9 +1156,9 @@ priv fn save_file_ids_match(a: Option<std.sys.FileId>, b: Option<std.sys.FileId>
     }
 }
 
-pub fn save_graph(
-    store: GraphStore,
-    graph: Graph,
+priv fn save_graph(
+    mut store: GraphStore,
+    move graph: Graph,
     unreadable: [Vec<u8>],
     before: Option<GraphSize>,
     capacity_hint: u64,
@@ -1169,6 +1236,11 @@ pub fn save_graph(
             }
         }
         if renamed {
+            // Only publish a snapshot after the durable replace. Reparse files
+            // with skipped lines so subsequent loads still report warnings.
+            if unreadable.len() == 0u64 && content.len() <= CACHE_MAX_BYTES {
+                store.saved = .Some(WriteSnapshot { bytes: move content, graph: move graph })
+            }
             return
         }
         attempt = attempt + 1u64
@@ -1215,7 +1287,7 @@ pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], stop:
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let seen: Set<str> = Set.new()
     for e in loaded.graph.entities {
         seen.insert(e.name.clone())
@@ -1244,7 +1316,7 @@ pub fn op_create_entities(mut store: GraphStore, requested: [EntityInput], stop:
         }
     }
     let before: Option<GraphSize> = if created.len() > 0u64 { .Some(loaded.size) } else { .None }
-    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+    save_graph(mut store, move loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     CreateEntitiesOutcome { created: move created, skipped: move skipped }
 }
 
@@ -1252,7 +1324,7 @@ pub fn op_create_relations(mut store: GraphStore, requested: [RelationInput], st
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let entity_names: Set<str> = Set.new()
     for e in loaded.graph.entities {
         entity_names.insert(e.name.clone())
@@ -1297,7 +1369,7 @@ pub fn op_create_relations(mut store: GraphStore, requested: [RelationInput], st
         }
     }
     let before: Option<GraphSize> = if created.len() > 0u64 { .Some(loaded.size) } else { .None }
-    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+    save_graph(mut store, move loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     CreateRelationsOutcome { created: move created, skipped: move skipped }
 }
 
@@ -1318,7 +1390,7 @@ pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationI
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
     for o in observations {
         if !by_name.contains(o.entity_name) {
@@ -1351,7 +1423,7 @@ pub fn op_add_observations(mut store: GraphStore, observations: [AddObservationI
         })
     }
     let before: Option<GraphSize> = if added_any { .Some(loaded.size) } else { .None }
-    save_graph(store, loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+    save_graph(mut store, move loaded.graph, loaded.unreadable.view_of(), before, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     results
 }
 
@@ -1359,7 +1431,7 @@ pub fn op_delete_entities(mut store: GraphStore, entity_names: [str], stop: Stop
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let present: Set<str> = Set.new()
     for e in loaded.graph.entities {
         present.insert(e.name.clone())
@@ -1391,7 +1463,7 @@ pub fn op_delete_entities(mut store: GraphStore, entity_names: [str], stop: Stop
     let changed = kept_entities.len() < loaded.size.entities || kept_relations.len() < loaded.size.relations
     if changed {
         let next_graph = Graph { entities: move kept_entities, relations: move kept_relations }
-        save_graph(store, next_graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+        save_graph(mut store, move next_graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     }
     DeleteEntitiesOutcome { deleted: move deleted, not_found: move not_found }
 }
@@ -1417,7 +1489,7 @@ pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservati
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let by_name = first_entity_index_by_name(loaded.graph.entities.view_of())
     let deleted_count = 0u64
     let missing_entities: Vec<str> = []
@@ -1455,7 +1527,7 @@ pub fn op_delete_observations(mut store: GraphStore, deletions: [DeleteObservati
         }
     }
     if deleted_count > 0u64 {
-        save_graph(store, loaded.graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+        save_graph(mut store, move loaded.graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     }
     let requested = count_distinct_observations(deletions)
     DeleteObservationsOutcome {
@@ -1469,7 +1541,7 @@ pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], st
     let held = acquire_store_lock(mut store, stop)?
     defer release_held_lock(held)
 
-    let loaded = load_graph_with_unreadable(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = load_for_write(mut store)?
     let stored: Set<str> = Set.new()
     for r in loaded.graph.relations {
         stored.insert(relation_key(r.from, r.to, r.relation_type))
@@ -1493,82 +1565,65 @@ pub fn op_delete_relations(mut store: GraphStore, relations: [RelationInput], st
             }
         }
         let next_graph = Graph { entities: move loaded.graph.entities, relations: move kept }
-        save_graph(store, next_graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
+        save_graph(mut store, move next_graph, loaded.unreadable.view_of(), .None, loaded.size.bytes, loaded.existed, loaded.mode, held)?
     }
     DeleteRelationsOutcome { deleted_count: deleted_count, requested: requested }
 }
 
-priv fn build_read_entities(move entities: Vec<EntityInput>, observation_limit: Option<u64>) -> Vec<ReadEntity> {
-    let out: Vec<ReadEntity> = []
-    for e in move entities {
-        match observation_limit {
-            .None => {
-                out.push(ReadEntity {
-                    name: move e.name,
-                    entity_type: move e.entity_type,
-                    observations: move e.observations,
-                    observation_count: .None,
-                })
-            }
-            .Some(lim) => {
-                let total = e.observations.len()
-                let take = if lim < total { lim } else { total }
-                let sliced: Vec<str> = []
-                let i = 0u64
-                while i < take {
-                    sliced.push(e.observations[i].clone())
-                    i = i + 1u64
-                }
-                out.push(ReadEntity {
-                    name: move e.name,
-                    entity_type: move e.entity_type,
-                    observations: move sliced,
-                    observation_count: .Some(total),
-                })
-            }
-        }
-    }
-    out
-}
-
-priv fn relations_touching(move relations: Vec<RelationInput>, names: Set<str>) -> Vec<RelationInput> {
+priv fn relations_touching(relations: [RelationInput], names: Set<str>) -> Vec<RelationInput> {
     let out: Vec<RelationInput> = []
-    for r in move relations {
+    for r in relations {
         if names.contains(r.from) || names.contains(r.to) {
-            out.push(move r)
+            out.push(RelationInput { from: r.from.clone(), to: r.to.clone(), relation_type: r.relation_type.clone() })
         }
     }
     out
 }
 
 pub fn op_read_graph(mut store: GraphStore, entity_types: Option<Vec<str>>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
-    match entity_types {
-        .None => {
-            ReadGraphResult {
-                entities: build_read_entities(move loaded.entities, observation_limit),
-                relations: move loaded.relations,
-            }
-        }
-        .Some(types) => {
-            let type_set: Set<str> = Set.new()
-            for t in types {
-                type_set.insert(t.clone())
-            }
-            let kept: Vec<EntityInput> = []
-            let names: Set<str> = Set.new()
-            for e in move loaded.entities {
-                if type_set.contains(e.entity_type) {
-                    names.insert(e.name.clone())
-                    kept.push(move e)
-                }
-            }
-            ReadGraphResult {
-                entities: build_read_entities(move kept, observation_limit),
-                relations: relations_touching(move loaded.relations, names),
-            }
+    let loaded = read_snapshot(mut store)?
+    let type_set: Set<str> = Set.new()
+    if entity_types is .Some(types) {
+        for t in types {
+            type_set.insert(t.clone())
         }
     }
+    let kept: Vec<ReadEntity> = []
+    let names: Set<str> = Set.new()
+    for e in move loaded.graph.entities {
+        if entity_types is .None || type_set.contains(e.entity_type) {
+            if entity_types is .Some(_) {
+                names.insert(e.name.clone())
+            }
+            // Bulk reads consume this snapshot. Only the reusable search and
+            // open paths need to clone results out of a retained graph.
+            let total = e.observations.len()
+            let observations = if observation_limit is .Some(n) && n < total {
+                let head: Vec<str> = []
+                for item in move e.observations {
+                    if head.len() == n {
+                        break
+                    }
+                    head.push(move item)
+                }
+                move head
+            } else {
+                move e.observations
+            }
+            kept.push(ReadEntity {
+                name: move e.name,
+                entity_type: move e.entity_type,
+                observations: move observations,
+                observation_count: if observation_limit is .Some(_) { .Some(total) } else { .None },
+            })
+        }
+    }
+    let relations = if entity_types is .None {
+        move loaded.graph.relations
+    } else {
+        relations_touching(loaded.graph.relations.view_of(), names)
+    }
+    ReadGraphResult { entities: move kept, relations: move relations }
 }
 
 priv fn push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
@@ -1696,14 +1751,14 @@ priv fn field_matches_lower_query(field: str, q_bytes: [u8], q_is_ascii: bool, m
 }
 
 pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = read_snapshot(mut store)?
     let q = unicode_lower(query)
     let q_bytes = std.bytes.of_str(q)
     let q_is_ascii = std.bytes.is_ascii(q_bytes)
     let scratch = std.bytes.Bytes.with_capacity(512u64)
-    let kept: Vec<EntityInput> = []
+    let kept: Vec<ReadEntity> = []
     let names: Set<str> = Set.new()
-    for e in move loaded.entities {
+    for e in loaded.graph.entities {
         if limit is .Some(lim) {
             if kept.len() >= lim {
                 break
@@ -1725,31 +1780,29 @@ pub fn op_search_nodes(mut store: GraphStore, query: str, limit: Option<u64>, ob
         }
         if obs_matched {
             names.insert(e.name.clone())
-            kept.push(move e)
+            kept.push(read_entity(e, observation_limit))
         }
     }
-    ReadGraphResult {
-        entities: build_read_entities(move kept, observation_limit),
-        relations: relations_touching(move loaded.relations, names),
-    }
+    let relations = relations_touching(loaded.graph.relations.view_of(), names)
+    retain_read(mut store, move loaded)
+    ReadGraphResult { entities: move kept, relations: move relations }
 }
 
 pub fn op_open_nodes(mut store: GraphStore, names_req: [str], observation_limit: Option<u64>) -> ReadGraphResult needs { std.sys.Fs } fails { GraphError } {
-    let loaded = load_graph_for_read(store.memory_file_path, mut store.unreadable_warns)?
+    let loaded = read_snapshot(mut store)?
     let want: Set<str> = Set.new()
     for n in names_req {
         want.insert(n.clone())
     }
-    let kept: Vec<EntityInput> = []
+    let kept: Vec<ReadEntity> = []
     let matched_names: Set<str> = Set.new()
-    for e in move loaded.entities {
+    for e in loaded.graph.entities {
         if want.contains(e.name) {
             matched_names.insert(e.name.clone())
-            kept.push(move e)
+            kept.push(read_entity(e, observation_limit))
         }
     }
-    ReadGraphResult {
-        entities: build_read_entities(move kept, observation_limit),
-        relations: relations_touching(move loaded.relations, matched_names),
-    }
+    let relations = relations_touching(loaded.graph.relations.view_of(), matched_names)
+    retain_read(mut store, move loaded)
+    ReadGraphResult { entities: move kept, relations: move relations }
 }
