@@ -79,10 +79,11 @@ pub(super) struct Place {
     pub blocked: Option<String>,
 }
 
-struct Shape {
+pub(super) struct Shape {
     keys: Vec<String>,
-    command: String,
-    args: Vec<String>,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
     env: Vec<(String, Option<String>)>,
     env_vars: Vec<String>,
     url: bool,
@@ -91,8 +92,19 @@ struct Shape {
     malformed: bool,
 }
 
+impl Shape {
+    /// The `env` values and the `env_vars` names.
+    pub fn environment(self) -> (Overlay, BTreeSet<String>) {
+        let values = self
+            .env
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, Hidden::new(value?))));
+        (values.collect(), self.env_vars.into_iter().collect())
+    }
+}
+
 /// Reads an entry of either client. TOML becomes JSON first, so both follow the same rules.
-fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
+pub(super) fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
     let value = match kind {
         Kind::Codex => serde_json::to_value(toml::from_str::<toml::Table>(raw).ok()?).ok()?,
         _ => serde_json::from_str(raw).ok()?,
@@ -106,6 +118,7 @@ fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
             .unwrap_or_default()
             .to_owned(),
         args: vec![],
+        cwd: map.get("cwd").and_then(Json::as_str).map(str::to_owned),
         env: vec![],
         env_vars: vec![],
         url: map.get("url").is_some_and(|value| !value.is_null()),
@@ -277,13 +290,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
             _ => "you also have a server with the same name for all projects".into(),
         });
     }
-    let mut env = Overlay::new();
-    for (env_name, value) in shape.env {
-        if let Some(value) = value {
-            env.insert(env_name, Hidden::new(value));
-        }
-    }
-    let forward = shape.env_vars.into_iter().collect();
+    let (env, forward) = shape.environment();
     State::Move {
         launch: Box::new(launch),
         env,
@@ -296,26 +303,20 @@ fn same_dir(left: &Path, right: &Path) -> bool {
         .unwrap_or_else(|_| sources::client_path(left) == sources::client_path(right))
 }
 
+/// The manifest that setup or switch wrote together with this catalog.
+pub(super) fn manifest_path(catalog: &Path) -> Option<PathBuf> {
+    let number = catalog
+        .file_name()?
+        .to_str()?
+        .strip_prefix("catalog-")?
+        .strip_suffix(".json")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| catalog.with_file_name(format!("manifest-{number}.json")))
+}
+
 fn own_catalog(path: &Path, out: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(number) = name
-        .strip_prefix("catalog-")
-        .and_then(|name| name.strip_suffix(".json"))
-    else {
-        return false;
-    };
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    if !same_dir(parent, out) {
-        return false;
-    }
-    parent.join(format!("manifest-{number}.json")).is_file()
+    path.parent().is_some_and(|parent| same_dir(parent, out))
+        && manifest_path(path).is_some_and(|manifest| manifest.is_file())
 }
 
 fn runs_brisk(command: &str) -> bool {
@@ -334,6 +335,9 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
             "its Brisk entry uses the setting `{}`, which Brisk cannot carry over",
             clean(key)
         ));
+    }
+    if shape.enabled_off {
+        return Err("its Brisk entry is turned off".into());
     }
     let mut catalog = None;
     let mut i = 0;
@@ -376,31 +380,12 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
 }
 
 fn manifest_aliases(previous: &Option<Previous>) -> BTreeSet<String> {
-    let Some(path) = previous.as_ref().and_then(|p| p.catalog.as_ref()) else {
-        return BTreeSet::new();
+    let read = || {
+        let manifest = manifest_path(previous.as_ref()?.catalog.as_ref()?)?;
+        let value: Json = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+        Some(value["servers"].as_object()?.keys().cloned().collect())
     };
-    let Some(parent) = path.parent() else {
-        return BTreeSet::new();
-    };
-    let Some(number) = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix("catalog-"))
-        .and_then(|name| name.strip_suffix(".json"))
-    else {
-        return BTreeSet::new();
-    };
-    let Ok(data) = fs::read(parent.join(format!("manifest-{number}.json"))) else {
-        return BTreeSet::new();
-    };
-    let Ok(value) = serde_json::from_slice::<Json>(&data) else {
-        return BTreeSet::new();
-    };
-    value
-        .get("servers")
-        .and_then(Json::as_object)
-        .map(|servers| servers.keys().cloned().collect())
-        .unwrap_or_default()
+    read().unwrap_or_default()
 }
 
 fn next_alias(name: &str, used: &mut BTreeSet<String>) -> String {
@@ -537,6 +522,9 @@ fn build_place(
     }
     if entries.is_empty() {
         return None;
+    }
+    if blocked.is_none() && around.disabled.contains(entry_name) {
+        blocked = Some(format!("`{entry_name}` is turned off in a project"));
     }
     let mut used = manifest_aliases(&brisk);
     let mut servers = Vec::new();

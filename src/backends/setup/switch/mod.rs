@@ -171,8 +171,8 @@ fn place_json(place: &Place, outcome: Option<&std::result::Result<build::Built, 
             for (name, reason) in &built.stayed {
                 stay.push(json!({"name": clean(name), "reason": clean(reason)}));
             }
-            if !built.moved.is_empty() {
-                catalog = json!(built.catalog.to_string_lossy());
+            if let Some(pair) = &built.pair {
+                catalog = json!(pair.catalog.to_string_lossy());
             }
         }
         Some(Err(reason)) => {
@@ -215,6 +215,7 @@ fn place_json(place: &Place, outcome: Option<&std::result::Result<build::Built, 
     }
     row
 }
+
 fn print_text(w: &mut impl Write, places: &[Place]) -> Result<()> {
     for place in places {
         let (client, location) = label(&place.kind);
@@ -289,19 +290,9 @@ pub(crate) fn run(
                 outcomes.push(None);
                 continue;
             }
-            let outcome = match guard::Rules::load(place, root) {
-                Ok(rules) => match build::build(place, &rules, root, &out) {
-                    Ok(Some(built)) => Ok(built),
-                    Ok(None) => Ok(build::Built {
-                        catalog: PathBuf::new(),
-                        entry: Hidden::new(String::new()),
-                        moved: vec![],
-                        stayed: vec![],
-                    }),
-                    Err(e) => Err(e.message),
-                },
-                Err(reason) => Err(reason),
-            };
+            let outcome = guard::Rules::load(place, root).and_then(|rules| {
+                build::build(place, &rules, root, &out).map_err(|error| error.message)
+            });
             match &outcome {
                 Ok(built) => started += built.moved.len(),
                 Err(_) => failed = true,

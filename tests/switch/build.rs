@@ -378,6 +378,32 @@ fn earlier_servers_are_kept_and_not_started() {
     no_key_in_out(&sandbox);
 }
 
+fn list_settings_are_kept() {
+    let sandbox = Sandbox::new();
+    track(&sandbox);
+    let catalog = write_previous(&sandbox, 1, 1, false);
+    let manifest = catalog.with_file_name("manifest-1.json");
+    for path in [&catalog, &manifest] {
+        let mut list: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        list["max_live"] = json!(3);
+        fs::write(path, list.to_string()).unwrap();
+    }
+    let mut settings = with_brisk_entry(&sandbox, catalog.to_str().unwrap(), None);
+    settings["mcpServers"]["fresh"] = peer("fresh", &[]);
+    write_claude(&sandbox, &settings);
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let new = place(&report, "Claude Code", "all projects")["catalog"]
+        .as_str()
+        .unwrap();
+    for path in [new.to_owned(), new.replace("catalog-", "manifest-")] {
+        let list: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(list["max_live"], 3, "{list}");
+        assert!(list["servers"]["old0"].is_object(), "{list}");
+        assert!(list["servers"]["fresh"].is_object(), "{list}");
+    }
+}
+
 fn full_list_keeps_the_rest_out() {
     let sandbox = Sandbox::new();
     track(&sandbox);
@@ -558,6 +584,7 @@ pub fn run() {
     leaky_server_does_not_leak();
     earlier_servers_are_kept_and_not_started();
     moved_servers_get_long_limits();
+    list_settings_are_kept();
     full_list_keeps_the_rest_out();
     extras_move_and_bad_names_stay();
     new_entry_is_tested_first();

@@ -68,6 +68,7 @@ A whole client stays as it is, shown before the question while the other client 
 | --- | --- |
 | Its settings cannot be read or changed safely. | Brisk prints the setup steps instead. |
 | Company-managed settings are present, or your own settings limit which servers may run. | Leave the client as it is. |
+| Brisk is turned off there: its entry in Codex, or `brisk` in `disabledMcpServers` of a project. | Turn it on first. |
 | Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
 | Its Brisk entry uses a catalog that `brisk setup` did not write. | Point the entry at a catalog `brisk setup` wrote, or leave it as it is. |

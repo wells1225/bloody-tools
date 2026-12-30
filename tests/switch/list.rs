@@ -369,6 +369,32 @@ fn same_name_in_another_project_stays() {
     );
 }
 
+fn a_brisk_that_is_turned_off_takes_no_servers() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({
+            "mcpServers": {"github": server()},
+            "projects": {"C:\\unrelated": {"disabledMcpServers": ["brisk"]}}
+        }),
+    );
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.brisk]\ncommand = \"brisk\"\nargs = [\"mcp\"]\nenabled = false\n[mcp_servers.github]\ncommand = {}\n",
+            json!(exe_path())
+        ),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    assert_eq!(user["blocked"], "`brisk` is turned off in a project");
+    let codex = place(&report, "Codex", "all projects");
+    assert_eq!(codex["blocked"], "its Brisk entry is turned off");
+    for place in [user, codex] {
+        assert!(!moved(place, "github"), "{place}");
+    }
+}
+
 pub fn run() {
     lists_all_three_places();
     stays_with_a_reason();
@@ -377,6 +403,7 @@ pub fn run() {
     official_memory_is_listed_as_itself();
     project_brisk_blocks_user_place();
     an_entry_named_brisk_may_be_another_program();
+    a_brisk_that_is_turned_off_takes_no_servers();
     same_name_in_another_project_stays();
     foreign_catalog_or_root_blocks_place();
     unreadable_settings_block_only_that_client();

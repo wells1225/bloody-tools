@@ -374,18 +374,19 @@ impl Manifest {
     }
 }
 
-pub(crate) fn index_server(
+/// Starts one server and stores its lists. `budget` covers a whole catalog.
+fn index_server(
     alias: &str,
     server: &Server,
     root: &Path,
     overlay: &hidden::Overlay,
+    budget: &mut SchemaBudget,
 ) -> Result<Server> {
     let with_alias = |mut e: Error| {
         e.message = format!("{alias}: {}", e.message);
         e
     };
     let mut s = server.clone();
-    let mut budget = SchemaBudget::default();
     let client =
         Client::start_with(Arc::new(s.clone()), root, None, overlay).map_err(with_alias)?;
     let mut snapshot = client
@@ -403,7 +404,7 @@ pub(crate) fn index_server(
 }
 
 /// Checks a whole catalog with the same rules `Manifest::load` uses.
-pub(crate) fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
+fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
     let manifest = Manifest {
         version: 1,
         max_live: 1,
@@ -423,9 +424,9 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     let mut count = 0;
     let mut extras_total = 0;
     let empty = hidden::Overlay::new();
+    let mut budget = SchemaBudget::default();
     for (alias, s) in &mut manifest.servers {
-        let indexed = index_server(alias, s, root, &empty)?;
-        *s = indexed;
+        *s = index_server(alias, s, root, &empty, &mut budget)?;
         count += s.tools.len() + s.actions.len();
         extras_total += s.offered.len();
         if count > MAX_TOOLS {
