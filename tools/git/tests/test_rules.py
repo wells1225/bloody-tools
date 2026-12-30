@@ -1,6 +1,6 @@
 """Brisk-git own-rules tests:
-1. --repository / -r refused at start (exit 1, single error line, never starts).
-2. Zero git stderr text in any answer (partial clone failing lazy fetch with made-up token).
+1. --repository / -r that cannot be honored refused at start (exit 1, single error line, never starts).
+2. No credential in git's message (partial clone failing lazy fetch with made-up token).
 3. Output over 10 MiB capture limit fails cleanly (never returns a cut diff/blob).
 4. Missing `git` on PATH returns clean tool error and server stays alive.
 5. Child git never reads parent MCP stdin (pipelined calls while slow git hook runs).
@@ -44,12 +44,15 @@ def make_repo(td: Path, name: str, env: dict[str, str]) -> Path:
 
 def test_repository_flag_refused(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_flag", env)
+    missing = td / "repo_flag_missing"
     cases = [
-        ["--repository", str(repo)],
-        [f"--repository={repo}"],
-        ["-r", str(repo)],
+        ["--repository", str(missing)],
+        [f"--repository={missing}"],
+        ["-r", str(missing)],
         [f"-r={repo}"],
         [f"-r{repo}"],
+        ["--repository", str(repo), "-r", str(repo)],
+        ["--repository"],
     ]
     for argv in cases:
         res = subprocess.run(
@@ -62,7 +65,7 @@ def test_repository_flag_refused(brisk_bin: Path, td: Path, env: dict[str, str])
         assert res.returncode == 1, f"{argv}: expected exit 1, got {res.returncode}"
         assert res.stdout == b"", f"{argv}: expected empty stdout, got {res.stdout!r}"
         err = res.stderr.decode("utf-8", "replace").strip()
-        assert "\n" not in err and "--repository" in err, f"{argv}: unexpected stderr {err!r}"
+        assert "\n" not in err and ("--repository" in err or "does not exist" in err), f"{argv}: unexpected stderr {err!r}"
         assert_no_host_privacy_leak(err, td, f"flag:{argv}")
 
 
@@ -96,7 +99,7 @@ def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[s
     raw_fail = git_run(["cat-file", "blob", blob_sha], pc, env, check=False)
     assert raw_fail.returncode != 0, "Expected partial clone lazy fetch to fail"
 
-    # Now call brisk-git `git_show` on the unfetched blob: MUST NOT leak token or URL or stderr!
+    # Now call brisk-git `git_show` on the unfetched blob: git's message is shown, without the token.
     c = McpStdioClient([str(brisk_bin)], env)
     try:
         c.initialize()
@@ -104,11 +107,12 @@ def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[s
         kind, text, _ = extract_tool_outcome(resp)
         assert kind == "tool_error", f"Expected tool_error on failing lazy fetch, got {kind}: {text!r}"
         assert text.startswith("git ") and " failed (exit " in text, f"Unexpected error text: {text!r}"
-        for forbidden in (token, "127.0.0.1", "https://", "alice", "api_key", "fatal:"):
+        assert text.endswith("127.0.0.1:1/private/repo.git?<redacted>"), f"Unexpected error text: {text!r}"
+        for forbidden in (token, "alice", "api_key"):
             assert forbidden not in text, f"git stderr leaked {forbidden!r} into answer: {text!r}"
         assert_no_host_privacy_leak(text, td, "partial_clone_err")
 
-        # Also check ordinary failed git commands emit only `git <cmd> failed (exit N)`
+        # Ordinary failed git commands say `git <cmd> failed (exit N): <git's message>`
         for tool, args in [
             ("git_diff", {"repo_path": str(up_src), "target": "no_such_ref_xyz"}),
             ("git_show", {"repo_path": str(up_src), "revision": "no_such_ref_xyz"}),
@@ -118,7 +122,7 @@ def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[s
             k2, t2, _ = extract_tool_outcome(r2)
             assert k2 == "tool_error", f"{tool}: expected tool_error, got {k2}"
             assert t2.startswith("git ") and " failed (exit " in t2, f"{tool}: unexpected error {t2!r}"
-            assert "fatal:" not in t2 and "error:" not in t2, f"{tool}: stderr leaked: {t2!r}"
+            assert "): " in t2 and "no_such_ref_xyz" in t2, f"{tool}: git's message is missing: {t2!r}"
             assert_no_host_privacy_leak(t2, td, f"failed_{tool}")
     finally:
         rc, err = c.close()
@@ -171,7 +175,7 @@ def test_missing_git_on_path(brisk_bin: Path, td: Path, env: dict[str, str]) -> 
         assert_no_host_privacy_leak(text, td, "missing_git")
         # Server must stay alive after missing-git error
         tools = c.list_tools()
-        assert len(tools) == 8
+        assert len(tools) == 9
     finally:
         rc, err = c.close()
         assert rc == 0 and err == b"", f"missing_git server exit={rc} err={err!r}"
@@ -354,7 +358,7 @@ def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) ->
         kind, text, _ = extract_tool_outcome(resp)
         assert kind == "tool_error" and "GIT_CONFIG_COUNT" in text, f"Bad GIT_CONFIG_COUNT not refused cleanly: {kind} {text!r}"
         assert_no_host_privacy_leak(text, td, "bad_git_config_count")
-        assert len(c2.list_tools()) == 8
+        assert len(c2.list_tools()) == 9
     finally:
         rc, err = c2.close()
         assert rc == 0 and err == b""

@@ -1,0 +1,987 @@
+/// Folder limit (`--repository`), credential redaction, and `git_remote` for brisk-git.
+/// Behavior follows mcp-server-git 2026.12.25 (see NOTICES.txt); docs/git.md lists the differences.
+namespace brisk_git
+
+pub const REDACTED: str = "<redacted>"
+
+/// The most characters of an error that carries git's own message.
+pub const GIT_TEXT_LIMIT: u64 = 2_000u64
+
+/// The settings git takes a remote's address from. A remote without a URL is reached by its name.
+priv const REMOTE_KEYS: str = "^(remote\\..*|url\\..*\\.(insteadof|pushinsteadof)|extensions\\.partialclone)$$"
+
+priv const IN_PIECES: str = "git's message is not shown because it could repeat a configured remote address that may hold a credential"
+
+// --- Redaction of credentials in URLs ---
+
+priv fn is_ascii_alnum(c: u8) -> bool {
+    is_ascii_alpha(c) || (c >= 48u8 && c <= 57u8)
+}
+
+/// `[A-Za-z0-9+.-]`
+priv fn is_scheme_byte(c: u8) -> bool {
+    is_ascii_alnum(c) || c == 43u8 || c == 45u8 || c == 46u8
+}
+
+/// Bytes in the whitespace character that ends just before `at`, or 0.
+/// The set is Python's `str.isspace`.
+priv fn space_before(b: [u8], at: u64) -> u64 {
+    if at == 0u64 {
+        return 0u64
+    }
+    let c = b[at - 1u64]
+    if c == 32u8 || (c >= 9u8 && c <= 13u8) || (c >= 28u8 && c <= 31u8) {
+        return 1u64
+    }
+    if at >= 2u64 && b[at - 2u64] == 194u8 && (c == 133u8 || c == 160u8) {
+        return 2u64
+    }
+    if at >= 3u64 {
+        let x = b[at - 3u64]
+        let y = b[at - 2u64]
+        if (x == 225u8 && y == 154u8 && c == 128u8)
+            || (x == 226u8 && y == 128u8 && ((c >= 128u8 && c <= 138u8) || c == 168u8 || c == 169u8 || c == 175u8))
+            || (x == 226u8 && y == 129u8 && c == 159u8)
+            || (x == 227u8 && y == 128u8 && c == 128u8)
+        {
+            return 3u64
+        }
+    }
+    0u64
+}
+
+priv fn has_space(b: [u8], from: u64) -> bool {
+    let i = from + 1u64
+    while i <= b.len() {
+        let w = space_before(b, i)
+        if w > 0u64 && i - w >= from {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// End of `<transport>::` at `from`: git's transport name, or an empty one.
+priv fn helper_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    if i < b.len() && is_ascii_alnum(b[i]) {
+        while i < b.len() && is_scheme_byte(b[i]) {
+            i = i + 1u64
+        }
+    }
+    if i + 1u64 < b.len() && b[i] == 58u8 && b[i + 1u64] == 58u8 {
+        Option.Some(i + 2u64)
+    } else {
+        Option.None
+    }
+}
+
+/// End of `<scheme>://` at `from`.
+priv fn scheme_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    if i >= b.len() || !is_ascii_alpha(b[i]) {
+        return Option.None
+    }
+    while i < b.len() && is_scheme_byte(b[i]) {
+        i = i + 1u64
+    }
+    if i + 2u64 < b.len() && b[i] == 58u8 && b[i + 1u64] == 47u8 && b[i + 2u64] == 47u8 {
+        Option.Some(i + 3u64)
+    } else {
+        Option.None
+    }
+}
+
+priv struct UrlStart {
+    from: u64,
+    to: u64,
+}
+
+/// The `<scheme>://` whose slashes begin at `slashes`, if a scheme stands before them.
+priv fn scheme_before(b: [u8], slashes: u64) -> Option<u64> {
+    if slashes == 0u64 || b[slashes - 1u64] != 58u8 {
+        return Option.None
+    }
+    let colon = slashes - 1u64
+    let from = colon
+    while from > 0u64 && is_scheme_byte(b[from - 1u64]) {
+        from = from - 1u64
+    }
+    while from < colon && !is_ascii_alpha(b[from]) {
+        from = from + 1u64
+    }
+    if from < colon { Option.Some(from) } else { Option.None }
+}
+
+/// The first URL in free text: `<scheme>://` with an optional `<transport>::` before it, or a `//`
+/// that opens a word or a quotation.
+priv fn find_url_start(b: [u8]) -> Option<UrlStart> {
+    let slashes = std.bytes.of_str("//")
+    let n = b.len()
+    let p = std.bytes.find(b, 0u64, n, slashes)
+    while p < n {
+        if scheme_before(b, p) is .Some(scheme) {
+            let from = scheme
+            if scheme >= 3u64 && b[scheme - 1u64] == 58u8 && b[scheme - 2u64] == 58u8 {
+                let end = scheme - 2u64
+                let h = end
+                while h > 0u64 && is_scheme_byte(b[h - 1u64]) {
+                    h = h - 1u64
+                }
+                while h < end && !is_ascii_alnum(b[h]) {
+                    h = h + 1u64
+                }
+                if h < end {
+                    from = h
+                }
+            }
+            return Option.Some(UrlStart { from: from, to: p + 2u64 })
+        }
+        if p == 0u64 || b[p - 1u64] == 39u8 || b[p - 1u64] == 34u8 || space_before(b, p) > 0u64 {
+            return Option.Some(UrlStart { from: p, to: p + 2u64 })
+        }
+        p = std.bytes.find(b, p + 1u64, n, slashes)
+    }
+    Option.None
+}
+
+priv fn has_embedded_url(b: [u8]) -> bool {
+    let slashes = std.bytes.of_str("//")
+    let n = b.len()
+    let p = std.bytes.find(b, 0u64, n, slashes)
+    while p < n {
+        if scheme_before(b, p) is .Some(_) {
+            return true
+        }
+        p = std.bytes.find(b, p + 1u64, n, slashes)
+    }
+    false
+}
+
+/// Hide every query value and the fragment. Parameter names stay; a bare parameter is hidden whole.
+priv fn redact_query_and_fragment(rest: str) -> str {
+    let b = std.bytes.of_str(rest)
+    let n = b.len()
+    let hash = std.bytes.find_byte(b, 0u64, n, 35u8)
+    let mark = std.bytes.find_byte(b, 0u64, hash, 63u8)
+    let out = rest[0u64..mark].clone()
+    if mark < hash {
+        out = "${out}?"
+        let at = mark + 1u64
+        loop {
+            let end = std.bytes.find_byte(b, at, hash, 38u8)
+            let eq = std.bytes.find_byte(b, at, end, 61u8)
+            if eq < end {
+                let name = rest[at..eq]
+                out = "${out}${name}=${REDACTED}"
+            } else if at < end {
+                out = "${out}${REDACTED}"
+            }
+            if end >= hash {
+                break
+            }
+            out = "${out}&"
+            at = end + 1u64
+        }
+    }
+    if hash < n {
+        out = if hash + 1u64 < n { "${out}#${REDACTED}" } else { "${out}#" }
+    }
+    out
+}
+
+/// `url` when it is not a remote-helper address.
+priv fn redact_plain_url(url: str) -> str {
+    let b = std.bytes.of_str(url)
+    let n = b.len()
+    let scheme = ""
+    let start = 0u64
+    if scheme_end(b, 0u64) is .Some(end) {
+        start = end
+        scheme = url[0u64..(end - 3u64)].clone()
+    } else if has_embedded_url(b) {
+        return REDACTED.clone()
+    } else if url.starts_with("//") {
+        start = 2u64
+    } else {
+        return url.clone()
+    }
+    let prefix = url[0u64..start]
+
+    // The user part runs to the last '@' before the first '/'.
+    let slash = std.bytes.find_byte(b, start, n, 47u8)
+    let at = slash
+    while at > start && b[at - 1u64] != 64u8 {
+        at = at - 1u64
+    }
+    let head = prefix.clone()
+    if at > start {
+        let user_end = at - 1u64
+        if std.bytes.find_byte2(b, start, user_end, 63u8, 35u8) < user_end {
+            return "${prefix}${REDACTED}"
+        }
+        let is_ssh = ascii_eq_ignore_case(scheme, "ssh")
+            || ascii_eq_ignore_case(scheme, "git+ssh")
+            || ascii_eq_ignore_case(scheme, "ssh+git")
+        if is_ssh {
+            let colon = std.bytes.find_byte(b, start, user_end, 58u8)
+            let user = url[start..colon]
+            head = if colon < user_end { "${prefix}${user}:${REDACTED}@" } else { "${prefix}${user}@" }
+        } else {
+            head = "${prefix}${REDACTED}@"
+        }
+    }
+    let rest = url[at..n]
+    if ascii_eq_ignore_case(scheme, "file") {
+        return "${head}${rest}"
+    }
+    let shown = redact_query_and_fragment(rest)
+    "${head}${shown}"
+}
+
+priv struct HelperSplit {
+    /// Where the address after every `<transport>::` begins; 0 without one.
+    address: u64,
+    /// Whether that address is a URL, whose parts can be told apart.
+    is_readable: bool,
+}
+
+priv fn split_helpers(b: [u8]) -> HelperSplit {
+    let at = 0u64
+    while helper_end(b, at) is .Some(address) {
+        at = address
+        let is_readable = helper_end(b, at) is .Some(_)
+            || (scheme_end(b, at) is .Some(_) && !has_space(b, at))
+        if !is_readable {
+            return HelperSplit { address: at, is_readable: false }
+        }
+    }
+    HelperSplit { address: at, is_readable: true }
+}
+
+/// `url` with any credential in it replaced by `<redacted>`.
+pub fn redact_url(url: str) -> str {
+    let n = url.len()
+    let split = split_helpers(std.bytes.of_str(url))
+    if split.address == n {
+        return url.clone()
+    }
+    let transports = url[0u64..split.address]
+    let shown = if split.is_readable { redact_plain_url(url[split.address..n].clone()) } else { REDACTED.clone() }
+    "${transports}${shown}"
+}
+
+/// `text` with any credential in a URL it quotes hidden. Where a URL ends inside text cannot be
+/// known, so everything from its first '?' or '#' on is hidden.
+pub fn redact_urls_in(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let .Some(start) = find_url_start(b) else {
+        return text.clone()
+    }
+    if std.bytes.find(b, start.to, n, std.bytes.of_str("//")) < n {
+        if std.bytes.find_byte3(b, start.from, n, 64u8, 63u8, 35u8) < n {
+            let before = text[0u64..start.to]
+            return "${before}${REDACTED}"
+        }
+        return text.clone()
+    }
+    let before = text[0u64..start.from]
+    let url = redact_url(text[start.from..n].clone())
+    let ub = std.bytes.of_str(url)
+    let mark = std.bytes.find_byte2(ub, 0u64, ub.len(), 63u8, 35u8)
+    if mark < ub.len() {
+        let kept = url[0u64..(mark + 1u64)]
+        "${before}${kept}${REDACTED}"
+    } else {
+        "${before}${url}"
+    }
+}
+
+// --- Error text ---
+
+priv fn first_chars(s: str, limit: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let seen = 0u64
+    let i = 0u64
+    while i < b.len() {
+        if (b[i] & 192u8) != 128u8 {
+            if seen == limit {
+                return s[0u64..i].clone()
+            }
+            seen = seen + 1u64
+        }
+        i = i + 1u64
+    }
+    s.clone()
+}
+
+/// Every address the settings give a remote, before rewrites: its URLs and its name.
+priv fn remote_addresses(entries: [ConfigEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ""
+    for e in entries {
+        if remote_name(e.key) is .Some(name) {
+            if name != last {
+                out.push(name.clone())
+                last = name
+            }
+        }
+        if is_remote_url(e.key) || e.key == "extensions.partialclone" {
+            out.push(e.value.clone())
+        }
+    }
+    out
+}
+
+/// The remote-helper addresses `git_remote` withholds whole. Git quotes such an address without its
+/// `<transport>::`, so nothing in git's message marks it as a URL. Longest first.
+priv fn withheld_helper_addresses(entries: [ConfigEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    let addresses = remote_addresses(entries)
+    for address in addresses {
+        push_withheld_address(mut out, address)
+    }
+    for e in entries {
+        let .Some(base) = rewrite_base(e.key) else {
+            continue
+        }
+        push_withheld_address(mut out, e.value)
+        push_withheld_address(mut out, base)
+        // A rewrite can put the transport and the address together from two values.
+        for address in addresses {
+            if address.starts_with(e.value) {
+                let rest = address[e.value.len()..address.len()]
+                push_withheld_address(mut out, "${base}${rest}")
+            }
+        }
+    }
+    out.sort_by({ a, b => b.len().cmp(a.len()) })
+    out
+}
+
+priv fn push_withheld_address(mut out: Vec<str>, url: str) {
+    let split = split_helpers(std.bytes.of_str(url))
+    if !split.is_readable && split.address < url.len() {
+        out.push(url[split.address..url.len()].clone())
+    }
+}
+
+/// Whether git, or a program it starts, can repeat `address` in a form a search does not find: the
+/// words of a command line one by one, a control character as `?`, a `%` form decoded, bytes that
+/// are not UTF-8 as letters (Windows), a `'` or `!` with the quoting git adds for a shell, or a long
+/// address cut (git cuts a message at 4,096 bytes).
+priv fn can_be_repeated_in_pieces(address: str) -> bool {
+    let b = std.bytes.of_str(address)
+    if b.len() > 1_000u64 {
+        return true
+    }
+    for c in b {
+        if c <= 32u8 || c >= 127u8 || c == 33u8 || c == 37u8 || c == 39u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether git also takes remotes from files in the old `remotes/` and `branches/` folders. Yes when
+/// either holds anything or cannot be listed.
+priv fn has_remote_files(repo: RepoInfo) -> bool needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    // Git looks at the folder it starts in again, which can lead to another git directory. Not with
+    // `open_repo`: that also looks up what a `gitdir` file there names, which git does not.
+    let git_dir = match open_dot_git(repo.cwd, repo.cwd)? {
+        .Some(found) => found.git_dir.clone(),
+        .None => {
+            if !is_git_dir(repo.cwd) {
+                fail GitErr { message: "Not a valid Git repository: ${repo.cwd}" }
+            }
+            repo.cwd.clone()
+        }
+    }
+    let .Some(common_dir) = common_dir_of(git_dir) else {
+        return true
+    }
+    for folder in ["remotes", "branches"] {
+        let is_clear = try {
+            let listing = std.sys.Fs.list_lossless(path_join(common_dir, folder))?
+            listing.entries.is_empty() && listing.invalid.is_empty()
+        } catch {
+            std.sys.IoError { kind, .. } => kind == .NotFound,
+        }
+        if !is_clear {
+            return true
+        }
+    }
+    false
+}
+
+/// `message` as it may reach the client. URLs go first: a short address replaced before them could
+/// split a URL so that it is no longer recognized.
+priv fn redact_error(message: str, addresses: [str]) -> str {
+    let out = redact_urls_in(message)
+    for address in addresses {
+        out = out.replace(address, REDACTED)
+    }
+    out
+}
+
+/// The text for a command that failed in the repository at `path`, the only place that shows what
+/// git wrote.
+pub fn git_error_text(path: str, err: GitErr) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if err.git_text.is_empty() {
+        return redact_urls_in(err.message)
+    }
+    let is_complete = true
+    let addresses: Vec<str> = try {
+        let repo = open_repo(path)?
+        let entries = read_remote_config(repo)?
+        // With `vcs`, git makes a helper address out of a URL that does not look like one.
+        is_complete = names_with_vcs(entries.view_of()).is_empty() && !has_remote_files(repo)?
+        withheld_helper_addresses(entries.view_of())
+    } catch {
+        GitErr { .. } => return redact_urls_in("${err.message}; git's message is not shown because the configured remote addresses could not be read"),
+    }
+    for address in addresses {
+        is_complete = is_complete && !can_be_repeated_in_pieces(address)
+    }
+    if !is_complete {
+        return redact_urls_in("${err.message}; ${IN_PIECES}")
+    }
+    first_chars(redact_error("${err.message}: ${err.git_text}", addresses.view_of()), GIT_TEXT_LIMIT)
+}
+
+// --- git_remote ---
+
+/// A setting as `git config` lists it: section and last part of the key in lower case.
+priv struct ConfigEntry {
+    key: str,
+    value: str,
+}
+
+/// The `<name>` of a `remote.<name>.<setting>` key.
+priv fn remote_name(key: str) -> Option<str> {
+    let b = std.bytes.of_str(key)
+    let end = b.len()
+    while end > 0u64 && b[end - 1u64] != 46u8 {
+        end = end - 1u64
+    }
+    if !key.starts_with("remote.") || end <= 8u64 {
+        return Option.None
+    }
+    Option.Some(key[7u64..(end - 1u64)].clone())
+}
+
+priv fn is_remote_url(key: str) -> bool {
+    remote_name(key) is .Some(_) && (key.ends_with(".url") || key.ends_with(".pushurl"))
+}
+
+/// The remotes that git reaches through the helper their `vcs` setting names.
+priv fn names_with_vcs(entries: [ConfigEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries {
+        if e.key.ends_with(".vcs") {
+            if remote_name(e.key) is .Some(name) {
+                out.push(name)
+            }
+        }
+    }
+    out
+}
+
+/// The `<base>` of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` key.
+priv fn rewrite_base(key: str) -> Option<str> {
+    let n = key.len()
+    if !key.starts_with("url.") {
+        return Option.None
+    }
+    if key.ends_with(".insteadof") && n >= 14u64 {
+        return Option.Some(key[4u64..(n - 10u64)].clone())
+    }
+    if key.ends_with(".pushinsteadof") && n >= 18u64 {
+        return Option.Some(key[4u64..(n - 14u64)].clone())
+    }
+    Option.None
+}
+
+priv fn read_remote_config(repo: RepoInfo) -> Vec<ConfigEntry> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let raw = run_git(repo, "config", ["config", "-z", "--get-regexp", REMOTE_KEYS.clone()])?
+    let text = decode_git_raw(raw)
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let out: Vec<ConfigEntry> = []
+    let at = 0u64
+    while at < n {
+        let end = std.bytes.find_byte(b, at, n, 0u8)
+        let eol = std.bytes.find_byte(b, at, end, 10u8)
+        let value = if eol < end { text[(eol + 1u64)..end].clone() } else { "" }
+        out.push(ConfigEntry { key: text[at..eol].clone(), value: move value })
+        at = end + 1u64
+    }
+    out
+}
+
+/// One `<url> (fetch|push)[ [filter]]` as `git remote -v` prints it after the name.
+priv fn redact_remote_entry(entry: str, has_vcs: bool) -> Option<str> {
+    let b = std.bytes.of_str(entry)
+    let n = b.len()
+    let i = n
+    while i > 0u64 {
+        i = i - 1u64
+        if b[i] != 32u8 {
+            continue
+        }
+        let tail = entry[i..n]
+        let used = if tail.starts_with(" (fetch)") {
+            8u64
+        } else if tail.starts_with(" (push)") {
+            7u64
+        } else {
+            continue
+        }
+        let filter = entry[(i + used)..n]
+        if filter.is_empty() || (filter.len() >= 3u64 && filter.starts_with(" [") && filter.ends_with("]")) {
+            let url = if has_vcs { REDACTED.clone() } else { redact_url(entry[0u64..i].clone()) }
+            return Option.Some("${url}${tail}")
+        }
+    }
+    Option.None
+}
+
+/// A remote's name as it may be shown. Git names a remote after its address when it saves one itself.
+priv fn redact_remote_name(name: str) -> str {
+    let split = split_helpers(std.bytes.of_str(name))
+    if split.is_readable { redact_urls_in(name) } else { redact_url(name) }
+}
+
+/// `line` with its credentials redacted, or `<redacted>` when it is not a line git prints for one of
+/// `names`. The URL of a remote in `vcs_names` is hidden whole.
+priv fn redact_remote_line(names: [str], vcs_names: [str], line: str) -> str {
+    let best: Option<u64> = Option.None
+    for name in names {
+        let longer = match best {
+            .Some(len) => name.len() > len,
+            .None => true,
+        }
+        if !name.is_empty() && longer && line.starts_with("${name}\t") {
+            best = Option.Some(name.len())
+        }
+    }
+    let .Some(len) = best else {
+        return REDACTED.clone()
+    }
+    // A name with a tab can make the line fit more than one remote.
+    let has_vcs = false
+    for name in vcs_names {
+        has_vcs = has_vcs || line.starts_with("${name}\t")
+    }
+    match redact_remote_entry(line[(len + 1u64)..line.len()].clone(), has_vcs) {
+        .Some(entry) => {
+            let name = redact_remote_name(line[0u64..len].clone())
+            "${name}\t${entry}"
+        }
+        .None => REDACTED.clone(),
+    }
+}
+
+priv fn split_lines(text: str) -> Vec<str> {
+    let b = std.bytes.of_str(text)
+    let out: Vec<str> = []
+    let at = 0u64
+    loop {
+        let end = std.bytes.find_byte(b, at, b.len(), 10u8)
+        out.push(text[at..end].clone())
+        if end >= b.len() {
+            break
+        }
+        at = end + 1u64
+    }
+    out
+}
+
+pub fn cmd_git_remote(repo_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { GitErr } {
+    let repo = open_repo(repo_path)?
+    let entries = read_remote_config(repo)?
+    for e in entries {
+        if !is_remote_url(e.key) && rewrite_base(e.key) is .None {
+            continue
+        }
+        let vb = std.bytes.of_str(e.value)
+        if std.bytes.find_byte(vb, 0u64, vb.len(), 10u8) < vb.len() {
+            fail GitErr { message: "A configured remote URL contains a newline, so the remotes cannot be listed without risking a credential in it; git refuses such URLs as well" }
+        }
+    }
+    let vcs_names = names_with_vcs(entries.view_of())
+    let names = split_lines(decode_git_text(run_git(repo, "remote", ["remote"])?))
+    let listing = decode_git_text(run_git(repo, "remote", ["remote", "-v"])?)
+    if listing.is_empty() {
+        return "No remotes configured"
+    }
+    let out = ""
+    let first = true
+    for line in split_lines(listing) {
+        let shown = redact_remote_line(names.view_of(), vcs_names.view_of(), line)
+        out = if first { shown } else { "${out}\n${shown}" }
+        first = false
+    }
+    out
+}
+
+// --- Folder limit ---
+
+/// The folder `--repository` named, as it was when the server started.
+pub struct AllowedRepo {
+    pub path: str,
+    id: std.sys.FileId,
+    /// Whether it is a bare repository. If not, the folder itself can hold tracked files.
+    is_bare: bool,
+}
+
+/// Identity of a folder that is no link (on Windows a junction is one), or None when there is none
+/// or the file system gives none.
+priv fn folder_id(st: std.sys.Stat) -> Option<std.sys.FileId> {
+    if st.kind == .Dir { st.file_id() } else { Option.None }
+}
+
+priv fn folder_id_at(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    try {
+        folder_id(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn same_id(a: std.sys.FileId, b: std.sys.FileId) -> bool {
+    a.dev == b.dev && a.low == b.low && a.high == b.high
+}
+
+/// The computer a Windows network path names (`?` or `.` for a device path).
+priv fn windows_server(path: str) -> Option<str> {
+    let b = std.bytes.of_str(path)
+    let n = b.len()
+    if !is_windows() || n < 2u64 || !is_sep(b[0u64]) || !is_sep(b[1u64]) {
+        return Option.None
+    }
+    let end = std.bytes.find_byte2(b, 2u64, n, 47u8, 92u8)
+    Option.Some(path[2u64..end].clone())
+}
+
+/// Asking Windows about a network path can send this user's login to the computer it names, so
+/// only the root's own computer is asked. `\??\` is a device path that can name a computer too.
+priv fn may_ask_about(root: str, path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    if is_windows() && b.len() >= 4u64 && is_sep(b[0u64]) && b[1u64] == 63u8 && b[2u64] == 63u8 && is_sep(b[3u64]) {
+        return false
+    }
+    let .Some(server) = windows_server(path) else {
+        return true
+    }
+    match windows_server(root) {
+        .Some(own) => ascii_eq_ignore_case(own, server),
+        .None => false,
+    }
+}
+
+/// Windows opens these under another name than the one written: a part that ends in a dot or a
+/// space, a stream (`name:stream`), and the `\\?\` and `\\.\` forms.
+priv fn windows_rewrites_name(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    let n = b.len()
+    let i = 0u64
+    if windows_server(path) is .Some(server) {
+        if server == "?" {
+            return true
+        }
+    } else if n >= 2u64 && is_ascii_alpha(b[0u64]) && b[1u64] == 58u8 {
+        i = 2u64
+    }
+    while i < n {
+        if b[i] == 58u8 {
+            return true
+        }
+        let last = i + 1u64 == n || is_sep(b[i + 1u64])
+        if last && (b[i] == 46u8 || b[i] == 32u8) {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Whether a part of `path` is `.` or `..`. A resolved path has none, except below a folder that does
+/// not exist, where nothing tells yet what such a part means.
+priv fn has_dot_part(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    let from = 0u64
+    let i = 0u64
+    while i <= b.len() {
+        if i == b.len() || is_sep(b[i]) {
+            let part = path[from..i]
+            if part == "." || part == ".." {
+                return true
+            }
+            from = i + 1u64
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+/// The longest path looked up for a call, and the most separators in it. Git opens nothing longer, and
+/// the time to look up a folder that does not exist grows with the square of its depth.
+const MAX_PATH_BYTES: u64 = 4_096u64
+const MAX_PATH_PARTS: u64 = 256u64
+
+priv fn is_too_long(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    if b.len() > MAX_PATH_BYTES {
+        return true
+    }
+    let parts = 0u64
+    for c in b {
+        if is_sep(c) {
+            parts = parts + 1u64
+        }
+    }
+    parts > MAX_PATH_PARTS
+}
+
+/// Whether the resolved `path` is the folder `home` or lies below it. The folders on the way up are
+/// compared by identity, so letter case, short names and slashes do not matter, and a name that
+/// only starts like the root's does not pass. Anything unclear is a no.
+priv fn is_within(home: std.sys.FileId, path: str) -> bool needs { std.sys.Fs } {
+    if has_dot_part(path) || (is_windows() && windows_rewrites_name(path)) {
+        return false
+    }
+    let cur = path.clone()
+    loop {
+        let found: Option<std.sys.Stat> = try {
+            Option.Some(std.sys.Fs.lstat(cur)?)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .NotFound {
+                    return false
+                }
+                Option.None
+            }
+        }
+        if found is .Some(st) {
+            if st.kind == .Symlink {
+                return false
+            }
+            if folder_id(st) is .Some(id) {
+                if same_id(home, id) {
+                    return true
+                }
+            }
+        }
+        let up = path_parent(cur)
+        if up == cur {
+            return false
+        }
+        cur = up
+    }
+}
+
+priv fn resolve_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.resolve(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+/// Git reads `GIT_CEILING_DIRECTORIES` as a list and has no way to quote its separator.
+priv fn can_be_listed(path: str) -> bool {
+    let b = std.bytes.of_str(path)
+    let separator = if is_windows() { 59u8 } else { 58u8 }
+    std.bytes.find_byte(b, 0u64, b.len(), separator) == b.len()
+}
+
+/// The folder git may not climb into from `cwd`: its parent, or the nearest folder above that can
+/// be listed. None when `cwd` has nothing above it. `GIT_DIR` would do more, but it also turns off
+/// git's own owner check (`safe.directory`).
+priv fn ceiling_for(cwd: str) -> Option<str> needs { std.sys.Fs } fails { GitErr } {
+    let .Some(start) = resolve_path(cwd) else {
+        fail GitErr { message: "Cannot resolve the repository path" }
+    }
+    let cur = start.clone()
+    loop {
+        let up = path_parent(cur)
+        if up == cur {
+            return Option.None
+        }
+        if can_be_listed(up) {
+            return Option.Some(move up)
+        }
+        cur = up
+    }
+}
+
+/// Find the repository `--repository` names, the folder itself or the nearest one above it, and
+/// record which folder it is.
+pub fn find_allowed_repo(given: str) -> AllowedRepo needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    let abs = absolute_path(given)?
+    if stat_follow(abs) is .None {
+        fail GitErr { message: "${given} does not exist" }
+    }
+    let .Some(resolved) = resolve_path(abs) else {
+        fail GitErr { message: "${given} does not exist" }
+    }
+    if is_windows() && windows_rewrites_name(resolved) {
+        fail GitErr { message: "${given} cannot be used with --repository: write the path in its plain form" }
+    }
+    let cur = resolved.clone()
+    loop {
+        let found: Option<RepoInfo> = try {
+            Option.Some(open_repo(cur)?)
+        } catch {
+            GitErr { .. } => Option.None,
+        }
+        if found is .Some(repo) {
+            check_root(given, resolved, cur, repo)?
+            let .Some(id) = folder_id_at(cur) else {
+                fail GitErr { message: "${cur} cannot be used with --repository: its file system gives no folder identity, so brisk-git could not notice if it were replaced" }
+            }
+            return AllowedRepo { path: cur.clone(), id: id, is_bare: repo.is_bare }
+        }
+        // As git does, stop at a `.git` file that leads nowhere.
+        let dotgit = path_join(cur, ".git")
+        let up = path_parent(cur)
+        if up == cur || (lexists(dotgit) && !is_dir_follow(dotgit)) {
+            fail GitErr { message: "${given} is not a valid Git repository" }
+        }
+        cur = up
+    }
+}
+
+/// Refuse a root that is a git directory's own content, or that git cannot be kept inside.
+priv fn check_root(given: str, resolved: str, root: str, repo: RepoInfo) needs { std.sys.Fs } fails { GitErr } {
+    let says_bare = config_says_bare(repo.git_dir)
+    if repo.git_dir != root && says_bare {
+        fail GitErr { message: "${given} is outside the working tree ${repo.git_dir}" }
+    }
+    if !(repo.is_bare && says_bare) {
+        let inside = match resolve_path(repo.git_dir) {
+            .Some(git_dir) => match folder_id_at(git_dir) {
+                .Some(id) => is_within(id, resolved),
+                .None => true,
+            },
+            .None => true,
+        }
+        if inside {
+            fail GitErr { message: "${given} is inside the Git directory ${repo.git_dir}, not a working tree" }
+        }
+    }
+    if !can_be_listed(root) {
+        fail GitErr { message: "${given} cannot be used with --repository: git cannot be kept inside a folder whose path holds a list separator" }
+    }
+}
+
+/// `path` resolved, if it is the root or lies below it. Every path that a call or one of git's files
+/// names comes through here before it is looked up.
+priv fn resolve_inside(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs } {
+    if is_too_long(path) || !may_ask_about(root.path, path) {
+        return Option.None
+    }
+    let resolved = resolve_path(path)?
+    if is_within(root.id, resolved) { Option.Some(move resolved) } else { Option.None }
+}
+
+/// The resolved folder with the shared data of the git directory `dir`, if it is inside the root.
+priv fn common_dir_inside(root: AllowedRepo, dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let file = path_join(dir, "commondir")
+    if std.sys.Env.var("GIT_COMMON_DIR") is .None && lexists(file) {
+        return resolve_written(root, dir, commondir_text(file)?)
+    }
+    resolve_inside(root, common_dir_of(dir)?)
+}
+
+/// Whether git, when it takes the resolved `dir` for a git directory, stays inside the root.
+/// `budget` is how many files and folders may still be looked through.
+priv fn keeps_data_inside(root: AllowedRepo, dir: str, mut budget: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(common_dir) = common_dir_inside(root, dir) else {
+        return false
+    }
+    if !lexists(path_join(dir, "HEAD")) || !lexists(path_join(common_dir, "refs")) {
+        // Git takes this for no git directory, so an ordinary folder is not looked through.
+        return true
+    }
+    is_safe_git_dir(root, dir, dir, mut budget) && (common_dir == dir || is_safe_git_dir(root, dir, common_dir, mut budget))
+}
+
+/// The folder git starts in for the checked `path`, or None when that is outside the root. A folder
+/// laid out as a git directory can be ordinary tracked files, so what it points to must be inside
+/// too. A `.git` file or folder cannot be tracked: where that leads is git's business.
+priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if find_worktree_git_dir(path_join(path, ".git")) is .Some(named) {
+        if is_too_long(named) {
+            return Option.None
+        }
+    }
+    let is_dot_git = try {
+        open_dot_git(path, path)? is .Some(_)
+    } catch {
+        // No tool starts git here.
+        GitErr { .. } => true,
+    }
+    if is_dot_git {
+        return Option.Some(path.clone())
+    }
+    // One for the whole call, so that folders inside each other cannot make it take long.
+    let budget = MAX_ENTRIES
+    // Both before `open_repo`, which looks up what these files name.
+    if !keeps_data_inside(root, path, mut budget) {
+        return Option.None
+    }
+    if linked_worktree_of(path) is .Some(named) {
+        if has_late_dotdot(gitdir_text(path)) {
+            return Option.None
+        }
+        let _ = resolve_inside(root, named)?
+    }
+    let repo = try {
+        open_repo(path)?
+    } catch {
+        GitErr { .. } => return Option.Some(path.clone()),
+    }
+    let cwd = resolve_inside(root, repo.cwd)?
+    if cwd != path {
+        // Git reads the folder it starts in afresh. That can be another such folder.
+        let has_dot_git = try {
+            open_dot_git(cwd, cwd)? is .Some(_)
+        } catch {
+            GitErr { .. } => true,
+        }
+        // The folder of a linked worktree has a `.git` file. A `gitdir` file in one without it names
+        // yet another folder, unchecked, and nothing may look that name up.
+        if !has_dot_git && (!is_missing(path_join(cwd, "gitdir")) || !keeps_data_inside(root, cwd, mut budget)) {
+            return Option.None
+        }
+    }
+    Option.Some(move cwd)
+}
+
+/// The one check every tool call passes before anything is said or done about `repo_path`.
+/// Returns the path to open: with a folder limit, exactly the resolved path that was checked.
+pub fn check_repo_path(allowed: Option<AllowedRepo>, repo_path: str) -> str needs { std.sys.Fs, std.sys.Env } fails { GitErr } {
+    let .Some(root) = allowed else {
+        return repo_path.clone()
+    }
+    let unchanged = match folder_id_at(root.path) {
+        .Some(id) => same_id(id, root.id),
+        .None => false,
+    }
+    if !unchanged {
+        fail GitErr { message: "The allowed repository '${root.path}' is no longer the directory the server started with; restart the server to use the directory now at this path" }
+    }
+    if resolve_inside(root, absolute_path(repo_path)?) is .Some(path) {
+        if start_folder(root, path) is .Some(cwd) {
+            if !can_be_listed(path_parent(cwd)) {
+                fail GitErr { message: "Repository path '${repo_path}' cannot be used with --repository: git cannot be kept inside a folder whose path holds a list separator" }
+            }
+            return path
+        }
+    }
+    fail GitErr { message: "Repository path '${repo_path}' is outside the allowed repository '${root.path}'" }
+}

@@ -35,6 +35,7 @@ READ_TOOLS = [
     "git_log",
     "git_show",
     "git_branch",
+    "git_remote",
 ]
 
 
@@ -84,7 +85,7 @@ class ParityTracker:
             assert expected_sha is not None
             if (
                 kb == "tool_error"
-                and tb == "git cat-file failed (exit 128)"
+                and tb.startswith("git cat-file failed (exit 128): fatal: ")
                 and ko == "ok"
                 and isinstance(to, str)
                 and to.startswith(f"commit {expected_sha}\n")
@@ -188,7 +189,7 @@ def check_schema_and_unknown_tool(brisk: McpStdioClient, official: McpStdioClien
                 f"  official: {json.dumps(ov, sort_keys=True)}"
             )
 
-    for bad_name in ("git_add", "git_commit", "git_remote", "no_such_tool"):
+    for bad_name in ("git_add", "git_commit", "no_such_tool"):
         rb = brisk.call_tool(bad_name, {})
         ro = official.call_tool(bad_name, {})
         if bad_name == "no_such_tool":
