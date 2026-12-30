@@ -279,8 +279,96 @@ pub(super) fn entries(text: &str, at: &At<'_>) -> Result<Vec<(String, Hidden)>, 
     }
 }
 
-pub(super) fn edit(_text: &str, _at: &At<'_>, _edit: &Edit<'_>) -> Result<String, &'static str> {
-    Err("not built yet")
+struct FinalEntry {
+    name: String,
+    value: String,
+    prefix: Option<String>,
+}
+
+fn build_final(
+    text: &str,
+    fields: &[Field],
+    edit: &Edit<'_>,
+) -> Result<Vec<FinalEntry>, &'static str> {
+    for name in &edit.remove {
+        if !fields.iter().any(|field| field.key == *name) {
+            return Err("a server to remove is not in the file");
+        }
+    }
+    let mut entries = Vec::new();
+    for field in fields {
+        if edit.remove.iter().any(|name| *name == field.key) {
+            continue;
+        }
+        entries.push(FinalEntry {
+            name: field.key.clone(),
+            value: text[field.value_start..field.value_end].to_string(),
+            prefix: Some(text[field.key_start..field.value_start].to_string()),
+        });
+    }
+    for (name, value) in &edit.put {
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.name == *name) {
+            entry.value = value.expose().to_string();
+        } else {
+            entries.push(FinalEntry {
+                name: (*name).to_string(),
+                value: value.expose().to_string(),
+                prefix: None,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn json_name(name: &str) -> Result<String, &'static str> {
+    serde_json::to_string(name).map_err(|_| "the server name could not be written")
+}
+
+fn splice(text: &str, start: usize, end: usize, replacement: &str) -> String {
+    format!("{}{}{}", &text[..start], replacement, &text[end..])
+}
+
+pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &'static str> {
+    let root = read_root(text)?;
+    let located = locate(text, at, &root)?;
+    if edit.remove.is_empty() && edit.put.is_empty() {
+        return Ok(text.to_string());
+    }
+    match located {
+        Located::Found { object, .. } => {
+            let entries = build_final(text, &object.fields, edit)?;
+            let replacement = if entries.is_empty() {
+                String::new()
+            } else if object.fields.is_empty() {
+                return Err("not built yet");
+            } else {
+                let fields = &object.fields;
+                let lead = &text[object.open + 1..fields[0].key_start];
+                let last = fields.last().ok_or("the file is not valid JSON")?;
+                let trail = &text[last.value_end..object.close];
+                let separator = if fields.len() >= 2 {
+                    text[fields[0].value_end..fields[1].key_start].to_string()
+                } else {
+                    format!(",{lead}")
+                };
+                let colon = &text[fields[0].key_end..fields[0].value_start];
+                let mut pieces = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    match &entry.prefix {
+                        Some(prefix) => pieces.push(format!("{prefix}{}", entry.value)),
+                        None => pieces.push(format!(
+                            "{}{colon}{}",
+                            json_name(&entry.name)?,
+                            entry.value
+                        )),
+                    }
+                }
+                format!("{lead}{}{trail}", pieces.join(&separator))
+            };
+            Ok(splice(text, object.open + 1, object.close, &replacement))
+        }
+        Located::Missing { .. } | Located::NoProject => Err("not built yet"),
+    }
 }
 
 #[cfg(test)]
@@ -322,5 +410,106 @@ mod tests {
             &text[inner.fields[0].value_start..inner.fields[0].value_end],
             "{\"command\": \"x\"}"
         );
+    }
+
+    fn hidden(text: &str) -> Hidden {
+        Hidden::new(text.to_string())
+    }
+
+    #[test]
+    fn removes_and_adds_only_the_named_entries() {
+        let before = "{\n  \"numStartups\": 12345678901234567890,\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": { \"command\" : \"b\" }\n  },\n  \"z\": 1\n}\n";
+        let after = "{\n  \"numStartups\": 12345678901234567890,\n  \"mcpServers\": {\n    \"two\": { \"command\" : \"b\" },\n    \"brisk\": {\"command\":\"x\"}\n  },\n  \"z\": 1\n}\n";
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        let listed = entries(before, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["one", "two"]);
+        assert_eq!(listed[0].1.expose(), "{\"command\":\"a\"}");
+        assert_eq!(listed[1].1.expose(), "{ \"command\" : \"b\" }");
+    }
+
+    #[test]
+    fn keeps_indents() {
+        let before = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"one\": {\"command\":\"a\"},\n        \"two\": {\"command\":\"b\"}\n    },\n    \"z\": 2\n}\n";
+        let after = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"two\": {\"command\":\"b\"},\n        \"brisk\": {\"command\":\"x\"}\n    },\n    \"z\": 2\n}\n";
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+
+        let before = "{\n\t\"a\": 1,\n\t\"mcpServers\": {\n\t\t\"one\": {\"command\":\"a\"},\n\t\t\"two\": {\"command\":\"b\"}\n\t},\n\t\"z\": 2\n}\n";
+        let after = "{\n\t\"a\": 1,\n\t\"mcpServers\": {\n\t\t\"two\": {\"command\":\"b\"},\n\t\t\"brisk\": {\"command\":\"x\"}\n\t},\n\t\"z\": 2\n}\n";
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+    }
+
+    #[test]
+    fn keeps_one_line_files() {
+        let before = "{\"numStartups\":12345678901234567890,\"mcpServers\":{\"one\":{\"command\":\"a\"},\"two\":{ \"command\" : \"b\" }},\"z\":1}\n";
+        let after = "{\"numStartups\":12345678901234567890,\"mcpServers\":{\"two\":{ \"command\" : \"b\" },\"brisk\":{\"command\":\"x\"}},\"z\":1}\n";
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        assert_eq!(result.matches('\n').count(), 1);
+    }
+
+    #[test]
+    fn keeps_windows_line_endings() {
+        let before = "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"one\": {\"command\":\"a\"},\r\n    \"two\": {\"command\":\"b\"}\r\n  },\r\n  \"z\": 2\r\n}\r\n";
+        let after = "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"two\": {\"command\":\"b\"},\r\n    \"brisk\": {\"command\":\"x\"}\r\n  },\r\n  \"z\": 2\r\n}\r\n";
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        assert_eq!(result.replace("\r\n", "").matches('\n').count(), 0);
+    }
+
+    #[test]
+    fn keeps_a_byte_order_mark() {
+        let body_before = "{\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  }\n}\n";
+        let body_after = "{\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let before = format!("\u{feff}{body_before}");
+        let after = format!("\u{feff}{body_after}");
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(&before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        assert!(result.starts_with('\u{feff}'));
+    }
+
+    #[test]
+    fn replace_in_place() {
+        let before = "{\n  \"mcpServers\": {\n    \"first\": {\"command\":\"a\"},\n    \"two\":   { \"command\" : \"b\" },\n    \"last\": {\"command\":\"c\"}\n  },\n  \"z\": 1\n}\n";
+        let after = "{\n  \"mcpServers\": {\n    \"first\": {\"command\":\"a\"},\n    \"two\":   {\"command\":\"new\"},\n    \"last\": {\"command\":\"c\"}\n  },\n  \"z\": 1\n}\n";
+        let replacement = hidden("{\"command\":\"new\"}");
+        let change = Edit {
+            remove: vec![],
+            put: vec![("two", &replacement)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        let listed = entries(&result, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["first", "two", "last"]);
+        assert_eq!(listed[1].1.expose(), "{\"command\":\"new\"}");
     }
 }
