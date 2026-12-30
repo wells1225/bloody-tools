@@ -14,7 +14,6 @@ fn peer_exe() -> String {
     env::current_exe().unwrap().to_str().unwrap().to_owned()
 }
 
-
 fn peer(name: &str, modes: &[&str]) -> Value {
     let mut args = vec!["--peer".to_owned(), name.to_owned()];
     args.extend(modes.iter().map(|m| (*m).to_owned()));
@@ -114,7 +113,13 @@ fn entry_args(entry: &Value) -> Vec<String> {
 }
 
 /// Starts the exact command of a settings entry and calls the named tools.
-fn call_entry(command: &str, args: &[String], env: &[(String, String)], root: &Path, tools: &[&str]) {
+fn call_entry(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    root: &Path,
+    tools: &[&str],
+) {
     let mut child = Command::new(command);
     child
         .args(args)
@@ -240,11 +245,19 @@ fn one_yes_moves_and_undo_restores_bytes() {
     assert!(Path::new(folder).is_dir(), "{folder}");
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(moved_names(user), vec!["github".to_owned()], "{user}");
-    assert_eq!(stayed(user, "web").as_deref(), Some("it is a web server, and Brisk runs programs on this computer only"), "{user}");
+    assert_eq!(
+        stayed(user, "web").as_deref(),
+        Some("it is a web server, and Brisk runs programs on this computer only"),
+        "{user}"
+    );
     let project = place(&report, "Claude Code", "this project");
     assert_eq!(moved_names(project), vec!["local".to_owned()], "{project}");
     let codex_place = place(&report, "Codex", "all projects");
-    assert_eq!(moved_names(codex_place), vec!["docs".to_owned()], "{codex_place}");
+    assert_eq!(
+        moved_names(codex_place),
+        vec!["docs".to_owned()],
+        "{codex_place}"
+    );
 
     let after = claude(&sandbox);
     assert_eq!(
@@ -395,13 +408,22 @@ fn rule_keeps_server(label: &str, rules: Value, reason: &str, other_moves: bool)
     let why = stayed(user, "github").unwrap_or_else(|| panic!("{label}: {report}"));
     assert!(why.contains(reason), "{label}: {why}");
     let after = claude(&sandbox);
-    assert!(after["mcpServers"]["github"].is_object(), "{label}: {after}");
+    assert!(
+        after["mcpServers"]["github"].is_object(),
+        "{label}: {after}"
+    );
     if other_moves {
-        assert!(moved_names(user).contains(&"other".to_owned()), "{label}: {report}");
+        assert!(
+            moved_names(user).contains(&"other".to_owned()),
+            "{label}: {report}"
+        );
         assert!(after["mcpServers"]["other"].is_null(), "{label}: {after}");
         assert!(after["mcpServers"]["brisk"].is_object(), "{label}: {after}");
     } else {
-        assert!(!moved_names(user).contains(&"other".to_owned()), "{label}: {report}");
+        assert!(
+            !moved_names(user).contains(&"other".to_owned()),
+            "{label}: {report}"
+        );
         assert!(after["mcpServers"]["other"].is_object(), "{label}: {after}");
     }
 }
@@ -488,7 +510,10 @@ fn settings_that_change_while_servers_start() {
     assert_eq!(report["ok"], false, "{report}");
     let after = claude(&sandbox);
     assert!(after["mcpServers"]["github"].is_object(), "{after}");
-    assert_eq!(after["mcpServers"]["github"]["env"]["TOUCH"], "1", "{after}");
+    assert_eq!(
+        after["mcpServers"]["github"]["env"]["TOUCH"], "1",
+        "{after}"
+    );
     assert!(after["mcpServers"]["brisk"].is_null(), "{after}");
     if let Ok(entries) = fs::read_dir(sandbox.path("Brisk")) {
         for entry in entries {
@@ -525,10 +550,7 @@ fn one_client_fails_the_other_is_put_back() {
         toml::Value::Boolean(true),
         "{codex:?}"
     );
-    assert!(
-        codex["mcp_servers"].get("brisk").is_none(),
-        "{codex:?}"
-    );
+    assert!(codex["mcp_servers"].get("brisk").is_none(), "{codex:?}");
     if let Ok(entries) = fs::read_dir(sandbox.path("Brisk")) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
@@ -551,7 +573,10 @@ fn a_later_server_joins() {
     assert!(first_starts >= 1, "{}", events(&sandbox));
 
     let mut settings = claude(&sandbox);
-    assert_eq!(keys(settings["mcpServers"].as_object().unwrap()), vec!["brisk"]);
+    assert_eq!(
+        keys(settings["mcpServers"].as_object().unwrap()),
+        vec!["brisk"]
+    );
     settings["mcpServers"]["linear"] = peer("linear", &[]);
     write_claude(&sandbox, &settings);
     let before_second = fs::read(sandbox.path("claude/.claude.json")).unwrap();
@@ -579,7 +604,10 @@ fn a_later_server_joins() {
     let undone: Value = serde_json::from_slice(&one.stdout).unwrap();
     assert!(one.status.success(), "{undone}");
     assert_eq!(undone["exact"], true, "{undone}");
-    assert_eq!(fs::read(sandbox.path("claude/.claude.json")).unwrap(), before_second);
+    assert_eq!(
+        fs::read(sandbox.path("claude/.claude.json")).unwrap(),
+        before_second
+    );
     assert_eq!(
         keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
         vec!["brisk", "linear"]
@@ -743,7 +771,14 @@ fn help_points_to_switch() {
         let output = sandbox.run(args, "");
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8(output.stdout).unwrap();
-        for word in ["--keep", "--only", "--yes", "--json", "--undo", "brisk switch"] {
+        for word in [
+            "--keep",
+            "--only",
+            "--yes",
+            "--json",
+            "--undo",
+            "brisk switch",
+        ] {
             assert!(text.contains(word), "{args:?}: {text}");
         }
     }

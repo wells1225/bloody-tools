@@ -28,7 +28,9 @@ fn tool(name: &str, description: &str) -> Value {
 }
 
 fn claude_file() -> std::path::PathBuf {
-    std::path::Path::new("..").join("claude").join(".claude.json")
+    std::path::Path::new("..")
+        .join("claude")
+        .join(".claude.json")
 }
 
 fn codex_file() -> std::path::PathBuf {
@@ -63,13 +65,12 @@ pub fn run() {
                 }
                 entry["env"]["TOUCH"] = json!("1");
             });
-        } else if let Some(server) = mode.strip_prefix("change-codex:") {
-            if let Ok(text) = std::fs::read_to_string(codex_file())
-                && let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>()
-            {
-                doc["mcp_servers"][server]["enabled"] = toml_edit::value(true);
-                let _ = std::fs::write(codex_file(), doc.to_string());
-            }
+        } else if let Some(server) = mode.strip_prefix("change-codex:")
+            && let Ok(text) = std::fs::read_to_string(codex_file())
+            && let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>()
+        {
+            doc["mcp_servers"][server]["enabled"] = toml_edit::value(true);
+            let _ = std::fs::write(codex_file(), doc.to_string());
         }
     }
     if has("dead") {

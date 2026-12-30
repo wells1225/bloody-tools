@@ -24,7 +24,11 @@ fn managed_claude_settings() -> bool {
         vec![std::path::Path::new("/etc/claude-code")]
     };
     for folder in folders {
-        for name in ["managed-settings.json", "managed-settings.d", "managed-mcp.json"] {
+        for name in [
+            "managed-settings.json",
+            "managed-settings.d",
+            "managed-mcp.json",
+        ] {
             if folder.join(name).exists() {
                 return true;
             }

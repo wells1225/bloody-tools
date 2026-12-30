@@ -720,7 +720,13 @@ pub(crate) fn run(
                     })
                 )?;
             } else {
-                print_report(w, &rows, &applied.folder, applied.warning.as_deref(), &clients)?;
+                print_report(
+                    w,
+                    &rows,
+                    &applied.folder,
+                    applied.warning.as_deref(),
+                    &clients,
+                )?;
             }
             Ok(exit)
         }
