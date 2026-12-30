@@ -1040,22 +1040,45 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
     }
     #[cfg(windows)]
     {
-        if let Some(short_root) = short_path(f.0.path())
-            && short_root != f.0.path()
-        {
-            let mut server = base();
-            server["args"] = json!([short_root.join("server.js")]);
-            denied(server);
+        match short_path(f.0.path()).filter(|short| short != f.0.path()) {
+            Some(short_root) => {
+                let mut server = base();
+                server["args"] = json!([short_root.join("server.js")]);
+                denied(server);
+                if linked && directory_link(&short_root.join("link"), &dev.join("x")) {
+                    let mut server = base();
+                    server["args"] = json!([dev.join("x").join("linked.py")]);
+                    denied(server);
+                    catalog(base());
+                    let via = dev.join("x").join("catalog.json");
+                    let out = f.run(&["rpc", "--catalog", via.to_str().unwrap()], b"");
+                    assert_eq!(out.status.code(), Some(4), "{out:?}");
+                }
+            }
+            None => println!("skip: 8.3 short path unavailable"),
         }
-        if let Some(subst) = Subst::new(f.0.path()) {
-            let mut server = base();
-            server["args"] = json!([subst.0.join("server.js")]);
-            denied(server);
+        match Subst::new(f.0.path()) {
+            Some(subst) => {
+                let mut server = base();
+                server["args"] = json!([subst.0.join("server.js")]);
+                denied(server);
+            }
+            None => println!("skip: subst drive unavailable"),
         }
         let device = format!(r"\\.\{}", f.0.path().join("server.js").display());
         let mut server = base();
         server["args"] = json!([device]);
         denied(server);
+        let pipe = r"\\.\pipe\brisk-test";
+        let mut server = base();
+        server["args"] = json!([pipe]);
+        let path = catalog(server);
+        let out = f.run(&["rpc", "--catalog", &path], b"");
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be checked"),
+            "{out:?}"
+        );
         let trailing = format!("{}.\\server.js", f.0.path().display());
         let mut server = base();
         server["args"] = json!([trailing]);
@@ -1067,6 +1090,8 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
                 let mut server = base();
                 server["args"] = json!([unc]);
                 denied(server);
+            } else {
+                println!("skip: UNC localhost share unavailable");
             }
         }
     }
@@ -1079,6 +1104,9 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
     denied(server);
     let mut server = base();
     server["args"] = json!([format!("--file={}", equals_script.display())]);
+    denied(server);
+    let mut server = base();
+    server["args"] = json!([format!("--x=p={}", equals_script.display())]);
     denied(server);
     let mut server = base();
     server["args"] = json!(["server"]);

@@ -548,7 +548,9 @@ fn absolute_in_root(root: &Path, path: &Path) -> Result<bool> {
             continue;
         }
         let candidate = current.join(&segment);
-        if within(&plain_path(&candidate), &root) {
+        if within(&plain_path(&candidate), &root)
+            || same_file::is_same_file(&root, &candidate).unwrap_or(false)
+        {
             return Ok(true);
         }
         match std::fs::symlink_metadata(&candidate) {
@@ -557,7 +559,12 @@ fn absolute_in_root(root: &Path, path: &Path) -> Result<bool> {
                 if hops > 64 {
                     return Ok(true);
                 }
-                let target = std::fs::read_link(&candidate)?;
+                let target = std::fs::read_link(&candidate).map_err(|error| {
+                    Error::new(
+                        "unchecked",
+                        format!("Cannot read the link at {}: {error}", candidate.display()),
+                    )
+                })?;
                 if target.is_absolute() {
                     let target = plain_path(&target);
                     if within(&target, &root) {
@@ -609,7 +616,7 @@ fn path_in_root(root: &Path, path: &Path) -> Result<bool> {
     }
     #[cfg(windows)]
     if raw.to_string_lossy().starts_with(r"\\.\") {
-        return Ok(true);
+        return Err(Error::new("unchecked", "Device paths cannot be checked"));
     }
     let collapsed = normalize_path(&raw);
     if within(&collapsed, &root)
@@ -698,6 +705,13 @@ fn arg_ambiguous(what: &str) -> Error {
     ))
 }
 
+fn arg_unchecked(what: &str, error: &Error) -> Error {
+    Error::denied(format!(
+        "{what} cannot be checked: {}. Use an absolute path outside the workspace, or start the session with --trust-workspace-programs.",
+        error.message
+    ))
+}
+
 fn outside_denied(what: &str, flag: &str) -> Error {
     Error::denied(format!(
         "{what} is inside the workspace. Keep it outside, or start the session with {flag}."
@@ -712,7 +726,7 @@ fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()>
     };
     if path_in_root(root, &absolute).map_err(|error| {
         Error::denied(format!(
-            "{what} cannot be resolved: {}. Check the path, or start the session with {flag}.",
+            "{what} cannot be checked: {}. Keep it outside the workspace, or start the session with {flag}.",
             error.message
         ))
     })? {
@@ -730,7 +744,7 @@ fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()>
 }
 
 fn check_absolute_arg(root: &Path, path: &Path, what: &str) -> Result<()> {
-    if path_in_root(root, path).map_err(|_| arg_denied(what))? {
+    if path_in_root(root, path).map_err(|error| arg_unchecked(what, &error))? {
         return Err(arg_denied(what));
     }
     Ok(())
@@ -764,15 +778,13 @@ fn has_stem_entry(parent: &Path, name: &str) -> bool {
 
 fn check_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Result<()> {
     let mut candidates: Vec<&str> = Vec::new();
-    if value.starts_with('-') {
-        if let Some((_, rhs)) = value.split_once('=') {
-            candidates.push(rhs);
-        }
-    } else {
+    if !value.starts_with('-') {
         candidates.push(value);
-        if let Some((_, rhs)) = value.split_once('=') {
-            candidates.push(rhs);
-        }
+    }
+    let mut rest = value;
+    while let Some((_, rhs)) = rest.split_once('=') {
+        candidates.push(rhs);
+        rest = rhs;
     }
     for candidate in candidates {
         check_one_arg(root, cwd, candidate, what)?;
@@ -802,7 +814,7 @@ fn check_one_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Re
     }
     if let Some(cwd) = cwd {
         let joined = cwd.join(path);
-        if path_in_root(root, &joined).map_err(|_| arg_denied(what))? {
+        if path_in_root(root, &joined).map_err(|error| arg_unchecked(what, &error))? {
             return Err(arg_denied(what));
         }
         return Ok(());
@@ -840,7 +852,7 @@ fn check_one_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Re
         }
         return Ok(());
     }
-    if path_in_root(root, &normalized).map_err(|_| arg_denied(what))? {
+    if path_in_root(root, &normalized).map_err(|error| arg_unchecked(what, &error))? {
         return Err(arg_denied(what));
     }
     Ok(())
@@ -855,7 +867,7 @@ pub(crate) fn check_catalog_root(root: &Path, catalog: &Path) -> Result<()> {
     };
     if path_in_root(&root, &absolute).map_err(|error| {
         Error::denied(format!(
-            "The catalog {} cannot be resolved: {}. Keep it outside the workspace, or start the session with --trust-workspace-programs.",
+            "The catalog {} cannot be checked: {}. Keep it outside the workspace, or start the session with --trust-workspace-programs.",
             catalog.display(),
             error.message
         ))
