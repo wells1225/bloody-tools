@@ -1,697 +1,475 @@
 //! Exact edits of Codex's `config.toml`.
 use super::Edit;
 use crate::backends::hidden::Hidden;
-use std::collections::BTreeSet;
-use toml_edit::{DocumentMut, InlineTable, Item, RawString, Table, Value};
-
+use toml_edit::{Document, DocumentMut, InlineTable, Item, RawString, Table, Value};
+type R = std::ops::Range<usize>;
+type Res<T> = Result<T, &'static str>;
 const BAD_TOML: &str = "the settings file is not valid TOML";
 const BAD_PUT: &str = "a server to add is not valid TOML";
 const BAD_PARENT: &str = "mcp_servers is not a table";
 const BAD_SERVER: &str = "a server is not a table";
+const BAD_FORM: &str = "this server cannot be edited exactly";
 const MISSING: &str = "a server to remove is not in the file";
-const MIXED_ENDINGS: &str = "the settings file mixes Windows and other line endings";
 const CHANGED_ELSEWHERE: &str = "the edit would change settings outside mcp_servers";
 const CHANGED_SERVERS: &str = "the edit would not keep the servers as asked";
-
+const BOM: &str = "\u{feff}";
 /// The text of one entry is a small TOML document with the keys of that server's table.
-pub(super) fn entries(text: &str) -> Result<Vec<(String, Hidden)>, &'static str> {
-    let (_, body) = strip_bom(text);
-    let doc: DocumentMut = body.parse().map_err(|_| BAD_TOML)?;
+pub(super) fn entries(text: &str) -> Res<Vec<(String, Hidden)>> {
+    let doc: DocumentMut = strip_bom(text).1.parse().map_err(|_| BAD_TOML)?;
     let mut out = Vec::new();
     match doc.as_table().get("mcp_servers") {
-        None => Ok(out),
+        None => return Ok(out),
         Some(Item::Table(servers)) => {
             for (name, item) in servers.iter() {
-                let table = match item {
-                    Item::Table(table) => entry_table(table),
-                    Item::Value(value) => match value.as_inline_table() {
-                        Some(inline) => entry_table(&inline.clone().into_table()),
-                        None => return Err(BAD_SERVER),
-                    },
-                    _ => return Err(BAD_SERVER),
-                };
-                out.push((name.to_string(), Hidden::new(render_entry(table))));
+                out.push((name.into(), Hidden::new(render_entry(entry_table(item)?))));
             }
-            Ok(out)
         }
-        Some(Item::Value(value)) => match value.as_inline_table() {
-            Some(inline) => {
-                for (name, value) in inline.iter() {
-                    let server = value.as_inline_table().ok_or(BAD_SERVER)?;
-                    let table = entry_table(&server.clone().into_table());
-                    out.push((name.to_string(), Hidden::new(render_entry(table))));
-                }
-                Ok(out)
+        Some(Item::Value(v)) => {
+            for (name, value) in inline_of(v, BAD_PARENT)?.iter() {
+                let table = entry_table(&Item::Value(value.clone()))?;
+                out.push((name.into(), Hidden::new(render_entry(table))));
             }
-            None => Err(BAD_PARENT),
-        },
-        Some(_) => Err(BAD_PARENT),
+        }
+        Some(_) => return Err(BAD_PARENT),
     }
+    Ok(out)
 }
-
-pub(super) fn edit(text: &str, edit: &Edit<'_>) -> Result<String, &'static str> {
-    let (bom, body) = strip_bom(text);
-    let endings = detect_line_endings(body);
-    let mut doc: DocumentMut = body.parse().map_err(|_| BAD_TOML)?;
-    let kind = parent_kind(&doc)?;
-    let existing = validate_servers(&doc)?;
-    for name in &edit.remove {
-        if !existing.iter().any(|found| found == name) {
-            return Err(MISSING);
+pub(super) fn edit(text: &str, edit: &Edit<'_>) -> Res<String> {
+    let doc = Document::parse(text).map_err(|_| BAD_TOML)?;
+    if let Some(item) = doc.as_table().get("mcp_servers") {
+        match item {
+            Item::Value(v) if v.is_inline_table() => {
+                let out = edit_inline(text, &doc, edit)?;
+                check_safety(text, &out, edit)?;
+                return Ok(out);
+            }
+            Item::Table(_) => {}
+            _ => return Err(BAD_PARENT),
         }
     }
-    let puts = edit
-        .put
+    let parent = doc.as_table().get("mcp_servers").and_then(Item::as_table);
+    let servers = match parent {
+        Some(table) => collect_servers(table, text)?,
+        None => Vec::new(),
+    };
+    if edit
+        .remove
         .iter()
-        .map(|(name, value)| Ok(((*name).to_string(), parse_put(value.expose())?)))
-        .collect::<Result<Vec<_>, &'static str>>()?;
+        .any(|name| !servers.iter().any(|s| s.name == *name))
+    {
+        return Err(MISSING);
+    }
+    let puts = parse_puts(edit)?;
     if edit.remove.is_empty() && puts.is_empty() {
         return Ok(text.to_string());
     }
-    let orig_order = collect_table_order(&doc);
-    match kind {
-        ParentKind::Missing => {
-            let mut parent = Table::new();
-            parent.set_implicit(true);
-            let mut order = orig_order;
-            for (name, mut table) in puts {
-                table.decor_mut().clear();
-                table.set_dotted(false);
-                table.set_implicit(false);
-                let root = vec!["mcp_servers".to_string(), name.clone()];
-                let mut paths = vec![root.clone()];
-                for rel in relative_table_paths(&table) {
-                    let mut path = root.clone();
-                    path.extend(rel);
-                    paths.push(path);
-                }
-                parent.insert(&name, Item::Table(table));
-                order.extend(paths);
-            }
-            doc.as_table_mut()
-                .insert("mcp_servers", Item::Table(parent));
-            apply_order(&mut doc, &order);
-            finish_edit(text, doc, bom, endings, edit)
-        }
-        ParentKind::Inline => {
-            let parent = doc
-                .as_table_mut()
-                .get_mut("mcp_servers")
-                .and_then(Item::as_value_mut)
-                .and_then(Value::as_inline_table_mut)
-                .ok_or(BAD_PARENT)?;
-            for name in &edit.remove {
-                if !inline_remove(parent, name) {
-                    return Err(MISSING);
-                }
-            }
-            for (name, table) in puts {
-                let new_inline = table_to_inline(&table)?;
-                if parent.contains_key(&name) {
-                    let old_key = parent.key(&name).cloned().ok_or(BAD_SERVER)?;
-                    let old_decor = parent
-                        .get(&name)
-                        .map(|value| value.decor().clone())
-                        .ok_or(BAD_SERVER)?;
-                    let mut value = Value::InlineTable(new_inline);
-                    *value.decor_mut() = old_decor;
-                    parent.insert_formatted(&old_key, value);
-                } else {
-                    inline_insert(parent, &name, Value::InlineTable(new_inline));
-                }
-            }
-            finish_edit(text, doc, bom, endings, edit)
-        }
-        ParentKind::Table => {
-            edit_table(text, doc, bom, endings, &existing, &orig_order, edit, puts)
+    let out = edit_blocks(text, parent, &servers, edit, puts)?;
+    check_safety(text, &out, edit)?;
+    Ok(out)
+}
+fn parse_puts(edit: &Edit<'_>) -> Res<Vec<(String, Table)>> {
+    edit.put
+        .iter()
+        .map(|(name, value)| Ok(((*name).to_string(), parse_put(value.expose())?)))
+        .collect()
+}
+fn inline_of<'a>(value: &'a Value, bad: &'static str) -> Res<&'a InlineTable> {
+    value.as_inline_table().ok_or(bad)
+}
+fn needed<T>(value: Option<T>) -> Res<T> {
+    value.ok_or(BAD_FORM)
+}
+fn entry_table(item: &Item) -> Res<Table> {
+    let mut table = match item {
+        Item::Table(table) => table.clone(),
+        Item::Value(value) => inline_of(value, BAD_SERVER)?.clone().into_table(),
+        _ => return Err(BAD_SERVER),
+    };
+    table.decor_mut().clear();
+    table.set_dotted(false);
+    Ok(table)
+}
+fn render_entry(table: Table) -> String {
+    let mut doc = DocumentMut::new();
+    *doc.as_table_mut() = table;
+    doc.to_string()
+}
+fn edit_inline(text: &str, doc: &Document<&str>, edit: &Edit<'_>) -> Res<String> {
+    let parent = doc
+        .as_table()
+        .get("mcp_servers")
+        .and_then(Item::as_value)
+        .ok_or(BAD_PARENT)?;
+    let source = inline_of(parent, BAD_PARENT)?;
+    if source.iter().any(|(_, v)| v.as_inline_table().is_none()) {
+        return Err(BAD_SERVER);
+    }
+    if edit.remove.iter().any(|name| !source.contains_key(name)) {
+        return Err(MISSING);
+    }
+    let puts = parse_puts(edit)?;
+    if edit.remove.is_empty() && puts.is_empty() {
+        return Ok(text.to_string());
+    }
+    let span = needed(parent.span())?;
+    let mut doc: DocumentMut = text.parse().map_err(|_| BAD_TOML)?;
+    let table = doc
+        .as_table_mut()
+        .get_mut("mcp_servers")
+        .and_then(Item::as_value_mut)
+        .and_then(Value::as_inline_table_mut)
+        .ok_or(BAD_PARENT)?;
+    for name in &edit.remove {
+        if !inline_remove(table, name) {
+            return Err(MISSING);
         }
     }
+    for (name, put) in puts {
+        let fresh = table_to_inline(&put)?;
+        if table.contains_key(&name) {
+            let key = table.key(&name).cloned().ok_or(BAD_SERVER)?;
+            let decor = table
+                .get(&name)
+                .map(|v| v.decor().clone())
+                .ok_or(BAD_SERVER)?;
+            let mut value = Value::InlineTable(fresh);
+            *value.decor_mut() = decor;
+            table.insert_formatted(&key, value);
+        } else {
+            inline_insert(table, &name, Value::InlineTable(fresh));
+        }
+    }
+    table.decor_mut().clear();
+    Ok(format!(
+        "{}{}{}",
+        &text[..span.start],
+        table,
+        &text[span.end..]
+    ))
 }
-
-#[allow(clippy::too_many_arguments)]
-fn edit_table(
-    original: &str,
-    mut doc: DocumentMut,
-    bom: bool,
-    endings: LineEndings,
-    existing: &[String],
-    orig_order: &[Vec<String>],
-    edit: &Edit<'_>,
-    puts: Vec<(String, Table)>,
-) -> Result<String, &'static str> {
-    let parent_path = vec!["mcp_servers".to_string()];
-    let remove_names: Vec<String> = existing
-        .iter()
-        .filter(|name| edit.remove.iter().any(|remove| remove == *name))
-        .cloned()
-        .collect();
-    let mut order = orig_order.to_vec();
-    let mut pending: Vec<(Option<usize>, String)> = Vec::new();
-    let mut direct: Vec<(Option<KeepTarget>, String)> = Vec::new();
-
-    for name in &remove_names {
-        let server_path = vec!["mcp_servers".to_string(), name.clone()];
-        let fallback = orig_order
-            .iter()
-            .position(|path| path == &server_path)
-            .or_else(|| {
-                orig_order.iter().position(|path| {
-                    path.len() >= 2 && path[0] == "mcp_servers" && &path[1] == name
-                })
-            })
-            .or_else(|| orig_order.iter().position(|path| path == &parent_path));
-        let Some(parent) = table_ref(&doc, &parent_path) else {
-            return Err(BAD_PARENT);
+struct Block {
+    range: R,
+    content_end: usize,
+    trailing_blank: bool,
+    header: usize,
+}
+struct Server {
+    name: String,
+    blocks: Vec<Block>,
+    key_lines: Vec<R>,
+    value_span: Option<R>,
+}
+fn collect_servers(parent: &Table, text: &str) -> Res<Vec<Server>> {
+    let mut out = Vec::new();
+    for (name, item) in parent.iter() {
+        let mut server = Server {
+            name: name.into(),
+            blocks: Vec::new(),
+            key_lines: Vec::new(),
+            value_span: None,
         };
-        match parent.get(name) {
-            Some(Item::Table(table)) => {
-                collect_table_keeps(table, &server_path, orig_order, fallback, &mut pending);
-            }
-            Some(Item::Value(value)) if value.is_inline_table() => {
-                let prefix = parent
-                    .key(name)
-                    .and_then(|key| key.leaf_decor().prefix())
-                    .and_then(RawString::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let (keep, _) = split_prefix(&prefix);
-                if !keep.is_empty() {
-                    let names: Vec<String> =
-                        parent.iter().map(|(key, _)| key.to_string()).collect();
-                    let next_inline = names
-                        .iter()
-                        .skip_while(|found| *found != name)
-                        .skip(1)
-                        .find(|found| {
-                            if remove_names.contains(found) {
-                                return false;
-                            }
-                            matches!(parent.get(found), Some(Item::Value(item)) if item.is_inline_table())
-                        })
-                        .cloned();
-                    if let Some(next) = next_inline {
-                        direct.push((Some(KeepTarget::InlineKey(parent_path.clone(), next)), keep));
-                    } else {
-                        pending.push((fallback, keep));
+        match item {
+            Item::Table(table) => {
+                collect_blocks(table, text, &mut server.blocks)?;
+                server.blocks.sort_by_key(|b| b.range.start);
+                if server.blocks.is_empty() {
+                    if !table.is_dotted() {
+                        return Err(BAD_SERVER);
                     }
+                    collect_dotted_lines(table, text, &mut server.key_lines)?;
                 }
             }
+            Item::Value(value) => {
+                if value.as_inline_table().is_none() {
+                    return Err(BAD_SERVER);
+                }
+                let key = needed(parent.key(name).and_then(|k| k.span()))?;
+                let span = needed(value.span())?;
+                server.key_lines.push(key_line_range(text, key, span.end));
+                server.value_span = Some(span);
+            }
+            _ => return Err(BAD_SERVER),
+        }
+        out.push(server);
+    }
+    Ok(out)
+}
+fn collect_blocks(table: &Table, text: &str, out: &mut Vec<Block>) -> Res<()> {
+    if !table.is_dotted() && !table.is_implicit() && table.span().is_some() {
+        out.push(make_block(table, text)?);
+    }
+    for (_, item) in table.iter() {
+        match item {
+            Item::Table(child) if !child.is_dotted() => collect_blocks(child, text, out)?,
+            Item::ArrayOfTables(_) => return Err(BAD_FORM),
             _ => {}
         }
     }
-
-    let removed_paths: BTreeSet<Vec<String>> = orig_order
-        .iter()
-        .filter(|path| {
-            path.len() >= 2
-                && path[0] == "mcp_servers"
-                && remove_names.iter().any(|name| name == &path[1])
-        })
-        .cloned()
-        .collect();
-    order.retain(|path| !removed_paths.contains(path));
-
-    {
-        let parent = table_mut(&mut doc, &parent_path).ok_or(BAD_PARENT)?;
-        for name in &remove_names {
-            parent.remove_entry(name);
+    Ok(())
+}
+fn collect_dotted_lines(table: &Table, text: &str, out: &mut Vec<R>) -> Res<()> {
+    for (name, item) in table.iter() {
+        match item {
+            Item::Value(value) => {
+                let key = needed(table.key(name).and_then(|k| k.span()))?;
+                let span = needed(value.span())?;
+                out.push(key_line_range(text, key, span.end));
+            }
+            Item::Table(child) if child.is_dotted() => collect_dotted_lines(child, text, out)?,
+            Item::Table(_) => return Err(BAD_FORM),
+            _ => {}
         }
     }
-
+    Ok(())
+}
+fn key_line_range(text: &str, key: R, value_end: usize) -> R {
+    let start = expand_comments_up(text, line_start(text, key.start));
+    start..line_end(text, key.end.max(value_end))
+}
+fn make_block(table: &Table, text: &str) -> Res<Block> {
+    let header = needed(table.span())?;
+    let header = line_start(text, header.start);
+    let start = expand_comments_up(text, header);
+    let content_end = line_end(text, last_value_end(table).unwrap_or(header));
+    let mut end = content_end;
+    let mut trailing_blank = false;
+    if content_end < text.len() {
+        let next = line_end(text, content_end);
+        if text[content_end..next].trim().is_empty() {
+            end = next;
+            trailing_blank = true;
+        }
+    }
+    Ok(Block {
+        range: start..end,
+        content_end,
+        trailing_blank,
+        header,
+    })
+}
+fn edit_blocks(
+    text: &str,
+    parent: Option<&Table>,
+    servers: &[Server],
+    edit: &Edit<'_>,
+    puts: Vec<(String, Table)>,
+) -> Res<String> {
+    let eol = eol(text);
+    let mut cuts: Vec<R> = Vec::new();
+    let mut ops: Vec<(R, String)> = Vec::new();
+    for s in servers {
+        if edit.remove.iter().any(|name| *name == s.name) {
+            cuts.extend(s.blocks.iter().map(|b| b.range.clone()));
+            cuts.extend(s.key_lines.iter().cloned());
+        }
+    }
+    let mut inserts = Vec::new();
+    let mut replaced = Vec::new();
+    let mut fresh = Vec::new();
     for (name, table) in puts {
-        let form = {
-            let parent = table_ref(&doc, &parent_path).ok_or(BAD_PARENT)?;
-            match parent.get(&name) {
-                Some(item) => Some(server_form(item)?),
-                None => None,
-            }
+        let removed = edit.remove.iter().any(|remove| *remove == name);
+        let existing = if removed {
+            None
+        } else {
+            servers.iter().find(|s| s.name == name)
         };
-        match form {
-            Some(Form::Inline) => {
-                let new_inline = table_to_inline(&table)?;
-                let parent = table_mut(&mut doc, &parent_path).ok_or(BAD_PARENT)?;
-                let old_key = parent.key(&name).cloned().ok_or(BAD_SERVER)?;
-                let old_decor = parent
-                    .get(&name)
-                    .and_then(Item::as_value)
-                    .map(|value| value.decor().clone())
-                    .ok_or(BAD_SERVER)?;
-                let mut value = Value::InlineTable(new_inline);
-                *value.decor_mut() = old_decor;
-                parent.insert_formatted(&old_key, Item::Value(value));
-            }
-            Some(Form::Table) => {
-                let root_path = vec!["mcp_servers".to_string(), name.clone()];
-                let (old_key, old_decor, old_table) = {
-                    let parent = table_ref(&doc, &parent_path).ok_or(BAD_PARENT)?;
-                    let key = parent.key(&name).cloned().ok_or(BAD_SERVER)?;
-                    let table = parent
-                        .get(&name)
-                        .and_then(Item::as_table)
-                        .ok_or(BAD_SERVER)?;
-                    (key, table.decor().clone(), table.clone())
-                };
-                let root_anchor = orig_order.iter().position(|path| path == &root_path);
-                for (key, item) in old_table.iter() {
-                    if let Item::Table(child) = item {
-                        let mut child_path = root_path.clone();
-                        child_path.push(key.to_string());
-                        let anchor = orig_order
-                            .iter()
-                            .position(|path| path == &child_path)
-                            .or(root_anchor);
-                        collect_table_keeps(child, &child_path, orig_order, anchor, &mut pending);
-                    }
+        match existing {
+            Some(s) if !s.blocks.is_empty() => {
+                cuts.extend(s.blocks.iter().map(|b| b.range.clone()));
+                replaced.push(name.clone());
+                let first = &s.blocks[0];
+                let comments = &text[first.range.start..first.header];
+                let mut block_text = format!("{comments}{}", render_block(&name, table, eol)?);
+                if first.trailing_blank {
+                    block_text.push_str(eol);
                 }
-                let first_slot = order.iter().position(|path| {
-                    path.len() >= 2 && path[0] == "mcp_servers" && path[1] == name
-                });
-                order.retain(|path| {
-                    !(path.len() >= 2 && path[0] == "mcp_servers" && path[1] == name)
-                });
-                let mut new_paths = vec![root_path.clone()];
-                for rel in relative_table_paths(&table) {
-                    let mut path = root_path.clone();
-                    path.extend(rel);
-                    new_paths.push(path);
-                }
-                let slot = match first_slot {
-                    Some(index) => index.min(order.len()),
-                    None => {
-                        let names: Vec<String> = table_ref(&doc, &parent_path)
-                            .map(|parent| {
-                                parent
-                                    .iter()
-                                    .map(|(key, _)| key.to_string())
-                                    .filter(|key| key != &name)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        insertion_slot(&order, &names)
-                    }
-                };
-                order.splice(slot..slot, new_paths);
-                let parent = table_mut(&mut doc, &parent_path).ok_or(BAD_PARENT)?;
-                let _ = parent.remove_entry(&name).ok_or(MISSING)?;
-                let mut new_table = table;
-                new_table.decor_mut().clear();
-                *new_table.decor_mut() = old_decor;
-                new_table.set_dotted(false);
-                new_table.set_implicit(false);
-                parent.insert_formatted(&old_key, Item::Table(new_table));
+                inserts.push((first.range.start, block_text));
             }
-            None => {
-                let names: Vec<String> = table_ref(&doc, &parent_path)
-                    .map(|parent| parent.iter().map(|(key, _)| key.to_string()).collect())
-                    .unwrap_or_default();
-                let slot = insertion_slot(&order, &names);
-                let root_path = vec!["mcp_servers".to_string(), name.clone()];
-                let mut new_paths = vec![root_path.clone()];
-                for rel in relative_table_paths(&table) {
-                    let mut path = root_path.clone();
-                    path.extend(rel);
-                    new_paths.push(path);
-                }
-                order.splice(slot..slot, new_paths);
-                let mut new_table = table;
-                new_table.decor_mut().clear();
-                new_table.set_dotted(false);
-                new_table.set_implicit(false);
-                let parent = table_mut(&mut doc, &parent_path).ok_or(BAD_PARENT)?;
-                parent.insert(&name, Item::Table(new_table));
+            Some(s) if s.value_span.is_some() => {
+                let span = s.value_span.clone().unwrap();
+                ops.push((span, render_inline(&table, eol)?));
             }
+            Some(_) => return Err(BAD_FORM),
+            None => fresh.push((name, table)),
         }
     }
-
-    let mut resolved: Vec<(Option<KeepTarget>, String)> = Vec::new();
-    pending.sort_by_key(|(anchor, _)| anchor.unwrap_or(usize::MAX));
-    for (anchor, keep) in pending {
-        let target = match anchor {
-            Some(index) => orig_order
-                .iter()
-                .skip(index + 1)
-                .find(|path| order.contains(path))
-                .cloned(),
-            None => None,
-        };
-        resolved.push((target.map(KeepTarget::Table), keep));
-    }
-    resolved.extend(direct);
-    apply_keeps(&mut doc, &resolved);
-    apply_order(&mut doc, &order);
-    finish_edit(original, doc, bom, endings, edit)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Form {
-    Table,
-    Inline,
-}
-
-fn server_form(item: &Item) -> Result<Form, &'static str> {
-    match item {
-        Item::Table(_) => Ok(Form::Table),
-        Item::Value(value) if value.is_inline_table() => Ok(Form::Inline),
-        _ => Err(BAD_SERVER),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParentKind {
-    Missing,
-    Inline,
-    Table,
-}
-
-fn parent_kind(doc: &DocumentMut) -> Result<ParentKind, &'static str> {
-    match doc.as_table().get("mcp_servers") {
-        None => Ok(ParentKind::Missing),
-        Some(Item::Table(_)) => Ok(ParentKind::Table),
-        Some(Item::Value(value)) if value.is_inline_table() => Ok(ParentKind::Inline),
-        Some(_) => Err(BAD_PARENT),
-    }
-}
-
-fn validate_servers(doc: &DocumentMut) -> Result<Vec<String>, &'static str> {
-    let mut names = Vec::new();
-    match doc.as_table().get("mcp_servers") {
-        None => Ok(names),
-        Some(Item::Table(servers)) => {
-            for (name, item) in servers.iter() {
-                server_form(item)?;
-                names.push(name.to_string());
-            }
-            Ok(names)
+    let mut anchor: Option<usize> = None;
+    for s in servers {
+        if edit.remove.iter().any(|name| *name == s.name) || replaced.contains(&s.name) {
+            continue;
         }
-        Some(Item::Value(value)) => match value.as_inline_table() {
-            Some(inline) => {
-                for (name, value) in inline.iter() {
-                    if value.as_inline_table().is_none() {
-                        return Err(BAD_SERVER);
-                    }
-                    names.push(name.to_string());
-                }
-                Ok(names)
-            }
-            None => Err(BAD_PARENT),
-        },
-        Some(_) => Err(BAD_PARENT),
+        let ends = s.blocks.iter().map(|b| b.content_end);
+        let lines = s.key_lines.iter().map(|line| line.end);
+        for end in ends.chain(lines) {
+            anchor = Some(anchor.map_or(end, |old| old.max(end)));
+        }
     }
+    if let Some(p) = parent
+        && !p.is_implicit()
+        && !p.is_dotted()
+        && let Some(span) = p.span()
+    {
+        let end = line_end(text, span.end);
+        anchor = Some(anchor.map_or(end, |old| old.max(end)));
+    }
+    for cut in cuts.clone() {
+        ops.push((cut, String::new()));
+    }
+    for (pos, block_text) in inserts {
+        ops.push((pos..pos, block_text));
+    }
+    if !fresh.is_empty() {
+        let pos = anchor.unwrap_or(text.len());
+        let mut inserted = insertion_prefix(text, pos, &cuts, eol);
+        for (i, (name, table)) in fresh.into_iter().enumerate() {
+            if i > 0 {
+                inserted.push_str(eol);
+            }
+            inserted.push_str(&render_block(&name, table, eol)?);
+        }
+        ops.push((pos..pos, inserted));
+    }
+    assemble(text, ops)
 }
-
-#[derive(Clone, PartialEq, Eq)]
-enum KeepTarget {
-    Table(Vec<String>),
-    InlineKey(Vec<String>, String),
+fn assemble(text: &str, mut ops: Vec<(R, String)>) -> Res<String> {
+    ops.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut cursor = 0;
+    for (range, _) in &ops {
+        if range.start < cursor || range.end > text.len() {
+            return Err(BAD_FORM);
+        }
+        cursor = cursor.max(range.end);
+    }
+    let mut out = String::with_capacity(text.len());
+    cursor = 0;
+    for (range, replacement) in ops {
+        out.push_str(&text[cursor..range.start]);
+        out.push_str(&replacement);
+        cursor = cursor.max(range.end);
+    }
+    out.push_str(&text[cursor..]);
+    Ok(out)
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LineEndings {
-    Lf,
-    Crlf,
-    Mixed,
-}
-
 fn strip_bom(text: &str) -> (bool, &str) {
-    match text.strip_prefix('\u{feff}') {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    }
+    text.strip_prefix(BOM)
+        .map_or((false, text), |rest| (true, rest))
 }
-
-fn detect_line_endings(text: &str) -> LineEndings {
-    let bytes = text.as_bytes();
-    let (mut crlf, mut lf, mut lone_cr) = (false, false, false);
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\r' {
-            if index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
-                crlf = true;
-                index += 2;
-                continue;
-            }
-            lone_cr = true;
-        } else if bytes[index] == b'\n' {
-            lf = true;
-        }
-        index += 1;
-    }
-    if lone_cr || (crlf && lf) {
-        LineEndings::Mixed
-    } else if crlf {
-        LineEndings::Crlf
+fn eol(text: &str) -> &'static str {
+    let b = text.as_bytes();
+    let i = text.find('\n').unwrap_or(0);
+    if i > 0 && b.get(i - 1) == Some(&b'\r') {
+        "\r\n"
     } else {
-        LineEndings::Lf
+        "\n"
     }
 }
-
-fn parse_put(text: &str) -> Result<Table, &'static str> {
-    let (_, body) = strip_bom(text);
-    let doc: DocumentMut = body.parse().map_err(|_| BAD_PUT)?;
+fn line_start(text: &str, offset: usize) -> usize {
+    let base = text.len() - strip_bom(text).1.len();
+    let from = offset.min(text.len()).max(base);
+    text[..from].rfind('\n').map_or(base, |i| (i + 1).max(base))
+}
+fn line_end(text: &str, offset: usize) -> usize {
+    let from = offset.min(text.len());
+    text[from..].find('\n').map_or(text.len(), |i| from + i + 1)
+}
+fn prev_line_start(text: &str, start: usize) -> Option<usize> {
+    let base = text.len() - strip_bom(text).1.len();
+    (start > base).then(|| {
+        let previous = text[..start - 1].rfind('\n').map_or(base, |i| i + 1);
+        previous.max(base)
+    })
+}
+fn expand_comments_up(text: &str, mut start: usize) -> usize {
+    while let Some(previous) = prev_line_start(text, start) {
+        if !text[previous..start].trim_start().starts_with('#') {
+            break;
+        }
+        start = previous;
+    }
+    start
+}
+fn last_value_end(table: &Table) -> Option<usize> {
+    table
+        .iter()
+        .filter_map(|(_, item)| match item {
+            Item::Value(value) => value.span().map(|span| span.end),
+            Item::Table(child) if child.is_dotted() => last_value_end(child),
+            _ => None,
+        })
+        .max()
+}
+fn insertion_prefix(text: &str, pos: usize, cuts: &[R], eol: &str) -> String {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut i = pos;
+    while i > 0 && tail.len() < 4 {
+        i -= 1;
+        if !cuts.iter().any(|r| r.start <= i && i < r.end) {
+            tail.push(text.as_bytes()[i]);
+        }
+    }
+    if tail.is_empty() {
+        return String::new();
+    }
+    let ends_lf = tail[0] == b'\n';
+    let blank = (tail.len() > 1 && tail[0] == b'\n' && tail[1] == b'\n')
+        || (tail.len() > 3
+            && tail[0] == b'\n'
+            && tail[1] == b'\r'
+            && tail[2] == b'\n'
+            && tail[3] == b'\r');
+    let mut prefix = String::new();
+    if !ends_lf {
+        prefix.push_str(eol);
+    }
+    if !blank {
+        prefix.push_str(eol);
+    }
+    prefix
+}
+fn with_eol(text: String, eol: &str) -> String {
+    if eol == "\r\n" {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+fn parse_put(text: &str) -> Res<Table> {
+    let doc: DocumentMut = strip_bom(text).1.parse().map_err(|_| BAD_PUT)?;
     let mut table = doc.into_table();
     table.decor_mut().clear();
     table.set_dotted(false);
     table.set_implicit(false);
     Ok(table)
 }
-
-fn entry_table(table: &Table) -> Table {
-    let mut table = table.clone();
-    table.decor_mut().clear();
-    table.set_dotted(false);
-    table
-}
-
-fn render_entry(table: Table) -> String {
-    let mut doc = DocumentMut::new();
-    *doc.as_table_mut() = table;
-    doc.to_string()
-}
-
-fn collect_table_order(doc: &DocumentMut) -> Vec<Vec<String>> {
-    fn walk(table: &Table, path: &mut Vec<String>, found: &mut Vec<(isize, Vec<String>)>) {
-        for (key, item) in table.iter() {
-            if let Item::Table(child) = item {
-                path.push(key.to_string());
-                if !child.is_dotted()
-                    && let Some(position) = child.position()
-                {
-                    found.push((position, path.clone()));
-                }
-                walk(child, path, found);
-                path.pop();
-            }
-        }
-    }
-    let mut found = Vec::new();
-    let mut path = Vec::new();
-    walk(doc.as_table(), &mut path, &mut found);
-    found.sort_by_key(|(position, _)| *position);
-    found.into_iter().map(|(_, path)| path).collect()
-}
-
-fn relative_table_paths(table: &Table) -> Vec<Vec<String>> {
-    fn walk(
-        table: &Table,
-        prefix: &mut Vec<String>,
-        found: &mut Vec<(Option<isize>, usize, Vec<String>)>,
-    ) {
-        for (key, item) in table.iter() {
-            if let Item::Table(child) = item {
-                if child.is_dotted() {
-                    walk(child, prefix, found);
-                } else {
-                    prefix.push(key.to_string());
-                    let index = found.len();
-                    found.push((child.position(), index, prefix.clone()));
-                    walk(child, prefix, found);
-                    prefix.pop();
-                }
-            }
-        }
-    }
-    let mut found = Vec::new();
-    let mut prefix = Vec::new();
-    walk(table, &mut prefix, &mut found);
-    found.sort_by_key(|(position, index, _)| (position.unwrap_or(isize::MAX), *index));
-    found.into_iter().map(|(_, _, path)| path).collect()
-}
-
-fn table_ref<'a>(doc: &'a DocumentMut, path: &[String]) -> Option<&'a Table> {
-    let mut table = doc.as_table();
-    for key in path {
-        table = table.get(key)?.as_table()?;
-    }
-    Some(table)
-}
-
-fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Table> {
-    let mut table = doc.as_table_mut();
-    for key in path {
-        table = table.get_mut(key)?.as_table_mut()?;
-    }
-    Some(table)
-}
-
-fn collect_table_keeps(
-    table: &Table,
-    path: &[String],
-    orig_order: &[Vec<String>],
-    fallback: Option<usize>,
-    pending: &mut Vec<(Option<usize>, String)>,
-) {
-    let prefix = table
-        .decor()
-        .prefix()
-        .and_then(RawString::as_str)
-        .unwrap_or("")
-        .to_string();
-    let (keep, _) = split_prefix(&prefix);
-    let anchor = orig_order
-        .iter()
-        .position(|found| found.as_slice() == path)
-        .or(fallback);
-    if !keep.is_empty() {
-        pending.push((anchor, keep));
-    }
+fn table_to_inline(table: &Table) -> Res<InlineTable> {
+    let mut inline = InlineTable::new();
     for (key, item) in table.iter() {
-        if let Item::Table(child) = item {
-            let mut child_path = path.to_vec();
-            child_path.push(key.to_string());
-            collect_table_keeps(child, &child_path, orig_order, anchor, pending);
-        }
+        let mut value = match item {
+            Item::Value(value) => value.clone(),
+            Item::Table(child) => Value::InlineTable(table_to_inline(child)?),
+            _ => return Err(BAD_PUT),
+        };
+        value.decor_mut().clear();
+        inline.insert(key, value);
     }
+    Ok(inline)
 }
-
-fn split_prefix(prefix: &str) -> (String, String) {
-    if prefix.is_empty() {
-        return (String::new(), String::new());
-    }
-    let (content, had_newline) = match prefix.strip_suffix('\n') {
-        Some(stripped) => (stripped, true),
-        None => (prefix, false),
-    };
-    let lines: Vec<&str> = content.split('\n').collect();
-    let mut start = lines.len();
-    while start > 0 && lines[start - 1].trim_start().starts_with('#') {
-        start -= 1;
-    }
-    if start == lines.len() {
-        return (prefix.to_string(), String::new());
-    }
-    let mut keep = if start == 0 {
-        String::new()
-    } else {
-        lines[..start].join("\n")
-    };
-    if had_newline && start > 0 {
-        keep.push('\n');
-    }
-    let mut gone = lines[start..].join("\n");
-    if had_newline {
-        gone.push('\n');
-    }
-    (keep, gone)
+fn render_block(name: &str, table: Table, eol: &str) -> Res<String> {
+    let mut servers = Table::new();
+    servers.set_implicit(true);
+    servers.insert(name, Item::Table(table));
+    let mut doc = DocumentMut::new();
+    doc.as_table_mut()
+        .insert("mcp_servers", Item::Table(servers));
+    Ok(with_eol(doc.to_string(), eol))
 }
-
-fn insertion_slot(order: &[Vec<String>], names: &[String]) -> usize {
-    let mut last = None;
-    for (index, path) in order.iter().enumerate() {
-        if path.len() >= 2 && path[0] == "mcp_servers" && names.iter().any(|name| name == &path[1])
-        {
-            last = Some(index);
-        }
-    }
-    if let Some(index) = last {
-        return index + 1;
-    }
-    if let Some(index) = order
-        .iter()
-        .position(|path| path.len() == 1 && path[0] == "mcp_servers")
-    {
-        return index + 1;
-    }
-    order.len()
+fn render_inline(table: &Table, eol: &str) -> Res<String> {
+    let mut inline = table_to_inline(table)?;
+    inline.decor_mut().clear();
+    Ok(with_eol(inline.to_string(), eol))
 }
-
-fn apply_order(doc: &mut DocumentMut, order: &[Vec<String>]) {
-    for (index, path) in order.iter().enumerate() {
-        if let Some(table) = table_mut(doc, path) {
-            table.set_position(Some((index + 1) as isize));
-        }
-    }
-}
-
-fn apply_keeps(doc: &mut DocumentMut, keeps: &[(Option<KeepTarget>, String)]) {
-    let mut groups: Vec<(Option<KeepTarget>, String)> = Vec::new();
-    for (target, keep) in keeps {
-        if keep.is_empty() {
-            continue;
-        }
-        if let Some((_, existing)) = groups.iter_mut().find(|(found, _)| found == target) {
-            existing.push_str(keep);
-        } else {
-            groups.push((target.clone(), keep.clone()));
-        }
-    }
-    let mut trailing = String::new();
-    for (target, keep) in groups {
-        match target {
-            Some(KeepTarget::Table(path)) => {
-                if let Some(table) = table_mut(doc, &path) {
-                    prepend_table_prefix(table, &keep);
-                } else {
-                    trailing.push_str(&keep);
-                }
-            }
-            Some(KeepTarget::InlineKey(parent, name)) => {
-                let done = match table_mut(doc, &parent) {
-                    Some(table) => prepend_key_prefix(table, &name, &keep),
-                    None => false,
-                };
-                if !done {
-                    trailing.push_str(&keep);
-                }
-            }
-            None => trailing.push_str(&keep),
-        }
-    }
-    if !trailing.is_empty() {
-        let old = doc.trailing().as_str().unwrap_or("").to_string();
-        doc.set_trailing(format!("{}{}", trailing, old));
-    }
-}
-
-fn prepend_table_prefix(table: &mut Table, keep: &str) {
-    let old = table
-        .decor()
-        .prefix()
-        .and_then(RawString::as_str)
-        .unwrap_or("")
-        .to_string();
-    table.decor_mut().set_prefix(format!("{}{}", keep, old));
-}
-
-fn prepend_key_prefix(table: &mut Table, name: &str, keep: &str) -> bool {
-    let Some(key) = table.key(name) else {
-        return false;
-    };
-    let old = key
-        .leaf_decor()
-        .prefix()
-        .and_then(RawString::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(mut key) = table.key_mut(name) {
-        key.leaf_decor_mut().set_prefix(format!("{}{}", keep, old));
-        true
-    } else {
-        false
-    }
-}
-
 fn inline_remove(table: &mut InlineTable, name: &str) -> bool {
-    let names: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
+    let names: Vec<String> = table.iter().map(|(key, _)| key.into()).collect();
     let Some(position) = names.iter().position(|found| found == name) else {
         return false;
     };
@@ -710,11 +488,10 @@ fn inline_remove(table: &mut InlineTable, name: &str) -> bool {
     }
     true
 }
-
 fn inline_insert(table: &mut InlineTable, name: &str, mut value: Value) {
     let last = table.iter().last().map(|(key, _)| key.to_string());
-    let tail = if let Some(last) = last {
-        table.get_mut(&last).map(|previous| {
+    if let Some(last) = last {
+        let tail = table.get_mut(&last).map(|previous| {
             let suffix = previous
                 .decor()
                 .suffix()
@@ -722,144 +499,26 @@ fn inline_insert(table: &mut InlineTable, name: &str, mut value: Value) {
                 .unwrap_or_else(|| RawString::from(" "));
             previous.decor_mut().set_suffix("");
             suffix
-        })
-    } else {
-        None
-    };
-    if let Some(tail) = tail {
-        value.decor_mut().set_suffix(tail);
+        });
+        if let Some(tail) = tail {
+            value.decor_mut().set_suffix(tail);
+        }
     }
     table.insert(name, value);
 }
-
-fn table_to_inline(table: &Table) -> Result<InlineTable, &'static str> {
-    let mut inline = InlineTable::new();
-    for (key, item) in table.iter() {
-        match item {
-            Item::Value(value) => {
-                let mut value = value.clone();
-                clean_value(&mut value);
-                inline.insert(key, value);
-            }
-            Item::Table(child) => {
-                let nested = table_to_inline(child)?;
-                let mut value = Value::InlineTable(nested);
-                value.decor_mut().clear();
-                inline.insert(key, value);
-            }
-            _ => return Err(BAD_PUT),
-        }
-    }
-    Ok(inline)
-}
-
-fn clean_value(value: &mut Value) {
-    value.decor_mut().clear();
-    match value {
-        Value::Array(array) => {
-            for item in array.iter_mut() {
-                clean_value(item);
-            }
-        }
-        Value::InlineTable(table) => {
-            table.decor_mut().clear();
-            let keys: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
-            for key_name in keys {
-                if let Some(mut key) = table.key_mut(&key_name) {
-                    key.leaf_decor_mut().clear();
-                    key.dotted_decor_mut().clear();
-                }
-                if let Some(item) = table.get_mut(&key_name) {
-                    clean_value(item);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn to_crlf(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut previous = '\0';
-    for ch in text.chars() {
-        if ch == '\n' && previous != '\r' {
-            out.push('\r');
-        }
-        out.push(ch);
-        previous = ch;
-    }
-    out
-}
-
-fn mixed_touches_crlf(original_body: &str, rendered: &str) -> bool {
-    let mut flags = Vec::new();
-    for line in original_body.split_inclusive('\n') {
-        flags.push(line.ends_with("\r\n"));
-    }
-    let original_lf = original_body.replace("\r\n", "\n");
-    let rendered = rendered.to_string();
-    let diff = similar::TextDiff::from_lines(&original_lf, &rendered);
-    for op in diff.ops() {
-        if op.tag() == similar::DiffTag::Equal {
-            for index in op.old_range() {
-                if flags.get(index).copied().unwrap_or(false) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn finish_edit(
-    original: &str,
-    doc: DocumentMut,
-    bom: bool,
-    endings: LineEndings,
-    edit: &Edit<'_>,
-) -> Result<String, &'static str> {
-    let rendered = doc.to_string();
-    let (_, original_body) = strip_bom(original);
-    let body = match endings {
-        LineEndings::Crlf => to_crlf(&rendered),
-        LineEndings::Lf => rendered,
-        LineEndings::Mixed => {
-            if mixed_touches_crlf(original_body, &rendered) {
-                return Err(MIXED_ENDINGS);
-            }
-            rendered
-        }
-    };
-    let mut out = String::new();
-    if bom {
-        out.push('\u{feff}');
-    }
-    out.push_str(&body);
-    check_safety(original, &out, edit)?;
-    Ok(out)
-}
-
-fn parse_plain(text: &str) -> Result<toml::Table, &'static str> {
-    let (_, body) = strip_bom(text);
-    toml::from_str::<toml::Table>(body).map_err(|_| BAD_TOML)
-}
-
-fn parse_put_plain(text: &str) -> Result<toml::Table, &'static str> {
-    let (_, body) = strip_bom(text);
-    toml::from_str::<toml::Table>(body).map_err(|_| BAD_PUT)
-}
-
-fn take_servers(table: &mut toml::Table) -> Result<toml::Table, &'static str> {
+fn take_servers(table: &mut toml::Table) -> Res<toml::Table> {
     match table.remove("mcp_servers") {
         None => Ok(toml::Table::new()),
         Some(toml::Value::Table(servers)) => Ok(servers),
         Some(_) => Err(BAD_PARENT),
     }
 }
-
-fn check_safety(original: &str, new: &str, edit: &Edit<'_>) -> Result<(), &'static str> {
-    let mut before = parse_plain(original)?;
-    let mut after = parse_plain(new)?;
+fn check_safety(original: &str, new: &str, edit: &Edit<'_>) -> Res<()> {
+    let parse = |text: &str, bad: &'static str| -> Res<toml::Table> {
+        toml::from_str::<toml::Table>(strip_bom(text).1).map_err(|_| bad)
+    };
+    let mut before = parse(original, BAD_TOML)?;
+    let mut after = parse(new, BAD_TOML)?;
     let before_servers = take_servers(&mut before)?;
     let after_servers = take_servers(&mut after)?;
     if before != after {
@@ -872,7 +531,7 @@ fn check_safety(original: &str, new: &str, edit: &Edit<'_>) -> Result<(), &'stat
     for (name, value) in &edit.put {
         expected.insert(
             (*name).to_string(),
-            toml::Value::Table(parse_put_plain(value.expose())?),
+            toml::Value::Table(parse(value.expose(), BAD_PUT)?),
         );
     }
     if after_servers != expected {
@@ -928,7 +587,6 @@ trust_level = "trusted"
 command = "one-bin"
 args = ["--flag"]
 
-
 # about three
 [mcp_servers.three]
 command = "three-bin"
@@ -951,7 +609,7 @@ command = "brisk-bin"
     #[test]
     fn a_server_goes_with_its_sub_tables() {
         let before = "[mcp_servers.a]\ncommand = \"a\"\n\n[mcp_servers.a.env]\nK = \"SENTINEL-a\"\n\n[other]\nx = 1\n\n[mcp_servers.b]\ncommand = \"b\"\n\n[mcp_servers.b.env]\nB = \"SENTINEL-b\"\n\n[mcp_servers.a.extra]\nN = 2\n\n[mcp_servers.c]\ncommand = \"c\"\n";
-        let after = "\n\n[other]\nx = 1\n\n[mcp_servers.b]\ncommand = \"b\"\n\n[mcp_servers.b.env]\nB = \"SENTINEL-b\"\n\n\n[mcp_servers.c]\ncommand = \"c\"\n";
+        let after = "[other]\nx = 1\n\n[mcp_servers.b]\ncommand = \"b\"\n\n[mcp_servers.b.env]\nB = \"SENTINEL-b\"\n\n[mcp_servers.c]\ncommand = \"c\"\n";
         let edited = edit(
             before,
             &Edit {
@@ -1091,7 +749,7 @@ command = "brisk-bin"
         assert_eq!(edited, after);
 
         let before = "# only a comment\n# another\n";
-        let after = "[mcp_servers.brisk]\ncommand = \"brisk\"\n# only a comment\n# another\n";
+        let after = "# only a comment\n# another\n\n[mcp_servers.brisk]\ncommand = \"brisk\"\n";
         let edited = edit(
             before,
             &Edit {
@@ -1125,14 +783,16 @@ command = "brisk-bin"
         }
 
         let mixed = "model = \"m\"\r\n[mcp_servers.a]\ncommand = \"a\"\n";
+        let after = "model = \"m\"\r\n[mcp_servers.a]\r\ncommand = \"brisk\"\r\n";
         let edited = edit(
             mixed,
             &Edit {
                 remove: Vec::new(),
                 put: vec![("a", &put)],
             },
-        );
-        assert!(edited.err().is_some());
+        )
+        .unwrap();
+        assert_eq!(edited, after);
     }
 
     #[test]
@@ -1158,7 +818,7 @@ command = "brisk-bin"
     #[test]
     fn comment_above_a_removed_server() {
         let before = "# directly above a\n[mcp_servers.a]\ncommand = \"a\"\n\n# about b\n[mcp_servers.b]\ncommand = \"b\"\n";
-        let after = "\n# about b\n[mcp_servers.b]\ncommand = \"b\"\n";
+        let after = "# about b\n[mcp_servers.b]\ncommand = \"b\"\n";
         let edited = edit(
             before,
             &Edit {
@@ -1170,7 +830,7 @@ command = "brisk-bin"
         assert_eq!(edited, after);
 
         let before = "# general note about servers\n\n[mcp_servers.a]\ncommand = \"a\"\n\n[mcp_servers.b]\ncommand = \"b\"\n";
-        let after = "# general note about servers\n\n\n[mcp_servers.b]\ncommand = \"b\"\n";
+        let after = "# general note about servers\n\n[mcp_servers.b]\ncommand = \"b\"\n";
         let edited = edit(
             before,
             &Edit {
@@ -1248,6 +908,66 @@ command = "brisk-bin"
         let restored: toml::Table = toml::from_str(&second).unwrap();
         assert_eq!(restored, original);
         let _ = brisk_text;
+    }
+
+    #[test]
+    fn everything_else_stays_byte_for_byte() {
+        let before = concat!(
+            "model   =   \"m\"  # model comment\r\n",
+            "\r\n",
+            "[notes]\n",
+            "[[x]]\n",
+            "when = 2026-12-29\n",
+            "text = \"\"\"\n[mcp_servers.a]\ncommand = \"fake\"\n\"\"\"\n",
+            "literal = '''\n[mcp_servers.b]\n'''\n",
+            "note = \"keep  spaces  and tabs\t\" # trailing comment\r\n",
+            "\r\n",
+            "# comment for a\n",
+            "[mcp_servers.a]\r\n",
+            "command = \"a\"\n",
+            "args = [\"--one\", \"--two\"] # a comment\r\n",
+            "\r\n",
+            "[[x]]\r\n",
+            "when = 1970-01-01T00:00:00Z\n",
+            "\r\n",
+            "[between]\n",
+            "value = 1.5\n",
+            "\r\n",
+            "[mcp_servers.a.env]\n",
+            "K = \"SENTINEL-a\"\r\n",
+            "\r\n",
+            "# comment for b\r\n",
+            "[mcp_servers.b]\r\n",
+            "command = \"b\"\r\n",
+            "env = { K = \"SENTINEL-b\" }\r\n",
+            "\r\n",
+            "# footer comment\r\n",
+        );
+        let start = before.find("# comment for b").unwrap();
+        let end = before.find("# footer comment").unwrap();
+        let expected = format!("{}{}", &before[..start], &before[end..]);
+        let edited = edit(
+            before,
+            &Edit {
+                remove: vec!["b"],
+                put: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(edited, expected);
+
+        let before = "[mcp_servers]\na = { command = \"old\" } # keep\n";
+        let after = "[mcp_servers]\na = { command = \"new\" } # keep\n";
+        let put = brisk("command = \"new\"\n");
+        let edited = edit(
+            before,
+            &Edit {
+                remove: Vec::new(),
+                put: vec![("a", &put)],
+            },
+        )
+        .unwrap();
+        assert_eq!(edited, after);
     }
 
     #[test]
