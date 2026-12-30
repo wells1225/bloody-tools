@@ -119,6 +119,7 @@ class ReleaseTest(unittest.TestCase):
         proof = self.receipt("windows-x64")
         args = ["smoke.py", str(archive), "--receipt", str(proof)]
         with (mock.patch.object(sys, "platform", "win32"), mock.patch.object(sys, "argv", args),
+              mock.patch.object(smoke.shutil, "which", return_value=None),
               mock.patch.object(smoke, "WINDOWS", False), mock.patch.object(smoke, "smoke") as install,
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
             with self.assertRaises(SystemExit):
