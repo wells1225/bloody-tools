@@ -229,12 +229,9 @@ pub(crate) fn run(
     let out = output::destination(opts.out.clone(), root)?;
     let places = places::load(root, &out, opts.only, &opts.keep);
     if let Some(name) = opts.keep.iter().find(|name| {
-        !places.iter().any(|place| {
-            place
-                .servers
-                .iter()
-                .any(|s| s.name == **name || s.alias == **name)
-        })
+        !places
+            .iter()
+            .any(|place| place.servers.iter().any(|server| server.name == **name))
     }) {
         return Err(Error::invalid(format!(
             "No server is named {}. {GUIDE}",

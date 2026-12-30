@@ -322,6 +322,28 @@ fn project_brisk_blocks_user_place() {
     assert!(moved(project, "local"), "{project}");
 }
 
+fn an_entry_named_brisk_may_be_another_program() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"brisk": {"command": exe_path()}, "github": server()}}),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    assert_eq!(
+        user["blocked"], "its entry `brisk` runs another program",
+        "{user}"
+    );
+    assert!(!moved(user, "github"), "{user}");
+
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"brisk": {"command": "brisk", "args": ["mcp"]}}}),
+    );
+    let report = switch(&sandbox, &[]);
+    assert_eq!(report["places"], json!([]), "nothing but Brisk itself");
+}
+
 fn same_name_in_another_project_stays() {
     let sandbox = Sandbox::new();
     let root = sandbox.path("work");
@@ -340,7 +362,11 @@ fn same_name_in_another_project_stays() {
         Some("another project has its own server with the same name")
     );
     let project = place(&report, "Claude Code", "this project");
-    assert!(moved(project, "github"), "{project}");
+    assert!(!moved(project, "github"), "{project}");
+    assert_eq!(
+        stayed(project, "github").as_deref(),
+        Some("you also have a server with the same name for all projects")
+    );
 }
 
 pub fn run() {
@@ -350,6 +376,7 @@ pub fn run() {
     piped_yes_changes_nothing();
     official_memory_is_listed_as_itself();
     project_brisk_blocks_user_place();
+    an_entry_named_brisk_may_be_another_program();
     same_name_in_another_project_stays();
     foreign_catalog_or_root_blocks_place();
     unreadable_settings_block_only_that_client();
@@ -524,7 +551,9 @@ fn not_available_to_agents() {
 
 fn keep_with_an_unknown_name_is_an_error() {
     let sandbox = Sandbox::new();
-    write_claude(&sandbox, &json!({"mcpServers": {"github": server()}}));
+    write_claude(&sandbox, &json!({"mcpServers": {"my server": server()}}));
+    // Brisk's own short name is not the name in the settings.
+    switch_error(&sandbox, &["--keep", "my-server"]);
     let error = switch_error(&sandbox, &["--keep", "missing"]);
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("No server is named"), "{message}");

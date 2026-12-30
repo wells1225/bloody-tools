@@ -81,6 +81,7 @@ pub(super) struct Place {
 
 struct Shape {
     keys: Vec<String>,
+    command: String,
     args: Vec<String>,
     env: Vec<(String, Option<String>)>,
     env_vars: Vec<String>,
@@ -90,129 +91,54 @@ struct Shape {
     malformed: bool,
 }
 
+/// Reads an entry of either client. TOML becomes JSON first, so both follow the same rules.
 fn shape(kind: &Kind, raw: &str) -> Option<Shape> {
-    match kind {
-        Kind::Codex => shape_toml(raw),
-        _ => shape_json(raw),
-    }
-}
-
-fn shape_json(raw: &str) -> Option<Shape> {
-    let Json::Object(map) = serde_json::from_str::<Json>(raw).ok()? else {
-        return None;
+    let value = match kind {
+        Kind::Codex => serde_json::to_value(toml::from_str::<toml::Table>(raw).ok()?).ok()?,
+        _ => serde_json::from_str(raw).ok()?,
     };
+    let map = value.as_object()?;
     let mut shape = Shape {
         keys: map.keys().cloned().collect(),
+        command: map
+            .get("command")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         args: vec![],
         env: vec![],
         env_vars: vec![],
         url: map.get("url").is_some_and(|value| !value.is_null()),
-        transport_bad: match map.get("type") {
-            None | Some(Json::Null) => false,
-            Some(Json::String(value)) => value != "stdio",
-            Some(_) => true,
-        },
-        enabled_off: matches!(map.get("enabled"), Some(Json::Bool(false))),
+        transport_bad: map
+            .get("type")
+            .is_some_and(|value| !value.is_null() && value != "stdio"),
+        enabled_off: map.get("enabled") == Some(&Json::Bool(false)),
         malformed: false,
     };
-    if let Some(value) = map.get("args") {
-        if let Some(items) = value.as_array() {
-            for item in items {
-                match item.as_str() {
-                    Some(arg) => shape.args.push(arg.to_owned()),
-                    None => shape.malformed = true,
-                }
-            }
-        } else {
-            shape.malformed = true;
-        }
-    }
-    if let Some(value) = map.get("env") {
-        if let Some(items) = value.as_object() {
-            for (name, value) in items {
-                shape
-                    .env
-                    .push((name.clone(), value.as_str().map(str::to_owned)));
-            }
-        } else {
-            shape.malformed = true;
-        }
-    }
-    if let Some(value) = map.get("env_vars") {
-        if let Some(items) = value.as_array() {
-            for item in items {
-                if let Some(name) = item.as_str() {
-                    shape.env_vars.push(name.to_owned());
-                } else if let Some(name) = item.get("name").and_then(Json::as_str) {
-                    shape.env_vars.push(name.to_owned());
-                } else {
-                    shape.malformed = true;
-                }
-            }
-        } else {
-            shape.malformed = true;
-        }
-    }
-    Some(shape)
-}
-
-fn shape_toml(raw: &str) -> Option<Shape> {
-    let table: toml::Table = toml::from_str(raw).ok()?;
-    let mut shape = Shape {
-        keys: table.keys().cloned().collect(),
-        args: vec![],
-        env: vec![],
-        env_vars: vec![],
-        url: table.contains_key("url"),
-        transport_bad: match table.get("type") {
-            None => false,
-            Some(toml::Value::String(value)) => value != "stdio",
-            Some(_) => true,
-        },
-        enabled_off: matches!(table.get("enabled"), Some(toml::Value::Boolean(false))),
-        malformed: false,
+    let mut list = |key: &str, read: fn(&Json) -> Option<&str>| {
+        let items = match map.get(key) {
+            None => return vec![],
+            Some(value) => value.as_array().map_or(&[][..], Vec::as_slice),
+        };
+        let texts: Vec<_> = items.iter().filter_map(read).map(str::to_owned).collect();
+        shape.malformed |= !map[key].is_array() || texts.len() != items.len();
+        texts
     };
-    if let Some(value) = table.get("args") {
-        if let Some(items) = value.as_array() {
-            for item in items {
-                match item.as_str() {
-                    Some(arg) => shape.args.push(arg.to_owned()),
-                    None => shape.malformed = true,
-                }
-            }
-        } else {
-            shape.malformed = true;
+    let args = list("args", Json::as_str);
+    let env_vars = list("env_vars", |item| {
+        item.as_str().or_else(|| item.get("name")?.as_str())
+    });
+    shape.args = args;
+    shape.env_vars = env_vars;
+    match map.get("env") {
+        None => {}
+        Some(Json::Object(items)) => {
+            shape.env = items
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                .collect();
         }
-    }
-    if let Some(value) = table.get("env") {
-        if let Some(items) = value.as_table() {
-            for (name, value) in items {
-                shape
-                    .env
-                    .push((name.clone(), value.as_str().map(str::to_owned)));
-            }
-        } else {
-            shape.malformed = true;
-        }
-    }
-    if let Some(value) = table.get("env_vars") {
-        if let Some(items) = value.as_array() {
-            for item in items {
-                if let Some(name) = item.as_str() {
-                    shape.env_vars.push(name.to_owned());
-                } else if let Some(name) = item
-                    .as_table()
-                    .and_then(|item| item.get("name"))
-                    .and_then(toml::Value::as_str)
-                {
-                    shape.env_vars.push(name.to_owned());
-                } else {
-                    shape.malformed = true;
-                }
-            }
-        } else {
-            shape.malformed = true;
-        }
+        Some(_) => shape.malformed = true,
     }
     Some(shape)
 }
@@ -266,15 +192,18 @@ fn plain_resolve_reason(reason: &'static str) -> String {
     }
 }
 
-fn classify(
-    kind: &Kind,
-    name: &str,
-    raw: &str,
-    keep: &BTreeSet<String>,
-    disabled: &BTreeSet<String>,
-    project_servers: &BTreeSet<String>,
-) -> State {
-    if keep.contains(name) {
+/// What decides about a server besides its own entry.
+struct Around<'a> {
+    root: &'a Path,
+    out: &'a Path,
+    keep: &'a BTreeSet<String>,
+    disabled: &'a BTreeSet<String>,
+    /// Server names of the other scope of the same client: projects for the user's place, and back.
+    elsewhere: &'a BTreeSet<String>,
+}
+
+fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
+    if around.keep.contains(name) {
         return State::Stay("you asked to keep it".into());
     }
     let Some(shape) = shape(kind, raw) else {
@@ -285,7 +214,7 @@ fn classify(
             "it is a web server, and Brisk runs programs on this computer only".into(),
         );
     }
-    if shape.enabled_off || disabled.contains(name) {
+    if shape.enabled_off || around.disabled.contains(name) {
         return State::Stay("it is turned off".into());
     }
     if let Some(key) = shape.keys.iter().find(|key| !known(kind, key)) {
@@ -341,8 +270,12 @@ fn classify(
         Ok(launch) => launch,
         Err(reason) => return State::Stay(plain_resolve_reason(reason)),
     };
-    if matches!(kind, Kind::ClaudeUser) && project_servers.contains(name) {
-        return State::Stay("another project has its own server with the same name".into());
+    if around.elsewhere.contains(name) {
+        // A project's entry hides the one for all projects. Moving either would show both.
+        return State::Stay(match kind {
+            Kind::ClaudeUser => "another project has its own server with the same name".into(),
+            _ => "you also have a server with the same name for all projects".into(),
+        });
     }
     let mut env = Overlay::new();
     for (env_name, value) in shape.env {
@@ -385,9 +318,16 @@ fn own_catalog(path: &Path, out: &Path) -> bool {
     parent.join(format!("manifest-{number}.json")).is_file()
 }
 
+fn runs_brisk(command: &str) -> bool {
+    Path::new(command)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("brisk"))
+}
+
 fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, String> {
     let shape = shape(kind, raw)
-        .filter(|shape| !shape.malformed)
+        .filter(|shape| !shape.malformed && shape.env.iter().all(|(_, value)| value.is_some()))
         .ok_or_else(|| "its Brisk entry cannot be read".to_owned())?;
     if let Some(key) = shape.keys.iter().find(|key| !known(kind, key)) {
         return Err(format!(
@@ -425,6 +365,12 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
         && !own_catalog(path, out)
     {
         return Err("its Brisk entry uses a catalog Brisk did not write".into());
+    }
+    if !runs_brisk(&shape.command) {
+        return Err(format!(
+            "its entry `{}` runs another program",
+            kind.entry_name()
+        ));
     }
     Ok(catalog)
 }
@@ -565,25 +511,21 @@ fn empty_blocked(kind: Kind, file: PathBuf, reason: String) -> Place {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `None` when there is nothing but Brisk itself.
 fn build_place(
     kind: Kind,
-    file: PathBuf,
-    text: String,
+    file: &Path,
+    text: &str,
     mut entries: Vec<(String, Hidden)>,
-    root: &Path,
-    out: &Path,
-    keep: &BTreeSet<String>,
-    disabled: &BTreeSet<String>,
-    project_servers: &BTreeSet<String>,
+    around: &Around<'_>,
     early_block: Option<String>,
-) -> Place {
+) -> Option<Place> {
     let mut blocked = early_block;
     let mut brisk = None;
     let entry_name = kind.entry_name();
     if let Some(index) = entries.iter().position(|(name, _)| name == entry_name) {
         let (_, raw) = entries.remove(index);
-        match brisk_entry(&kind, raw.expose(), out) {
+        match brisk_entry(&kind, raw.expose(), around.out) {
             Ok(catalog) => brisk = Some(Previous { raw, catalog }),
             Err(reason) => {
                 brisk = Some(Previous { raw, catalog: None });
@@ -593,11 +535,14 @@ fn build_place(
             }
         }
     }
+    if entries.is_empty() {
+        return None;
+    }
     let mut used = manifest_aliases(&brisk);
     let mut servers = Vec::new();
     for (name, raw) in entries {
         let alias = next_alias(&name, &mut used);
-        let state = classify(&kind, &name, raw.expose(), keep, disabled, project_servers);
+        let state = classify(&kind, &name, raw.expose(), around);
         servers.push(Found {
             name,
             alias,
@@ -607,14 +552,14 @@ fn build_place(
     }
     let mut place = Place {
         kind,
-        file,
-        text: Hidden::new(text),
+        file: file.to_path_buf(),
+        text: Hidden::new(text.to_owned()),
         servers,
         brisk,
         blocked,
     };
     if place.blocked.is_none() {
-        match Rules::load(&place, root) {
+        match Rules::load(&place, around.root) {
             Ok(rules) => {
                 for server in &mut place.servers {
                     if matches!(server.state, State::Move { .. })
@@ -632,7 +577,7 @@ fn build_place(
             server.state = State::Stay("nothing here can move".into());
         }
     }
-    place
+    Some(place)
 }
 
 fn load_claude(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet<String>) {
@@ -664,74 +609,47 @@ fn load_claude(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet
     let file_problem = change::replaceable(&file)
         .err()
         .map(|e| stays_as_it_is("Claude Code", &e.message));
-    if !top.is_empty() {
-        let block = file_problem.clone().or_else(|| {
-            info.project_brisk
-                .as_ref()
-                .map(|project| format!("the project {} has its own `brisk` entry", clean(project)))
-        });
-        places.push(build_place(
-            Kind::ClaudeUser,
-            file.clone(),
-            text.clone(),
-            top,
-            root,
-            out,
-            keep,
-            &info.disabled,
-            &info.project_servers,
-            block,
-        ));
-    }
-    if info.matching.len() >= 2 {
-        for key in &info.matching {
-            let Ok(entries) = super::entries(&Kind::ClaudeProject(key.clone()), &text) else {
-                continue;
-            };
-            if entries.is_empty() {
-                continue;
-            }
-            let block = file_problem
-                .clone()
-                .or_else(|| Some("two project entries match this folder".into()));
-            places.push(build_place(
-                Kind::ClaudeProject(key.clone()),
+    let user_servers = top.iter().map(|(name, _)| name.clone()).collect();
+    let around = Around {
+        root,
+        out,
+        keep,
+        disabled: &info.disabled,
+        elsewhere: &info.project_servers,
+    };
+    let block = file_problem.clone().or_else(|| {
+        info.project_brisk
+            .as_ref()
+            .map(|project| format!("the project {} has its own `brisk` entry", clean(project)))
+    });
+    places.extend(build_place(
+        Kind::ClaudeUser,
+        &file,
+        &text,
+        top,
+        &around,
+        block,
+    ));
+    let around = Around {
+        elsewhere: &user_servers,
+        ..around
+    };
+    let block = file_problem.or_else(|| {
+        (info.matching.len() > 1).then(|| "two project entries match this folder".into())
+    });
+    for key in info.matching {
+        let kind = Kind::ClaudeProject(key);
+        let place = match super::entries(&kind, &text) {
+            Ok(entries) => build_place(kind, &file, &text, entries, &around, block.clone()),
+            Err(why) => Some(empty_blocked(
+                kind,
                 file.clone(),
-                text.clone(),
-                entries,
-                root,
-                out,
-                keep,
-                &info.disabled,
-                &info.project_servers,
-                block,
-            ));
+                stays_as_it_is("Claude Code", why),
+            )),
+        };
+        if place.is_some() {
+            places.extend(place);
             break;
-        }
-    } else if let Some(key) = info.matching.first() {
-        match super::entries(&Kind::ClaudeProject(key.clone()), &text) {
-            Ok(entries) if !entries.is_empty() => {
-                places.push(build_place(
-                    Kind::ClaudeProject(key.clone()),
-                    file.clone(),
-                    text.clone(),
-                    entries,
-                    root,
-                    out,
-                    keep,
-                    &info.disabled,
-                    &info.project_servers,
-                    file_problem.clone(),
-                ));
-            }
-            Ok(_) => (),
-            Err(why) => {
-                places.push(empty_blocked(
-                    Kind::ClaudeProject(key.clone()),
-                    file.clone(),
-                    stays_as_it_is("Claude Code", why),
-                ));
-            }
         }
     }
 }
@@ -760,23 +678,22 @@ fn load_codex(places: &mut Vec<Place>, root: &Path, out: &Path, keep: &BTreeSet<
             return;
         }
     };
-    if entries.is_empty() {
-        return;
-    }
     let file_problem = change::replaceable(&file)
         .err()
         .map(|e| stays_as_it_is("Codex", &e.message));
-    let empty = BTreeSet::new();
-    places.push(build_place(
-        Kind::Codex,
-        file,
-        text,
-        entries,
+    let around = Around {
         root,
         out,
         keep,
-        &empty,
-        &empty,
+        disabled: &BTreeSet::new(),
+        elsewhere: &BTreeSet::new(),
+    };
+    places.extend(build_place(
+        Kind::Codex,
+        &file,
+        &text,
+        entries,
+        &around,
         file_problem,
     ));
 }
