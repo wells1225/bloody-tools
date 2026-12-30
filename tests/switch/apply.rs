@@ -244,6 +244,14 @@ fn one_yes_moves_and_undo_restores_bytes() {
     assert!(command.ends_with(" switch --undo"), "{command}");
     let folder = report["undo"]["private_copy"].as_str().unwrap();
     assert!(Path::new(folder).is_dir(), "{folder}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [Path::new(folder), Path::new(folder).parent().unwrap()] {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", path.display());
+        }
+    }
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(moved_names(user), vec!["github".to_owned()], "{user}");
     assert_eq!(

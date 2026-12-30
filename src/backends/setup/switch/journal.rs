@@ -166,7 +166,7 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn new_folder(out: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(out)?;
+    crate::backends::setup::output::private_folder(out)?;
     let next = folders(out)?.last().map(|(n, _)| n + 1).unwrap_or(1);
     let dir = out.join(format!("switch-{next}"));
     #[cfg(unix)]

@@ -557,14 +557,7 @@ impl NotesCommit {
             .ok_or_else(|| Error::invalid("Invalid default Memory notes path"))?;
         let mut commit = Self::default();
         if !parent.exists() {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(parent)?;
+            super::output::private_folder(parent)?;
             commit.created_dir = Some(parent.to_path_buf());
         }
         if let Some(src) = &plan.copy_from {

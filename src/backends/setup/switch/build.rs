@@ -343,7 +343,7 @@ fn write(
     root: &Path,
     out: &Path,
 ) -> Result<Pair> {
-    fs::create_dir_all(out)?;
+    output::private_folder(out)?;
     let (manifest, catalog) = output::next_pair(out)?;
     let entry = entry(place, path_arg(&catalog)?, shared)?;
     let files = Files {

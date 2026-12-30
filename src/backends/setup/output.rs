@@ -404,6 +404,18 @@ fn merge_variables(names: &mut BTreeMap<String, bool>, source: &BTreeMap<String,
     }
 }
 
+/// Creates the folder and its parents. On Unix only this user can open them.
+pub(super) fn private_folder(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    Ok(builder.create(dir)?)
+}
+
 pub(super) fn write(
     dir: &Path,
     root: &Path,
@@ -412,14 +424,7 @@ pub(super) fn write(
     connection: &super::Connection<'_>,
     notes: Vec<String>,
 ) -> Result<Written> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
+    private_folder(dir)?;
     let dir = outside(dir, root)?;
     let (source, dest) = next_pair(&dir)?;
     let catalog = client_path(&dest);
