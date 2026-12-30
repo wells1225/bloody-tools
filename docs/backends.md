@@ -63,6 +63,12 @@ If a running server announces that its tools changed, Brisk returns the reply it
 
 Indexing creates a new file. It refuses an existing destination. After an upgrade, index to a new path, inspect changed names, permissions, and schemas, then point the client at the new file and restart its session. Keep the previous path for rollback.
 
+## Prompts and resources
+
+Add `"extras": true` to a server in the manifest to pass on the prompts and resources it offers. Without it, the catalog, `initialize` answer, and behavior stay the same. Listing prompts, resources, or resource templates answers from the last `brisk index` without starting a server; a prompt or resource request starts the server that owns it. Prompt names are `alias__name`. Resources keep their own address. Brisk refuses a catalog where two servers claim overlapping addresses.
+
+Indexing stores the prompt fields `name`, `title`, `description`, `arguments`; the resource fields `uri`, `name`, `title`, `description`, `mimeType`, `size`, `annotations`; and the template fields `uriTemplate`, `name`, `title`, `description`, `mimeType`, `annotations`. Lists that change while Brisk runs are not passed on: index again to refresh, though reading any address that fits still works. Subscriptions, argument completion, icons, app screens, and a resource over about 1 MiB are also not passed on.
+
 ## Call a specialist
 
 Add `"--catalog", "/etc/brisk/catalog-v1.json"` to the MCP client's argument array. Keep the native permission flags independent. A catalog can enable operations outside the workspace, including changes, without `--allow-write`.
