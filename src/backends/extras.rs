@@ -82,14 +82,6 @@ fn check_arguments(alias: &str, arguments: Option<&Value>) -> Result<()> {
     Ok(())
 }
 
-fn list_items(alias: &str, value: Option<Value>) -> Result<Vec<Value>> {
-    match value {
-        None => Ok(vec![]),
-        Some(Value::Array(items)) => Ok(items),
-        Some(_) => Err(invalid(alias, "Invalid prompt or resource list")),
-    }
-}
-
 impl Extras {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -148,6 +140,15 @@ impl Extras {
     }
 
     pub(super) fn validate(&self, alias: &str) -> Result<()> {
+        let named = |entries: &BTreeMap<String, Schema>, key: &str| {
+            entries.iter().all(|(id, entry)| entry.value()[key] == *id)
+        };
+        if !named(&self.prompts, "name")
+            || !named(&self.resources, "uri")
+            || !named(&self.templates, "uriTemplate")
+        {
+            return Err(invalid(alias, "Invalid prompt or resource entry"));
+        }
         for (name, prompt) in &self.prompts {
             check_prompt_name(alias, name)?;
             check_arguments(alias, prompt.value().get("arguments"))?;
@@ -161,79 +162,28 @@ impl Extras {
         Ok(())
     }
 
-    pub(super) fn from_lists(alias: &str, value: Value) -> Result<Self> {
-        let Value::Object(mut lists) = value else {
-            return Err(invalid(alias, "Invalid prompt or resource list"));
+    /// Sorts the entries a server listed by their own name. `validate` checks them afterwards.
+    pub(super) fn from_lists(alias: &str, mut lists: Value) -> Result<Self> {
+        let mut take = |list: &str, key: &str| {
+            let mut entries = BTreeMap::new();
+            let Value::Array(items) = lists[list].take() else {
+                return Ok(entries);
+            };
+            for item in items {
+                let Some(id) = item[key].as_str().map(str::to_owned) else {
+                    return Err(invalid(alias, "Invalid prompt or resource entry"));
+                };
+                if entries.insert(id, Schema::from(item)).is_some() {
+                    return Err(invalid(alias, "The same prompt or address is listed twice"));
+                }
+            }
+            Ok(entries)
         };
-        let mut extras = Self::default();
-        for item in list_items(alias, lists.remove("prompts"))? {
-            let Value::Object(mut item) = item else {
-                return Err(invalid(alias, "Invalid prompt entry"));
-            };
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid(alias, "Invalid prompt name"))?
-                .to_owned();
-            check_prompt_name(alias, &name)?;
-            check_arguments(alias, item.get("arguments"))?;
-            item.retain(|key, _| {
-                matches!(key.as_str(), "name" | "title" | "description" | "arguments")
-            });
-            if extras.prompts.contains_key(&name) {
-                return Err(invalid(alias, "Duplicate prompt name"));
-            }
-            extras
-                .prompts
-                .insert(name, Schema::from(Value::Object(item)));
-        }
-        for item in list_items(alias, lists.remove("resources"))? {
-            let Value::Object(mut item) = item else {
-                return Err(invalid(alias, "Invalid resource entry"));
-            };
-            let uri = item
-                .get("uri")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid(alias, "Invalid resource address"))?
-                .to_owned();
-            check_address(alias, &uri)?;
-            item.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "uri" | "name" | "title" | "description" | "mimeType" | "size" | "annotations"
-                )
-            });
-            if extras.resources.contains_key(&uri) {
-                return Err(invalid(alias, "Duplicate resource address"));
-            }
-            extras
-                .resources
-                .insert(uri, Schema::from(Value::Object(item)));
-        }
-        for item in list_items(alias, lists.remove("templates"))? {
-            let Value::Object(mut item) = item else {
-                return Err(invalid(alias, "Invalid resource template entry"));
-            };
-            let template = item
-                .get("uriTemplate")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid(alias, "Invalid resource address pattern"))?
-                .to_owned();
-            check_template(alias, &template)?;
-            item.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "uriTemplate" | "name" | "title" | "description" | "mimeType" | "annotations"
-                )
-            });
-            if extras.templates.contains_key(&template) {
-                return Err(invalid(alias, "Duplicate resource address pattern"));
-            }
-            extras
-                .templates
-                .insert(template, Schema::from(Value::Object(item)));
-        }
-        Ok(extras)
+        Ok(Self {
+            prompts: take("prompts", "name")?,
+            resources: take("resources", "uri")?,
+            templates: take("templates", "uriTemplate")?,
+        })
     }
 }
 

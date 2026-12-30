@@ -933,9 +933,17 @@ fn bad_names_and_addresses_are_refused(_: &Fixture) {
         .as_object_mut()
         .unwrap()
         .remove("extras");
+    let mut damaged = catalog.clone();
     f.file("no-extras.json", catalog.to_string());
     let reply = f.value(&["--catalog", "no-extras.json", "tools"]);
     assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+    damaged["servers"]["demo"]["extras"] = json!(true);
+    for entry in [json!([]), json!({"name":"other"})] {
+        damaged["servers"]["demo"]["offered"]["prompts"]["greet"] = entry;
+        f.file("damaged.json", damaged.to_string());
+        let reply = f.value(&["--catalog", "damaged.json", "tools"]);
+        assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+    }
 }
 
 fn unknown_names_get_the_right_code(_: &Fixture) {
