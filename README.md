@@ -8,7 +8,7 @@ AI coding agents keep every connected tool server running. Brisk opens a server 
 
 ## Install
 
-Paste the line for your system into a terminal.
+The commands below install the latest published release. For the new Blood tools, use the local `0.6.0-dev.1` archive or [build it from source](docs/build.md#build-the-blood-programs). This development build uses a separate folder from `0.5.0`.
 
 **Windows x64** (PowerShell)
 
@@ -42,22 +42,26 @@ For a manual install, [download the archive and SHA256SUMS](https://github.com/w
 
 To use `brisk` from any folder, add the folder that contains the executable to PATH yourself.
 
-[Anomaly](https://github.com/anomalyco/blood) makes the included `bcsv`, `btoml`, `bsort`, and `bjq` programs. [Context.dev](https://github.com/context-dot-dev/blood-browser) makes Blood Browser. The browser has had no security audit. Use it only with trusted pages.
+[Anomaly](https://github.com/anomalyco/blood) makes `bcsv`, `btoml`, `bsort`, `bjq`, and `bfzf`. Brisk's YAML and Markdown readers are also written in Blood. [Context.dev](https://github.com/context-dot-dev/blood-browser) makes Blood Browser. The browser has had no security audit. Use it only with trusted pages.
 
 ## Try the packaged executable
 
-Run these commands from the unpacked folder. In PowerShell, use `.\brisk.exe` in place of `./brisk`.
+Run these commands from the unpacked development build. In PowerShell, use `.\brisk.exe` in place of `./brisk`.
 
 ```sh
 ./brisk --version
 ./brisk tools "last lines of a log"
 ./brisk csv examples/latency.csv
+./brisk csv examples/latency.csv filter --column ms --op '>' --value 15
+./brisk fuzzy srvcyml examples
+./brisk yaml examples/service.yaml /server/port
+./brisk markdown examples/guide.md section --heading "Start the worker"
 ./brisk grep timeout examples/events.jsonl
 ./brisk jsonl examples/events.jsonl /message --where /level --eq error --raw
 ./brisk health
 ```
 
-The version command prints `brisk 0.5.0`. The CSV has three rows and two columns. The search finds line 2. The JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+The filter keeps `compile,32`. Fuzzy search finds `examples/service.yaml`, and the YAML query returns `8080`. The Markdown section includes the readiness check. The text search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
 
 For an existing project, pass the root once. Paths inside a request are relative to that directory.
 
@@ -77,7 +81,7 @@ For an existing project, pass the root once. Paths inside a request are relative
 | One shell operation | `brisk --json read src/main.rs` | Nothing after the reply |
 | One JSON request | `brisk call` | Nothing after stdin closes |
 | Repeated JSON requests | `brisk rpc` | One process until EOF |
-| MCP client | `brisk mcp` | Two workspace tools and four Blood data tools |
+| MCP client | `brisk mcp` | Two workspace tools and one tool for each installed Blood data program |
 | Client that requires a separate schema per tool | `brisk mcp --full` | One stdio session with individual names |
 | Existing specialist tools | `brisk mcp --catalog /etc/brisk/catalog.json` | One open server by default. [Set `max_live`](docs/backends.md#lifecycle-and-trust-boundaries) to keep up to eight open until idle. |
 | Tabular data, configuration, and sorting | `brisk mcp` | One session. Each utility exits after its reply |
@@ -96,7 +100,8 @@ Start with [the agent setup guide](docs/agents.md). The [sample request stream](
 | CPU count and disk space | `health` | Brisk alone |
 | Host memory and process snapshots | `health`, `top` | Brisk on Linux or Windows |
 | Repository status, diffs, and history | `git` | Git on PATH |
-| CSV, TSV, TOML, line sorting, and JSON arrays | `csv`, `toml`, `sort`, `array` | [Blood utilities](docs/blood.md) on demand |
+| Ranked filename matches, YAML queries, Markdown outlines and sections | `fuzzy`, `yaml`, `markdown` | [Blood utilities](docs/blood.md) on demand |
+| Filter or slice CSV and TSV, read TOML, sort lines, transform JSON arrays | `csv`, `toml`, `sort`, `array` | [Blood utilities](docs/blood.md) on demand |
 | Rendered text, HTML, Markdown, links, metadata, and PNG screenshots | `browse` | [Blood Browser](docs/browser.md) on demand |
 | Knowledge-graph notes (`@modelcontextprotocol/server-memory`) | `setup` (`memory`) | [Brisk Memory](docs/memory.md) in Blood on demand (no Node needed) |
 | Structured step-by-step thinking (`@modelcontextprotocol/server-sequential-thinking`) | `setup` (`sequential-thinking`) | [Brisk Thinking](docs/thinking.md) in Blood on demand (no Node needed) |

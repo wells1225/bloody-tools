@@ -1,8 +1,11 @@
 use crate::child::{Captured, Managed};
 use crate::workspace::{limited, text};
-use crate::{Args, Error, MAX_FRAME, Reply, Result, Workspace, document, encoded_len, external};
+use crate::{
+    Args, Error, MAX_FRAME, Page, Reply, Result, Workspace, data, document, encoded_len, external,
+    search,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -86,6 +89,9 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> 
         ("toml", "btoml"),
         ("sort", "bsort"),
         ("array", "bjq"),
+        ("fuzzy", "bfzf"),
+        ("yaml", "brisk-yaml"),
+        ("markdown", "brisk-markdown"),
     ] {
         if explicit.is_some() {
             let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
@@ -100,33 +106,33 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, writable: bool) -> 
     }
     if explicit.is_some() && programs.is_empty() {
         return Err(Error::invalid(
-            "Expected bcsv, btoml, bsort or bjq in --blood DIR",
+            "Expected bcsv, btoml, bsort, bjq, bfzf, brisk-yaml or brisk-markdown in --blood DIR",
         ));
     }
     Ok(programs)
 }
 
-fn option(value: &str) -> Result<&str> {
-    if value.trim().is_empty()
-        || value.starts_with('-')
-        || value.len() > 512
-        || value.chars().any(char::is_control)
-    {
+fn literal(value: &str) -> Result<&str> {
+    if value.len() > 512 || value.chars().any(char::is_control) {
         return Err(Error::invalid(
-            "Use 1 to 512 bytes on one line without a leading dash",
+            "Use up to 512 bytes without control characters",
         ));
     }
     Ok(value)
 }
 
-fn output(ws: &Workspace, args: &Args, name: &str, flags: &[&str]) -> Result<String> {
-    let program = ws
-        .blood
-        .get(name)
-        .ok_or_else(|| Error::denied("Enable the matching utility with --blood DIR"))?;
+fn option(value: &str) -> Result<&str> {
+    if value.trim().is_empty() || value.starts_with('-') {
+        return Err(Error::invalid(
+            "Use 1 to 512 bytes on one line without a leading dash",
+        ));
+    }
+    literal(value)
+}
+
+fn file_input(ws: &Workspace, args: &Args, name: &str) -> Result<Vec<u8>> {
     let file = ws.open(args.path())?;
-    ws.backends.disconnect_if_exclusive();
-    let max = if matches!(name, "array" | "toml") {
+    let max = if matches!(name, "array" | "toml" | "yaml") {
         256 * 1024
     } else {
         MAX_FRAME
@@ -142,22 +148,55 @@ fn output(ws: &Workspace, args: &Args, name: &str, flags: &[&str]) -> Result<Str
         }
         document::select(&input, "", document::Projection::Check)?;
     }
+    Ok(input)
+}
+
+fn run(ws: &Workspace, name: &str, flags: &[&str], input: Vec<u8>, max: usize) -> Result<String> {
+    let program = ws
+        .blood
+        .get(name)
+        .ok_or_else(|| Error::denied("Enable the matching utility with --blood DIR"))?;
+    ws.backends.disconnect_if_exclusive();
     let mut cmd = Command::new(program);
     let _scratch = external::isolate(&mut cmd, "brisk-data-")?;
     cmd.args(flags);
     let deadline = Instant::now() + Duration::from_secs(5);
-    match Managed::capture(cmd, Some(input), args.bytes() + 2, deadline, || {
+    match Managed::capture(cmd, Some(input), max, deadline, || {
         Error::new("timeout", "Blood utility exceeded five seconds")
     })? {
         Captured::Truncated(_) => Err(too_large()),
         Captured::Complete(status, body) if status.success() => {
             String::from_utf8(body).map_err(|_| invalid_output())
         }
-        Captured::Complete(status, _) => Err(Error::new(
-            "blood",
-            format!("{name} failed ({status}). Check input, selection and utility version."),
-        )),
+        Captured::Complete(status, body)
+            if name == "fuzzy" && status.code() == Some(1) && body.is_empty() =>
+        {
+            Ok(String::new())
+        }
+        Captured::Complete(status, _) => Err(match (name, status.code()) {
+            ("yaml" | "markdown", Some(3)) => Error::new("not_found", "Selection does not exist"),
+            ("yaml", Some(4)) => Error::invalid(
+                "Multiple YAML documents. Choose one with --doc N (doc in JSON), starting at 0",
+            ),
+            ("markdown", Some(4)) => {
+                Error::new("ambiguous", "Multiple headings match. Select by index")
+            }
+            ("yaml" | "markdown", Some(5)) => Error::limit("Blood document limit exceeded"),
+            ("yaml", Some(6)) => Error::new(
+                "blood",
+                "YAML contains a non-finite number. Quote the value to read it as text",
+            ),
+            _ => Error::new(
+                "blood",
+                format!("{name} failed ({status}). Check input, selection and utility version."),
+            ),
+        }),
     }
+}
+
+fn output(ws: &Workspace, args: &Args, name: &str, flags: &[&str]) -> Result<String> {
+    let input = file_input(ws, args, name)?;
+    run(ws, name, flags, input, args.bytes() + 2)
 }
 
 fn too_large() -> Error {
@@ -211,17 +250,49 @@ pub(crate) fn csv(ws: &Workspace, args: &Args) -> Result<Reply> {
         flags.push("--tsv");
     }
     flags.push(if action == "rows" { "to-json" } else { action });
-    match (action, args.get("column")) {
-        ("stats" | "select", Some(column)) => flags.push(option(column)?),
-        ("stats" | "select", None) => {
-            return Err(Error::invalid("Provide a column for stats or select"));
+    if action != "slice" && (args.has("start") || args.has("len")) {
+        return Err(Error::invalid("Start and len apply to slice only"));
+    }
+    if action != "filter" && (args.has("op") || args.has("value")) {
+        return Err(Error::invalid("Op and value apply to filter only"));
+    }
+    let start;
+    let len;
+    match action {
+        "stats" | "select" => {
+            let column = args
+                .get("column")
+                .ok_or_else(|| Error::invalid("Provide a column for stats or select"))?;
+            flags.push(option(column)?);
         }
-        (_, Some(_)) => return Err(Error::invalid("Column applies to stats or select only")),
+        "filter" => {
+            let (Some(column), Some(op), Some(value)) =
+                (args.get("column"), args.get("op"), args.get("value"))
+            else {
+                return Err(Error::invalid("Provide column, op and value for filter"));
+            };
+            flags.extend(["--", option(column)?, op, literal(value)?]);
+        }
+        _ if args.has("column") => {
+            return Err(Error::invalid(
+                "Column applies to stats, select or filter only",
+            ));
+        }
+        "slice" => {
+            if args.has("start") {
+                start = args.num("start", 0).to_string();
+                flags.extend(["--start", &start]);
+            }
+            if args.has("len") {
+                len = args.num("len", 0).to_string();
+                flags.extend(["--len", &len]);
+            }
+        }
         _ => {}
     }
     let body = output(ws, args, "csv", &flags)?;
     let data = match action {
-        "select" => return lines(args, body),
+        "select" | "filter" | "slice" => return lines(args, body),
         "count" => {
             let (rows, columns) = body
                 .trim_end()
@@ -244,6 +315,121 @@ pub(crate) fn csv(ws: &Workspace, args: &Args) -> Result<Reply> {
             data
         }
     };
+    structured(args, data)
+}
+
+pub(crate) fn fuzzy(ws: &Workspace, args: &Args) -> Result<Reply> {
+    let query = literal(args.text("query"))?;
+    if query.trim().is_empty() {
+        return Err(Error::invalid("Provide a fuzzy search query"));
+    }
+    let query = format!("--query={query}");
+    let mut page = Page::new(args);
+    let requested = page.skip + page.limit + 1;
+    let limit = requested.to_string();
+    let mut flags = vec![
+        "--threads",
+        "1",
+        "--limit",
+        &limit,
+        "--read0",
+        "--print0",
+        "--color",
+        "never",
+        &query,
+    ];
+    match args.text("case") {
+        "sensitive" => flags.push("--case-sensitive"),
+        "insensitive" => flags.push("--ignore-case"),
+        _ => {}
+    }
+    if args.flag("exact") {
+        flags.push("--exact");
+    }
+    let (names, skipped) = search::fuzzy_input(ws, args)?;
+    let mut candidates: HashSet<_> = names.split_terminator('\0').collect();
+    if page.skip < candidates.len() {
+        let body = run(ws, "fuzzy", &flags, names.as_bytes().to_vec(), MAX_FRAME)?;
+        if !body.is_empty() && !body.ends_with('\0') {
+            return Err(invalid_output());
+        }
+        for (i, path) in body.split_terminator('\0').enumerate() {
+            if i >= requested || !candidates.remove(path) {
+                return Err(invalid_output());
+            }
+            if !page.full {
+                page.add(path.into())?;
+            }
+        }
+    }
+    let mut reply = page.finish();
+    reply.skipped = skipped;
+    Ok(reply)
+}
+
+pub(crate) fn yaml(ws: &Workspace, args: &Args) -> Result<Reply> {
+    data::project(args, || {
+        let input = file_input(ws, args, "yaml")?;
+        let doc;
+        let flags: &[&str] = if args.has("doc") {
+            doc = args.num("doc", 0).to_string();
+            &["--doc", &doc]
+        } else {
+            &[]
+        };
+        run(ws, "yaml", flags, input, MAX_FRAME).map(String::into_bytes)
+    })
+}
+
+fn valid_heading(row: &Value) -> bool {
+    row["index"].is_u64()
+        && matches!(row["level"].as_u64(), Some(1..=6))
+        && row["title"].is_string()
+        && matches!((row["line"].as_u64(), row["end_line"].as_u64()),
+            (Some(start), Some(end)) if start > 0 && start <= end)
+}
+
+pub(crate) fn markdown(ws: &Workspace, args: &Args) -> Result<Reply> {
+    let action = args.get("action").unwrap_or("outline");
+    let mut flags = vec![action];
+    let number;
+    match action {
+        "outline" => {
+            if args.has("heading") || args.has("index") {
+                return Err(Error::invalid("Heading and index apply to section only"));
+            }
+            if args.has("max_level") {
+                number = args.num("max_level", 6).to_string();
+                flags.extend(["--max-level", &number]);
+            }
+        }
+        _ => {
+            if args.has("max_level") {
+                return Err(Error::invalid("Max-level applies to outline only"));
+            }
+            match (args.get("heading"), args.has("index")) {
+                (Some(title), false) if !title.trim().is_empty() => {
+                    flags.extend(["--heading", literal(title)?]);
+                }
+                (None, true) => {
+                    number = args.num("index", 0).to_string();
+                    flags.extend(["--index", &number]);
+                }
+                _ => return Err(Error::invalid("Provide one heading or index for section")),
+            }
+        }
+    }
+    let body = output(ws, args, "markdown", &flags)?;
+    let data = document::parse(body.as_bytes())?;
+    let valid = match action {
+        "outline" => data
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(valid_heading)),
+        _ => valid_heading(&data) && data["text"].is_string(),
+    };
+    if !valid {
+        return Err(invalid_output());
+    }
     structured(args, data)
 }
 

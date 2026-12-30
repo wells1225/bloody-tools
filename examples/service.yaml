@@ -1,0 +1,9 @@
+server:
+  host: localhost
+  port: 8080
+  routes:
+    - /ready
+    - /jobs
+worker:
+  enabled: true
+  queue: "001"

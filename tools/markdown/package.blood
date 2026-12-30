@@ -1,0 +1,6 @@
+Package {
+    name: "brisk_markdown"
+    version: "0.1.0"
+    entry: "brisk_markdown.main"
+    deps: [Dep { name: "md", source: .Blood, caps: [] }]
+}

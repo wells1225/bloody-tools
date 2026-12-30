@@ -1,4 +1,4 @@
-"""Assemble one release directory from native builds, verified 0.4.0 inputs, and Brisk's own Blood tools."""
+"""Assemble a release from native builds, verified 0.4.0 inputs and locally built Blood tools."""
 
 import argparse
 import gzip
@@ -22,6 +22,9 @@ OWN_TOOLS = (
     ("brisk-memory", "memory"),
     ("brisk-thinking", "thinking"),
     ("brisk-time", "time"),
+    ("bfzf", "data"),
+    ("brisk-yaml", "data"),
+    ("brisk-markdown", "data"),
 )
 FORBIDDEN_TOOLS = ("brisk-memory-lock-test", "brisk-git")
 
@@ -95,7 +98,6 @@ def upstream(folder, suffix, ext):
 
 
 def own_tools(folder, system, ext, *, allow_flat=True):
-    """Load and verify brisk-memory, brisk-thinking, and brisk-time from `folder`."""
     sums_path = folder / "SHA256SUMS"
     if not sums_path.is_file():
         raise ValueError(f"Missing checksum list: {sums_path}")
@@ -126,8 +128,11 @@ def own_tools(folder, system, ext, *, allow_flat=True):
         if not data:
             raise ValueError(f"Empty program binary: {src}")
         files[f"blood/{filename}"] = data
-        files[f"blood/upstream/{program}/LICENSE"] = license_bytes
-        notices_path = ROOT / "tools" / short / "NOTICES.txt"
+        notices_dir = ROOT / "tools" / short
+        files[f"blood/upstream/{program}/LICENSE"] = (
+            (notices_dir / "LICENSE").read_bytes() if program == "bfzf" else license_bytes
+        )
+        notices_path = notices_dir / "NOTICES.txt"
         notices_data = notices_path.read_bytes()
         if not notices_data:
             raise ValueError(f"Empty notices file: {notices_path}")
@@ -186,7 +191,7 @@ def main():
         "--own-tools",
         type=Path,
         default=None,
-        help="Folder containing built brisk-memory, brisk-thinking, brisk-time binaries and SHA256SUMS",
+        help="Folder with SHA256SUMS and local builds of " + ", ".join(p for p, _ in OWN_TOOLS),
     )
     parser.add_argument("--verify-only", action="store_true", help="check inputs without local builds")
     parser.add_argument("--out", type=Path, default=ROOT / "dist" / VERSION)
@@ -195,7 +200,7 @@ def main():
         if not args.verify_only:
             parser.error("--own-tools DIR is required unless --verify-only is given")
         print(
-            "WARNING: --own-tools omitted; skipping brisk-memory, brisk-thinking, and brisk-time verification.",
+            "WARNING: --own-tools omitted. Skipping verification of locally built Blood programs.",
             file=sys.stderr,
         )
     allow_flat = len(args.systems) == 1
@@ -217,7 +222,7 @@ def main():
         binary = ROOT / "target" / TARGETS[system] / "release" / ("brisk" + ext)
         files[binary.name] = binary.read_bytes()
         for pattern in ("LICENSE", "README.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
-                        "examples/*.toml", "examples/switches.rs"):
+                        "examples/*.toml", "examples/*.yaml", "examples/*.md", "examples/switches.rs"):
             for path in ROOT.glob(pattern):
                 if path.is_file():
                     files[path.relative_to(ROOT).as_posix()] = path.read_bytes()

@@ -2,7 +2,7 @@
 install_brisk() {
     set -eu
     umask 077
-    version=0.5.0
+    version=0.6.0-dev.1
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) system=linux-x86_64 ;;
         Darwin-arm64)
@@ -24,7 +24,9 @@ install_brisk() {
     base=${HOME:?}/.local/share/brisk
     dest=$base/$version
     complete() {
-        for exe in brisk blood/bcsv blood/btoml blood/bsort blood/bjq blood/blood-browser blood/brisk-memory blood/brisk-thinking blood/brisk-time; do
+        for exe in brisk blood/bcsv blood/btoml blood/bsort blood/bjq blood/bfzf \
+                blood/brisk-yaml blood/brisk-markdown blood/blood-browser \
+                blood/brisk-memory blood/brisk-thinking blood/brisk-time; do
             [ -f "$1/$exe" ] && [ -s "$1/$exe" ] && [ -x "$1/$exe" ] || return 1
         done
     }

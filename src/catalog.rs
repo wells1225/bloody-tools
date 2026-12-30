@@ -105,6 +105,7 @@ impl Tool {
             "grep" => json!({"pattern":"timeout","path":log,"limit":5}),
             "ls" | "du" => json!({"path":"examples"}),
             "find" => json!({"glob":"*.jsonl","path":"examples"}),
+            "fuzzy" => json!({"query":"evts","path":"examples"}),
             "read" => json!({"path":log,"start":2,"end":2}),
             "stat" | "count" | "hash" => json!({"path":log}),
             "diff" => json!({"left":log,"right":"examples/requests.jsonl"}),
@@ -115,6 +116,8 @@ impl Tool {
             "git" => json!({"action":"diff","stat":true}),
             "browse" => json!({"html":"<h1>Hello from Blood</h1>","selector":"h1"}),
             "csv" => json!({"path":"examples/latency.csv","action":"stats","column":"ms"}),
+            "yaml" => json!({"path":"examples/service.yaml","pointer":"/server/port"}),
+            "markdown" => json!({"path":"examples/guide.md","action":"outline"}),
             "toml" => json!({"path":"examples/service.toml","get":"server.port"}),
             "sort" => json!({"path":log,"unique":true}),
             "array" => json!({"path":"examples/jobs.json","action":"group","field":"state"}),
@@ -245,9 +248,12 @@ const EXPECT: Field = opt(
 );
 const POINTER: Field = opt(
     "pointer",
-    "JSON Pointer, for example /users/0/name. Empty selects the root",
+    "JSON Pointer or dotted path, for example /users/0/name or .users.0.name. Empty selects the root",
 );
 const RAW: Field = flag("raw", "Print unquoted strings in CLI text mode");
+const KEYS: Field = flag("keys", "List object keys or array indexes");
+const LENGTH: Field = flag("length", "Count members or characters");
+const PRETTY: Field = flag("pretty", "Indent the CLI output");
 const REGEX: Field = flag("regex", "Treat the pattern as a Rust regular expression");
 const CASE: Field = flag("ignore_case", "Match without case distinctions");
 
@@ -278,6 +284,32 @@ pub(crate) static TOOLS: &[Tool] = &[
         2,
         [
             LABEL, ROOT, DEPTH, HIDDEN, IGNORED, COUNT, LIMIT, SKIP, BYTES
+        ]
+    ),
+    tool!(
+        "fuzzy",
+        "Rank workspace file paths with Blood bfzf. Send up to 1 MiB of relative paths without file contents.",
+        ["bfzf", "fzf"],
+        "fuzzy filename search approximate match ranked paths",
+        Blood,
+        crate::blood::fuzzy,
+        2,
+        [
+            req("query", "Search text, 1 to 512 bytes"),
+            ROOT,
+            LABEL,
+            DEPTH,
+            HIDDEN,
+            IGNORED,
+            choice(
+                "case",
+                &["smart", "sensitive", "insensitive"],
+                "Choose smart (default), sensitive or insensitive"
+            ),
+            flag("exact", "Require an exact substring"),
+            LIMIT,
+            SKIP,
+            BYTES
         ]
     ),
     tool!(
@@ -399,15 +431,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         Read,
         data::json,
         2,
-        [
-            PATH,
-            POINTER,
-            flag("keys", "List object keys or array indexes"),
-            flag("length", "Count members or characters"),
-            flag("pretty", "Indent the CLI output"),
-            RAW,
-            BYTES
-        ]
+        [PATH, POINTER, KEYS, LENGTH, PRETTY, RAW, BYTES]
     ),
     tool!(
         "jsonl",
@@ -490,7 +514,7 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "csv",
-        "Read up to 1 MiB of CSV or TSV with Blood bcsv. Count rows and columns, return JSON rows, select columns or compute numeric statistics.",
+        "Read up to 1 MiB of CSV or TSV with Blood bcsv. Count rows and columns, return JSON rows, compute statistics or select, filter and slice with headers.",
         ["bcsv", "tsv"],
         "comma tab separated table spreadsheet export headers column stats mean average sum",
         Blood,
@@ -500,14 +524,88 @@ pub(crate) static TOOLS: &[Tool] = &[
             PATH,
             choice(
                 "action",
-                &["count", "rows", "stats", "select"],
-                "Default count. The first row has headers"
+                &["count", "rows", "stats", "select", "filter", "slice"],
+                "Choose count (default), rows, stats, select, filter or slice. The first row has headers"
             ),
             opt(
                 "column",
-                "Required for stats or select. Name or 1-based index. Select also accepts a comma-separated list"
+                "Required for stats, select or filter. Name or 1-based index. Select also accepts a comma-separated list"
+            ),
+            choice(
+                "op",
+                &["==", "!=", "contains", ">", "<", ">=", "<="],
+                "Use ==, !=, contains, >, <, >= or <= for filter"
+            ),
+            opt(
+                "value",
+                "Filter literal, up to 512 bytes without control characters. May be empty"
+            ),
+            num(
+                "start",
+                0,
+                1_000_000_000,
+                "First data row for slice, counting from zero"
+            ),
+            num(
+                "len",
+                0,
+                1_000_000_000,
+                "Number of rows for slice. Default through the end"
             ),
             flag("tsv", "Use tab-separated input instead of commas"),
+            BYTES
+        ]
+    ),
+    tool!(
+        "yaml",
+        "Read up to 256 KiB of YAML as JSON. Select a document, value, keys or length with Blood brisk-yaml.",
+        ["yml", "yq"],
+        "parse configuration settings nested value JSON pointer dotted path",
+        Blood,
+        crate::blood::yaml,
+        2,
+        [
+            PATH,
+            POINTER,
+            num("doc", 0, 1000, "Document index from 0 to 1000"),
+            KEYS,
+            LENGTH,
+            PRETTY,
+            RAW,
+            BYTES
+        ]
+    ),
+    tool!(
+        "markdown",
+        "List headings in a local Markdown file or read a section with its subsections. Blood brisk-markdown accepts up to 1 MiB.",
+        ["md"],
+        "local file heading outline section table of contents readme",
+        Blood,
+        crate::blood::markdown,
+        2,
+        [
+            PATH,
+            choice(
+                "action",
+                &["outline", "section"],
+                "Default outline. For section, provide a heading or index"
+            ),
+            num(
+                "max_level",
+                1,
+                6,
+                "Deepest heading level to include in the outline, 1 to 6"
+            ),
+            opt(
+                "heading",
+                "Full title, up to 512 bytes. Ignore surrounding whitespace and ASCII case"
+            ),
+            num(
+                "index",
+                0,
+                1_000_000_000,
+                "Section index in the full outline, counting from zero"
+            ),
             BYTES
         ]
     ),
@@ -581,7 +679,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "browse",
         "Render a trusted HTTP(S) URL or inline HTML with Blood Browser. Pages can run scripts and make network requests. Never send secrets.",
         ["blood-browser", "browser", "headless", "screenshot"],
-        "open web page website fetch links markdown CSS selector JavaScript PNG screenshot",
+        "open web page website site fetch links markdown CSS selector JavaScript PNG screenshot",
         Browser,
         crate::browser::run,
         1,

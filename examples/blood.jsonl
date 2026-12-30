@@ -2,3 +2,9 @@
 {"id":2,"tool":"toml","args":{"path":"examples/service.toml","get":"server.port"}}
 {"id":3,"tool":"array","args":{"path":"examples/jobs.json","action":"group","field":"state"}}
 {"id":4,"tool":"sort","args":{"path":"examples/events.jsonl","unique":true}}
+{"id":5,"tool":"csv","args":{"path":"examples/latency.csv","action":"filter","column":"ms","op":">","value":"15"}}
+{"id":6,"tool":"csv","args":{"path":"examples/latency.csv","action":"slice","start":1,"len":1}}
+{"id":7,"tool":"fuzzy","args":{"query":"srvcyml","path":"examples","glob":"*.yaml"}}
+{"id":8,"tool":"yaml","args":{"path":"examples/service.yaml","pointer":"/server/port"}}
+{"id":9,"tool":"markdown","args":{"path":"examples/guide.md","action":"outline"}}
+{"id":10,"tool":"markdown","args":{"path":"examples/guide.md","action":"section","heading":"Start the worker"}}

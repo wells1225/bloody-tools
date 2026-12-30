@@ -1,0 +1,17 @@
+Third-party notices for bfzf, brisk-yaml and brisk-markdown
+
+Anomaly supplies bfzf, the Blood standard library and the first-party packages
+in these programs under the MIT License. Copyright (c) 2026 Anomaly.
+The source revision is f3fc22cb0beab5bef698feaf274a7d472deb61af (v0.0.23).
+https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af
+
+See tools/data/LICENSE in the source tree or blood/upstream/bfzf/LICENSE in
+the archive for Anomaly's license.
+
+The Unicode tables in the Blood standard library use the Unicode License V3.
+Copyright © 1991-2026 Unicode, Inc. The full license is included in the
+archive at blood/upstream/bcsv/UNICODE-LICENSE.txt.
+
+The static Linux builds also include musl libc (https://musl.libc.org/).
+Copyright (c) 2005-2020 Rich Felker, et al. MIT License, with the same
+permission notice and warranty disclaimer as the license above.

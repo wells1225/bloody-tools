@@ -101,6 +101,7 @@ def terminal_setup(line, work, env, answers):
                         break
                     output.extend(data)
                     if output.endswith((b"[y/N] ", b"skip: ")):
+                        assert answers, output
                         os.write(master, answers.pop(0) + b"\n")
                 assert proc.wait(timeout=max(0, deadline - time.monotonic())) == 0, output
             finally:
@@ -128,6 +129,9 @@ def commands(output):
 def install(archive, shell, work, env):
     home = Path(env["HOME"])
     exe = home / (f"Brisk/{VERSION}/brisk.exe" if WINDOWS else f".local/share/brisk/{VERSION}/brisk")
+    previous = exe.parent.parent / "0.5.0"
+    previous.mkdir(parents=True)
+    (previous / exe.name).write_bytes(b"previous release")
     web = home / "release"
     with serve(archive, web) as line:
         print(shell[0], line, flush=True)
@@ -169,24 +173,28 @@ def install(archive, shell, work, env):
             again = run([*shell, probe], work, env).stdout
         else:
             assert "[y/N]" not in output
-            again = terminal_setup(line, work, env, [b""])
+            again = terminal_setup(line, work, env, [b"", b""])
+            assert "Which servers should Brisk handle?" in again, again
         assert "already installed" in again and commands(again) == expected, again
-        missing = exe.parent / "blood" / ("bcsv.exe" if WINDOWS else "bcsv")
-        saved = home / missing.name
-        missing.rename(saved)
-        fail(str(exe.parent))
-        assert exe.is_file() and not missing.exists()
-        saved.rename(missing)
+        for name in ("bcsv", "bfzf", "brisk-yaml", "brisk-markdown"):
+            missing = exe.parent / "blood" / (name + exe.suffix)
+            saved = home / missing.name
+            missing.rename(saved)
+            fail(str(exe.parent))
+            assert exe.is_file() and not missing.exists()
+            saved.rename(missing)
         # Use a failing stand-in to reach the retry command, then paste it with Brisk restored.
         original = home / exe.name
         exe.rename(original)
-        shutil.copy(missing, exe)
+        shutil.copy(exe.parent / "blood" / ("bcsv" + exe.suffix), exe)
         failure = run([*shell, line], work, env).stdout
         assert "Brisk is installed" in failure, failure
         original.replace(exe)
         retry = failure.splitlines()[-1]
         assert commands(run([*shell, retry], work, env).stdout) == expected
-        print("OK  404, checksum, concurrent install, rerun, incomplete folder and setup retry")
+        assert list(previous.iterdir()) == [previous / exe.name]
+        assert (previous / exe.name).read_bytes() == b"previous release"
+        print("OK  404, checksum, concurrent install, rerun, incomplete folder, setup retry and previous release")
     return exe, expected
 
 
@@ -194,11 +202,20 @@ HELLO = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"na
 
 
 def check_mcp(entry, project, env, browser):
+    calls = [
+        ("brisk_csv", {"path": "data.csv", "action": "rows"}),
+        ("brisk_csv", {"path": "data.csv", "action": "filter", "column": "project", "op": "==", "value": "second"}),
+        ("brisk_csv", {"path": "data.csv", "action": "slice", "start": 0, "len": 1}),
+        ("brisk_fuzzy", {"query": "srvcyml", "glob": "*.yaml"}),
+        ("brisk_yaml", {"path": "service.yaml", "pointer": "/server/port"}),
+        ("brisk_markdown", {"path": "guide.md"}),
+        ("brisk_markdown", {"path": "guide.md", "action": "section", "heading": "Setup"}),
+    ]
     requests = [
         ("initialize", HELLO),
         ("notifications/initialized", {}),
         ("tools/list", {}),
-        ("tools/call", {"name": "brisk_csv", "arguments": {"path": "data.csv", "action": "rows"}}),
+        *(("tools/call", {"name": name, "arguments": args}) for name, args in calls),
     ]
     frames = []
     for index, (method, params) in enumerate(requests):
@@ -207,13 +224,20 @@ def check_mcp(entry, project, env, browser):
             frame["id"] = index
         frames.append(json.dumps(frame) + "\n")
     result = run([entry["command"], *entry["args"]], project, env, "".join(frames)).stdout
-    hello, listing, call = map(json.loads, result.splitlines())
+    hello, listing, *replies = map(json.loads, result.splitlines())
     assert hello["result"]["serverInfo"]["version"] == VERSION
     names = {tool["name"] for tool in listing["result"]["tools"]}
-    assert {"brisk_csv", "brisk_toml", "brisk_sort", "brisk_array"} <= names
+    assert {"brisk_toml", "brisk_sort", "brisk_array", *(name for name, _ in calls)} <= names
     assert ("brisk_browse" in names) == browser, names
-    reply = json.loads(call["result"]["content"][0]["text"])
-    assert reply["ok"] and reply["data"] == [{"project": "second"}], reply
+    results = [json.loads(r["result"]["content"][0]["text"]) for r in replies]
+    assert all(r["ok"] for r in results), results
+    rows, filtered, sliced, paths, port, outline, section = [r["data"] for r in results]
+    assert rows == [{"project": "second"}]
+    assert filtered == sliced == "project\nsecond\n"
+    assert paths == ["service.yaml"]
+    assert port == 8080
+    assert [row["title"] for row in outline] == ["Guide", "Setup", "Run"]
+    assert section["text"] == "## Setup\nRead the config.\n"
 
 
 def connect(client, exe, first, second, env, browser, shell, command):
@@ -362,7 +386,7 @@ def registrations(client, home):
 
 def check_exit(exe, env, shell):
     if WINDOWS:
-        command = ("Get-Process -Name brisk,bcsv,btoml,bsort,bjq,blood-browser "
+        command = ("Get-Process -Name brisk,bcsv,btoml,bsort,bjq,bfzf,brisk-yaml,brisk-markdown,blood-browser "
                    "-ErrorAction SilentlyContinue | ForEach-Object { $_.Path }; exit 0")
         processes = run([*shell, UTF8 + command], exe.parent, env).stdout
     else:
@@ -424,6 +448,8 @@ def smoke(archive, clients, shell):
                 assert "Usage:" in result.stdout
         (first / "data.csv").write_text("project\nfirst\n", encoding="utf-8")
         (second / "data.csv").write_text("project\nsecond\n", encoding="utf-8")
+        (second / "service.yaml").write_text("server:\n  port: 8080\n", encoding="utf-8")
+        (second / "guide.md").write_bytes(b"# Guide\n## Setup\nRead the config.\n## Run\n")
         assert json.loads(run([exe, "csv", "data.csv"], first, env).stdout) == {"columns": 1, "rows": 1}
         request = json.dumps({"tool": "browse", "args": {"html": "<h1>off</h1>"}}) + "\n"
         for mode in ("call", "rpc"):

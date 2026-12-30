@@ -10,6 +10,9 @@ With `--json`, a search returns an object with `note` and `tools`. Run `brisk to
 | --- | --- | --- |
 | `rg`, `ripgrep`, `bgrep`, `Select-String` | `grep` | Find matching lines. Use `--regex` for regular expressions. |
 | `fd`, `tree`, `Get-ChildItem` | `find`, `ls` | List workspace files and directories. |
+| `fzf`, `bfzf` | `fuzzy` | Rank paths when you remember only part of the filename. |
+| `yq`, `yml` | `yaml` | Select a value from YAML by path or document index. |
+| `md`, `markdown` | `markdown` | List headings or read one section of a local Markdown file. |
 | `cat`, `head`, `tail`, `Get-Content` | `read` | Read a line range or the end of a file. |
 | `jq`, `bjq` | `json`, `jsonl`, `array` | Select fields with JSON Pointers or transform arrays with the bundled Blood program. |
 | `bcsv`, `tsv`, `btoml`, `bsort` | `csv`, `toml`, `sort` | Read tables and configuration or sort lines. |
@@ -32,7 +35,7 @@ With `--json`, a search returns an object with `note` and `tools`. Run `brisk to
 | `hash PATH` | Lowercase SHA-256 of the exact file bytes. |
 | `diff LEFT RIGHT` | A unified text diff and a change flag. |
 
-`find`, `du`, and `grep` descend up to 64 levels by default. Use `--depth` to restrict a walk. A glob without `/` matches the filename. A glob with `/` matches a workspace-relative path. Quote globs to prevent shell expansion.
+`find`, `fuzzy`, `du`, and `grep` descend up to 64 levels by default. Use `--depth` to restrict a walk. A glob without `/` matches the filename. A glob with `/` matches a workspace-relative path. Quote globs to prevent shell expansion.
 
 Walks read nested `.gitignore` and `.ignore` files. By default they skip hidden entries and directories named `target`, `node_modules`, `dist`, `build`, `__pycache__`, and `coverage`. Use `--hidden` and `--no-ignore` independently. A direct path can select hidden or ignored data. Git metadata stays excluded.
 
@@ -75,7 +78,16 @@ A JSON Pointer such as `/users/0/name` supports `~1` for a slash and `~0` for a 
 
 ## Blood data commands
 
-The packaged commands use the bundled utilities. Override them with `--blood DIR` and an absolute path. Use `csv PATH stats --column NAME`, `toml PATH GET`, `sort PATH --unique`, or `array PATH group --field NAME`. See the [complete command reference and examples](blood.md#command-reference).
+The packaged commands use the bundled utilities. Override them with `--blood DIR` and an absolute path. See the [complete command reference and examples](blood.md#command-reference).
+
+```sh
+brisk fuzzy srvcyml examples --glob '*.yaml'
+brisk yaml examples/service.yaml /server/routes/0 --raw
+brisk markdown examples/guide.md outline
+brisk markdown examples/guide.md section --index 1
+brisk csv examples/latency.csv filter --column ms --op '>' --value 15
+brisk csv examples/latency.csv slice --start 1 --len 1
+```
 
 ## Changes
 
@@ -139,7 +151,7 @@ Use `brisk browse URL` or supply literal HTML with `--html` or `--stdin`. For ag
 | Grep pattern and glob | 8,192 and 1,024 bytes, respectively |
 | Grep or JSONL record | 256 KiB including the line terminator |
 | Native JSON input | 1 MiB |
-| Blood data commands | 1 MiB for CSV and sort, 256 KiB for TOML and JSON arrays. Each program has a five-second deadline. |
+| Blood data commands | 1 MiB for CSV, line sorting, Markdown or a fuzzy path list. 256 KiB for YAML, TOML and JSON arrays. Each program has a five-second deadline. |
 | JSON kept in memory for one selection or one request | 131,072 units. Each object costs 16, each array 4, each field name 2, and each scalar 1. |
 | Diff and change inputs | 2 MiB and up to 50,000 newlines per file. Session framing can impose a smaller limit. |
 | Git | 10 seconds, with a bounded text response |
@@ -147,4 +159,4 @@ Use `brisk browse URL` or supply literal HTML with `--html` or `--stdin`. For ag
 
 The JSON limit accounts for the cost of many small objects. A dense array can fit under the byte cap and still exceed this limit. Use `--length` or a narrower pointer to avoid retaining the full array. Split very large documents into JSON Lines when possible.
 
-Direct CLI exit codes are `0` for success, `1` for an empty text-mode `grep` or `find` page, `2` for a general failure, `3` for a conflict, missing update precondition, or ambiguous edit, and `4` for denial. Empty JSON pages succeed. `call` returns `2` for a failed tool response. For `rpc` and `mcp`, check each response. A clean EOF returns `0` even after a handled request error.
+Direct CLI exit codes are `0` for success, `1` for an empty text-mode `grep`, `find`, or `fuzzy` page, `2` for a general failure, `3` for a conflict, missing update precondition, ambiguous edit or ambiguous Markdown heading, and `4` for denial. Empty JSON pages succeed. `call` returns `2` for a failed tool response. For `rpc` and `mcp`, check each response. A clean EOF returns `0` even after a handled request error.

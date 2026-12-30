@@ -858,15 +858,23 @@ fn standalone_connection() {
     }
 }
 
+const BLOOD_STUBS: &[&str] = &[
+    "bcsv",
+    "btoml",
+    "bsort",
+    "bjq",
+    "bfzf",
+    "brisk-yaml",
+    "brisk-markdown",
+    "blood-browser",
+];
+
 fn main() {
     if let Some(exe_path) = env::current_exe().ok()
         && let Some(stem) = exe_path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-        && matches!(
-            stem.as_str(),
-            "bcsv" | "btoml" | "bsort" | "bjq" | "blood-browser"
-        )
+        && BLOOD_STUBS.contains(&stem.as_str())
     {
         if let Some(dir) = exe_path.parent() {
             if stem == "bcsv" && dir.join("fake_bcsv_mode").is_file() {
@@ -2088,12 +2096,9 @@ fn bundled_real_e2e_and_all_tools() {
     );
     assert!(idx.status.success(), "{idx:?}");
 
-    // Also place stub executables for the 5 Blood tools (bcsv, btoml, bsort, bjq, blood-browser)
-    // in `<install>/blood/` so one MCP session exposes all 5 Blood tools + all 3 bundled MCP tools.
-    // The stubs record any unexpected invocation to `work/unexpected_blood_run`.
     let unexpected_log = bs.path("work/unexpected_blood_run");
     let exe = env::current_exe().unwrap();
-    for blood_tool in ["bcsv", "btoml", "bsort", "bjq", "blood-browser"] {
+    for blood_tool in BLOOD_STUBS {
         let dest = bs
             .blood_dir
             .join(format!("{blood_tool}{}", env::consts::EXE_SUFFIX));
@@ -2143,26 +2148,28 @@ fn bundled_real_e2e_and_all_tools() {
         false,
     );
 
-    // Verify all 3 bundled MCP tools AND all 5 Blood tools are advertised in one session.
     let listed = rpc(
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
         true,
     )
     .unwrap();
-    let listed_str = listed.to_string();
+    let listed = listed["result"]["tools"].as_array().unwrap();
     for expected in [
         "brisk_csv",
         "brisk_toml",
         "brisk_sort",
         "brisk_array",
+        "brisk_fuzzy",
+        "brisk_yaml",
+        "brisk_markdown",
         "brisk_browse",
         "memory__read_graph",
         "sequential-thinking__sequentialthinking",
         "time__get_current_time",
     ] {
         assert!(
-            listed_str.contains(expected),
-            "missing {expected} in {listed_str}"
+            listed.iter().any(|tool| tool["name"] == expected),
+            "missing {expected} in tools/list"
         );
     }
     assert!(

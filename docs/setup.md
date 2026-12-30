@@ -2,7 +2,7 @@
 
 Run `brisk setup` in your project. Your agent can keep every connected tool server running. Brisk starts the servers you choose on demand and closes them when idle. Keep servers that need a login or an open page between calls connected directly.
 
-If you have no other servers, paste the printed command for Claude Code or Codex. Restart your client and ask it to list the project files with Brisk. The four bundled data tools work immediately.
+If you have no other servers, paste the printed command for Claude Code or Codex. Restart your client and ask it to list the project files with Brisk. The [bundled Blood tools](blood.md) work immediately.
 
 By default, Brisk uses the working directory the client gives the server. Claude Code starts it in the project and Codex uses the thread directory. Every request stays relative to that one root. For a client with a different working directory, use `brisk setup --root DIR` to pin a project. That path then applies in every session using this entry.
 

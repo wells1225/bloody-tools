@@ -6,7 +6,7 @@ The [Brisk package](https://github.com/wells1225/brisk/releases/latest) targets 
 
 ## Check the download
 
-Download the archive and the release checksum list. In Terminal, go to your download directory and compare the full digest against `SHA256SUMS`.
+Download the archive and the release checksum list. In Terminal, go to your download directory and compare the full digest against `SHA256SUMS`. Substitute the version you downloaded for `0.5.0` in this example.
 
 ```sh
 shasum -a 256 brisk-0.5.0-macos-arm64.tar.gz
@@ -23,7 +23,7 @@ Extract the archive into an empty folder using Archive Utility. Keep the data to
 ./brisk grep timeout examples/events.jsonl
 ```
 
-Expect `brisk 0.5.0` and a match on line 2. Run `./brisk setup` and [paste the printed command](setup.md) for Claude Code or Codex. Setup leaves the original settings unchanged.
+Check that the version matches the archive name and that the search finds line 2. Run `./brisk setup` and [paste the printed command](setup.md) for Claude Code or Codex. Setup leaves the original settings unchanged.
 
 To pin a project, run `./brisk --root /absolute/path/to/project mcp` over standard input and output. Use an absolute path to the program in the client.
 
