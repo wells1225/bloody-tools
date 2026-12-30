@@ -584,6 +584,460 @@ fn pinned_node_profile() {
     );
 }
 
+fn extras_source(tag: Option<&str>, extras: bool) -> Value {
+    let args = match tag {
+        Some(tag) => json!(["--peer", tag]),
+        None => json!(["--peer"]),
+    };
+    json!({"version":1,"servers":{"demo":{
+        "server_name":"test-peer","command":std::env::current_exe().unwrap(),
+        "args":args,"idle_ms":180,"timeout_ms":1200,"allow":["echo"],
+        "extras":extras
+    }}})
+}
+
+fn extras_pair_source(extras: bool) -> Value {
+    let server = |tag: &str| {
+        json!({
+            "server_name":"test-peer","command":std::env::current_exe().unwrap(),
+            "args":["--peer", tag],"idle_ms":180,"timeout_ms":1200,
+            "allow":["echo"],"extras":extras
+        })
+    };
+    json!({"version":1,"servers":{"a":server("a"),"b":server("b")}})
+}
+
+fn req(id: i64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+fn mcp_catalog(f: &Fixture, catalog: &str, requests: &[Value]) -> Vec<Value> {
+    let mut input = format!(
+        "{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    );
+    for request in requests {
+        input.push_str(&format!("{request}\n"));
+    }
+    let out = f.run(&["mcp", "--catalog", catalog], input.as_bytes());
+    assert!(out.status.success(), "{out:?}");
+    frames(&out.stdout)
+}
+
+fn extras_off_changes_nothing(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    let source = json!({"version":1,"servers":{"demo":{
+        "server_name":"test-peer","command":std::env::current_exe().unwrap(),
+        "args":["--peer"],"idle_ms":180,"timeout_ms":1200,"allow":["echo"]
+    }}});
+    f.file("servers.json", source.to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "plain.json"])["indexed"],
+        1
+    );
+    let with_offers = fs::read(f.0.path().join("plain.json")).unwrap();
+    let text = String::from_utf8_lossy(&with_offers);
+    assert!(!text.contains("\"extras\""), "{text}");
+    assert!(!text.contains("\"offered\""), "{text}");
+    f.file("mode", "");
+    assert_eq!(
+        f.value(&["index", "servers.json", "bare.json"])["indexed"],
+        1
+    );
+    assert_eq!(with_offers, fs::read(f.0.path().join("bare.json")).unwrap());
+    let rows = mcp_catalog(
+        &f,
+        "plain.json",
+        &[
+            req(1, "prompts/list", json!({})),
+            req(2, "resources/list", json!({})),
+            req(3, "resources/templates/list", json!({})),
+        ],
+    );
+    let capabilities = &rows[0]["result"]["capabilities"];
+    assert!(capabilities.get("prompts").is_none(), "{capabilities}");
+    assert!(capabilities.get("resources").is_none(), "{capabilities}");
+    for row in &rows[1..] {
+        assert_eq!(row["error"]["code"], -32601, "{row}");
+    }
+}
+
+fn lists_start_no_server(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    assert_eq!(trace(&f), "start\nstop\n");
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[
+            req(1, "prompts/list", json!({})),
+            req(2, "resources/list", json!({})),
+            req(3, "resources/templates/list", json!({})),
+        ],
+    );
+    assert!(
+        trace(&f).is_empty(),
+        "listing launched the backend: {}",
+        trace(&f)
+    );
+    let capabilities = &rows[0]["result"]["capabilities"];
+    assert_eq!(capabilities["prompts"], json!({"listChanged":false}));
+    assert_eq!(
+        capabilities["resources"],
+        json!({"subscribe":false,"listChanged":false})
+    );
+    let prompts = rows[1]["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["name"], "demo__greet");
+    assert_eq!(prompts[1]["name"], "demo__notes");
+    assert!(prompts[0].get("icons").is_none());
+    let resources = rows[2]["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0]["uri"], "docs://readme");
+    assert!(resources[0].get("extra").is_none());
+    let templates = rows[3]["result"]["resourceTemplates"].as_array().unwrap();
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0]["uriTemplate"], "docs://dir/{path}");
+    assert_eq!(templates[1]["uriTemplate"], "docs://{path}");
+}
+
+fn requests_reach_the_right_server(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    f.file("servers.json", extras_pair_source(true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        2
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[
+            req(
+                1,
+                "prompts/get",
+                json!({"name":"a__greet","arguments":{"who":"Ada"}}),
+            ),
+            req(
+                2,
+                "prompts/get",
+                json!({"name":"b__draft","arguments":{"topic":"x"}}),
+            ),
+            req(3, "resources/read", json!({"uri":"docs://b/readme"})),
+            req(4, "resources/read", json!({"uri":"docs://a/readme"})),
+        ],
+    );
+    assert_eq!(
+        rows[1]["result"]["messages"][0]["content"]["text"], "greet {\"who\":\"Ada\"}",
+        "{}",
+        rows[1]
+    );
+    assert_eq!(
+        rows[2]["result"]["messages"][0]["content"]["text"], "draft {\"topic\":\"x\"}",
+        "{}",
+        rows[2]
+    );
+    assert_eq!(
+        rows[3]["result"]["contents"][0]["text"], "read docs://b/readme",
+        "{}",
+        rows[3]
+    );
+    assert_eq!(
+        rows[4]["result"]["contents"][0]["text"], "read docs://a/readme",
+        "{}",
+        rows[4]
+    );
+    let events = trace(&f);
+    assert!(events.contains("prompts/get greet\n"), "{events}");
+    assert!(events.contains("prompts/get draft\n"), "{events}");
+    assert!(
+        events.contains("resources/read docs://b/readme\n"),
+        "{events}"
+    );
+    assert!(
+        events.contains("resources/read docs://a/readme\n"),
+        "{events}"
+    );
+}
+
+fn exact_address_beats_pattern_and_longest_pattern_wins(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[
+            req(1, "resources/read", json!({"uri":"docs://readme"})),
+            req(2, "resources/read", json!({"uri":"docs://dir/file.txt"})),
+            req(3, "resources/read", json!({"uri":"docs://other"})),
+        ],
+    );
+    for (row, uri) in rows[1..]
+        .iter()
+        .zip(["docs://readme", "docs://dir/file.txt", "docs://other"])
+    {
+        assert_eq!(row["result"]["contents"][0]["uri"], uri, "{row}");
+    }
+    let events = trace(&f);
+    assert!(
+        events.contains("resources/read docs://readme\n"),
+        "{events}"
+    );
+    assert!(
+        events.contains("resources/read docs://dir/file.txt\n"),
+        "{events}"
+    );
+    assert!(events.contains("resources/read docs://other\n"), "{events}");
+}
+
+fn overlapping_addresses_are_refused(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-file");
+    f.file(
+        "extras.json",
+        json!({"resources":[{"uri":"docs://shared","name":"shared"}]}).to_string(),
+    );
+    f.file("servers.json", extras_pair_source(true).to_string());
+    let reply = f.value(&["index", "servers.json", "out.json"]);
+    assert!(!f.0.path().join("out.json").exists());
+    assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("a") && message.contains("b") && message.contains("docs://shared"),
+        "{message}"
+    );
+    let tool = json!({"name":"echo","inputSchema":{"type":"object"}});
+    let offered = json!({"resources":{"docs://shared":{"uri":"docs://shared","name":"shared"}}});
+    let server = json!({
+        "server_name":"test-peer","command":std::env::current_exe().unwrap(),
+        "args":["--peer"],"allow":["echo"],"tools":{"echo":tool},
+        "extras":true,"offered":offered
+    });
+    let catalog = json!({"version":1,"servers":{"a":server,"b":server}});
+    f.file("overlap.json", catalog.to_string());
+    let reply = f.value(&["--catalog", "overlap.json", "tools"]);
+    assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Servers a and b") && message.contains("docs://shared"),
+        "{message}"
+    );
+}
+
+fn missing_list_method_counts_as_empty(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("servers.json", extras_source(None, true).to_string());
+    f.file("mode", "extras-missing-templates");
+    assert_eq!(
+        f.value(&["index", "servers.json", "missing.json"])["indexed"],
+        1
+    );
+    let catalog: Value =
+        serde_json::from_slice(&fs::read(f.0.path().join("missing.json")).unwrap()).unwrap();
+    let offered = &catalog["servers"]["demo"]["offered"];
+    assert!(offered["resources"].is_object(), "{catalog}");
+    assert!(offered.get("templates").is_none(), "{catalog}");
+    f.file("mode", "extras-list-error");
+    let reply = f.value(&["index", "servers.json", "error.json"]);
+    assert!(!f.0.path().join("error.json").exists());
+    assert_eq!(reply["error"]["code"], "backend", "{reply}");
+}
+
+fn bad_names_and_addresses_are_refused(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-file");
+    let source = extras_source(None, true);
+    f.file("servers.json", source.to_string());
+    let long_name = "a".repeat(123);
+    let long_uri = format!("docs://{}", "b".repeat(2042));
+    let rows: Vec<(Value, Option<&str>)> = vec![
+        (json!({"prompts":[{"name":"bad name"}]}), None),
+        (json!({"prompts":[{"name":long_name}]}), None),
+        (json!({"resources":[{"uri":""}]}), None),
+        (json!({"resources":[{"uri":long_uri}]}), None),
+        (json!({"resources":[{"uri":"docs://a\u{1}b"}]}), None),
+        (json!({"resources":[{"uri":"docs/no-colon"}]}), None),
+        (
+            json!({"templates":[{"uriTemplate":"{path}"}]}),
+            Some("Brisk cannot tell which server owns this address pattern"),
+        ),
+        (json!({"prompts":[{"name":"p"},{"name":"p"}]}), None),
+        (
+            json!({"resources":[{"uri":"docs://same"},{"uri":"docs://same"}]}),
+            None,
+        ),
+        (
+            json!({"templates":[{"uriTemplate":"docs://{x}"},{"uriTemplate":"docs://{x}"}]}),
+            None,
+        ),
+        (json!({"prompts":[{"name":"p","arguments":"nope"}]}), None),
+        (json!({"prompts":[{"name":"p","arguments":["who"]}]}), None),
+        (
+            json!({"prompts":[{"name":"p","arguments":[{"description":"x"}]}]}),
+            None,
+        ),
+        (
+            json!({"prompts":[{"name":"p","arguments":[{"name":1}]}]}),
+            None,
+        ),
+    ];
+    for (i, (extras, phrase)) in rows.iter().enumerate() {
+        f.file("extras.json", extras.to_string());
+        let dest = format!("bad-{i}.json");
+        let reply = f.value(&["index", "servers.json", &dest]);
+        assert!(!f.0.path().join(&dest).exists(), "{extras}");
+        assert_eq!(reply["error"]["code"], "catalog", "{extras}: {reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("demo:"), "{extras}: {message}");
+        if let Some(phrase) = phrase {
+            assert!(message.contains(phrase), "{extras}: {message}");
+        }
+    }
+    let mut with_offered = source.clone();
+    with_offered["servers"]["demo"]["offered"] = json!({"prompts":{"p":{"name":"p"}}});
+    f.file("offered-source.json", with_offered.to_string());
+    let offered_reply = f.value(&["index", "offered-source.json", "refused.json"]);
+    let mut with_tools = source.clone();
+    with_tools["servers"]["demo"]["tools"] =
+        json!({"echo":{"name":"echo","inputSchema":{"type":"object"}}});
+    f.file("tools-source.json", with_tools.to_string());
+    let tools_reply = f.value(&["index", "tools-source.json", "refused-tools.json"]);
+    assert_eq!(offered_reply["error"]["code"], "catalog", "{offered_reply}");
+    assert_eq!(
+        offered_reply["error"]["message"],
+        tools_reply["error"]["message"]
+    );
+    f.file("mode", "extras");
+    assert_eq!(
+        f.value(&["index", "servers.json", "valid.json"])["indexed"],
+        1
+    );
+    let mut catalog: Value =
+        serde_json::from_slice(&fs::read(f.0.path().join("valid.json")).unwrap()).unwrap();
+    catalog["servers"]["demo"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extras");
+    f.file("no-extras.json", catalog.to_string());
+    let reply = f.value(&["--catalog", "no-extras.json", "tools"]);
+    assert_eq!(reply["error"]["code"], "catalog", "{reply}");
+}
+
+fn unknown_names_get_the_right_code(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[
+            req(1, "prompts/get", json!({"name":"demo__missing"})),
+            req(
+                2,
+                "prompts/get",
+                json!({"name":"demo__greet","arguments":{"who":5}}),
+            ),
+            req(3, "prompts/get", json!({"arguments":{}})),
+            req(4, "resources/read", json!({})),
+            req(5, "resources/read", json!({"uri":"other://nobody"})),
+        ],
+    );
+    assert_eq!(rows[1]["error"]["code"], -32602, "{}", rows[1]);
+    assert_eq!(rows[2]["error"]["code"], -32602, "{}", rows[2]);
+    assert_eq!(rows[3]["error"]["code"], -32602, "{}", rows[3]);
+    assert_eq!(rows[4]["error"]["code"], -32602, "{}", rows[4]);
+    assert_eq!(rows[5]["error"]["code"], -32002, "{}", rows[5]);
+    assert_eq!(
+        rows[5]["error"]["message"], "Resource not found",
+        "{}",
+        rows[5]
+    );
+    assert!(
+        trace(&f).is_empty(),
+        "bad requests launched the backend: {}",
+        trace(&f)
+    );
+}
+
+fn a_lost_prompt_is_not_asked_twice(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-die");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[req(
+            1,
+            "prompts/get",
+            json!({"name":"demo__greet","arguments":{"who":"Ada"}}),
+        )],
+    );
+    assert!(rows[1].get("error").is_some(), "{}", rows[1]);
+    assert_eq!(rows[1]["error"]["code"], -32603, "{}", rows[1]);
+    let events = trace(&f);
+    let count = events
+        .lines()
+        .filter(|line| line.starts_with("prompts/get"))
+        .count();
+    assert_eq!(count, 1, "{events}");
+}
+
+fn server_errors_stay_private(_: &Fixture) {
+    let f = Fixture::new();
+    f.file("mode", "extras-server-error");
+    f.file("servers.json", extras_source(None, true).to_string());
+    assert_eq!(
+        f.value(&["index", "servers.json", "catalog.json"])["indexed"],
+        1
+    );
+    f.file("events", "");
+    let rows = mcp_catalog(
+        &f,
+        "catalog.json",
+        &[req(1, "prompts/get", json!({"name":"demo__greet"}))],
+    );
+    assert_eq!(rows[1]["error"]["code"], -32603, "{}", rows[1]);
+    assert!(
+        !rows[1].to_string().contains("private server failure text"),
+        "{}",
+        rows[1]
+    );
+    let events = trace(&f);
+    assert_eq!(
+        events
+            .lines()
+            .filter(|line| line.starts_with("prompts/get"))
+            .count(),
+        1,
+        "{events}"
+    );
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--parallel=1") {
         return blood::peer();
@@ -645,4 +1099,24 @@ fn main() {
     println!("ok: prepared program and source changes block launch and indexing");
     blood::test();
     println!("ok: Blood input pipes, deadlines, cleanup and specialist switching");
+    extras_off_changes_nothing(&f);
+    println!("ok: extras off keeps the old catalog and capabilities");
+    lists_start_no_server(&f);
+    println!("ok: prompt and resource lists come from the catalog");
+    requests_reach_the_right_server(&f);
+    println!("ok: prompt and resource requests reach their owner");
+    exact_address_beats_pattern_and_longest_pattern_wins(&f);
+    println!("ok: address routing prefers exact addresses and longer patterns");
+    overlapping_addresses_are_refused(&f);
+    println!("ok: overlapping addresses are refused in source and catalog");
+    missing_list_method_counts_as_empty(&f);
+    println!("ok: a missing list method counts as empty and other errors fail");
+    bad_names_and_addresses_are_refused(&f);
+    println!("ok: bad prompt names, addresses and arguments are refused");
+    unknown_names_get_the_right_code(&f);
+    println!("ok: unknown prompts, bad arguments and missing addresses get the right code");
+    a_lost_prompt_is_not_asked_twice(&f);
+    println!("ok: a lost prompt reply is not retried");
+    server_errors_stay_private(&f);
+    println!("ok: backend prompt errors keep their own text private");
 }

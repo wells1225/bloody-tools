@@ -85,6 +85,8 @@ pub(super) enum Request {
     Probe,
     List,
     Call(String, Map<String, Value>),
+    Prompt(String, Map<String, Value>),
+    Read(String),
 }
 
 pub(super) enum Delivery {

@@ -230,8 +230,15 @@ impl Mcp<'_> {
                     return Some(fail(id, -32602, "Missing protocolVersion"));
                 };
                 self.state = State::Initializing;
+                let mut capabilities = json!({"tools":{"listChanged":false}});
+                if self.ws.backends.offers_prompts() {
+                    capabilities["prompts"] = json!({"listChanged":false});
+                }
+                if self.ws.backends.offers_resources() {
+                    capabilities["resources"] = json!({"subscribe":false,"listChanged":false});
+                }
                 json!({"protocolVersion":if VERSIONS.contains(&v){v}else{VERSIONS[0]},
-                    "serverInfo":{"name":"brisk","version":VERSION},"capabilities":{"tools":{"listChanged":false}}})
+                    "serverInfo":{"name":"brisk","version":VERSION},"capabilities":capabilities})
             }
             _ if self.state != State::Ready => {
                 return Some(fail(id, -32002, "Initialize this session first"));
@@ -285,6 +292,80 @@ impl Mcp<'_> {
                     content.push(json!({"type":"text","text":"Call brisk_help with {} to list enabled tools."}));
                 }
                 json!({"content":content,"isError":error})
+            }
+            "prompts/list" => {
+                if !self.ws.backends.offers_prompts() {
+                    return Some(fail(id, -32601, "Method not found"));
+                }
+                json!({"prompts": self.ws.backends.prompts().collect::<Vec<_>>()})
+            }
+            "resources/list" => {
+                if !self.ws.backends.offers_resources() {
+                    return Some(fail(id, -32601, "Method not found"));
+                }
+                json!({"resources": self.ws.backends.resources().collect::<Vec<_>>()})
+            }
+            "resources/templates/list" => {
+                if !self.ws.backends.offers_resources() {
+                    return Some(fail(id, -32601, "Method not found"));
+                }
+                json!({"resourceTemplates": self.ws.backends.templates().collect::<Vec<_>>()})
+            }
+            "prompts/get" => {
+                if !self.ws.backends.offers_prompts() {
+                    return Some(fail(id, -32601, "Method not found"));
+                }
+                let params = frame["params"].take();
+                let Value::Object(mut params) = params else {
+                    return Some(fail(id, -32602, "Missing params"));
+                };
+                let name = params.remove("name").unwrap_or_default();
+                let Some(name) = name.as_str() else {
+                    return Some(fail(id, -32602, "Missing prompt name"));
+                };
+                let arguments = match params.remove("arguments") {
+                    None => Map::new(),
+                    Some(Value::Object(map)) => {
+                        if map.values().any(|value| !value.is_string()) {
+                            return Some(fail(id, -32602, "Prompt arguments must be text"));
+                        }
+                        map
+                    }
+                    Some(_) => {
+                        return Some(fail(
+                            id,
+                            -32602,
+                            "Prompt arguments must be an object of text values",
+                        ));
+                    }
+                };
+                match self.ws.backends.prompt(&self.ws.root, name, arguments) {
+                    Ok(result) => return Some(success(id, result)),
+                    Err(e) if e.code == "unknown_prompt" => {
+                        return Some(fail(id, -32602, "Unknown prompt"));
+                    }
+                    Err(e) => return Some(fail(id, -32603, &e.message)),
+                }
+            }
+            "resources/read" => {
+                if !self.ws.backends.offers_resources() {
+                    return Some(fail(id, -32601, "Method not found"));
+                }
+                let params = frame["params"].take();
+                let Value::Object(mut params) = params else {
+                    return Some(fail(id, -32602, "Missing params"));
+                };
+                let uri = params.remove("uri").unwrap_or_default();
+                let Some(uri) = uri.as_str() else {
+                    return Some(fail(id, -32602, "Missing resource uri"));
+                };
+                match self.ws.backends.read(&self.ws.root, uri) {
+                    Ok(result) => return Some(success(id, result)),
+                    Err(e) if e.code == "not_found" => {
+                        return Some(fail(id, -32002, "Resource not found"));
+                    }
+                    Err(e) => return Some(fail(id, -32603, &e.message)),
+                }
             }
             _ => return Some(fail(id, -32601, "Method not found")),
         };

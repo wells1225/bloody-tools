@@ -1,6 +1,7 @@
 mod client;
 #[cfg(windows)]
 mod console;
+mod extras;
 mod gateway;
 #[allow(dead_code)]
 mod hidden;
@@ -27,6 +28,7 @@ use std::{
 
 const MAX_CATALOG: usize = 512 * 1024;
 const MAX_TOOLS: usize = 128;
+const MAX_EXTRAS: usize = 128;
 
 #[derive(Default)]
 struct SchemaBudget {
@@ -109,6 +111,10 @@ struct Server {
     actions: BTreeMap<String, Schema>,
     #[serde(default)]
     tools: BTreeMap<String, Schema>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    extras: bool,
+    #[serde(default, skip_serializing_if = "extras::Extras::is_empty")]
+    offered: extras::Extras,
 }
 
 fn config_error(message: &str) -> Error {
@@ -282,8 +288,16 @@ impl Server {
                     "Missing or invalid tool schemas. Run brisk index on the source manifest",
                 ));
             }
-        } else if !self.tools.is_empty() {
+        } else if !self.tools.is_empty() || !self.offered.is_empty() {
             return Err(config_error("Use the source manifest as input to index"));
+        }
+        if indexed && !self.offered.is_empty() {
+            if !self.extras {
+                return Err(config_error(&format!(
+                    "{alias}: Set extras to true to use offered prompts and resources"
+                )));
+            }
+            self.offered.validate(alias)?;
         }
         Ok(())
     }
@@ -323,14 +337,36 @@ impl Manifest {
             ));
         }
         let mut total = 0;
+        let mut extras_total = 0;
         for (alias, s) in &manifest.servers {
             s.validate(alias, indexed)?;
             total += s.allow.len() + s.actions.len();
+            extras_total += s.offered.len();
         }
         if total > MAX_TOOLS {
             return Err(config_error("A catalog may include up to 128 tools"));
         }
+        if extras_total > MAX_EXTRAS {
+            return Err(config_error(
+                "A catalog may include up to 128 prompts, resources and templates",
+            ));
+        }
+        manifest.check_extras()?;
         Ok(manifest)
+    }
+
+    fn check_extras(&self) -> Result<()> {
+        let servers: Vec<_> = self.servers.iter().collect();
+        for (i, (left_alias, left)) in servers.iter().enumerate() {
+            for (right_alias, right) in &servers[i + 1..] {
+                if let Some(address) = left.offered.clash(&right.offered) {
+                    return Err(config_error(&format!(
+                        "Servers {left_alias} and {right_alias} claim the same address: {address}"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -343,6 +379,7 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     }
     let mut manifest = Manifest::load(source, false)?;
     let mut count = 0;
+    let mut extras_total = 0;
     let mut budget = SchemaBudget::default();
     for (alias, s) in &mut manifest.servers {
         let with_alias = |mut e: Error| {
@@ -359,14 +396,22 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
             .map_err(|_| config_error("Invalid tool catalog"))?;
         s.actions = serde_json::from_value(snapshot["actions"].take())
             .map_err(|_| config_error("Invalid action catalog"))?;
+        s.offered = extras::Extras::from_lists(alias, snapshot["offered"].take())?;
         s.validate(alias, true)?;
         count += s.tools.len() + s.actions.len();
+        extras_total += s.offered.len();
         if count > MAX_TOOLS {
             return Err(config_error(
                 "A catalog may include up to 128 tools and actions",
             ));
         }
+        if extras_total > MAX_EXTRAS {
+            return Err(config_error(
+                "A catalog may include up to 128 prompts, resources and templates",
+            ));
+        }
     }
+    manifest.check_extras()?;
     let bytes = serde_json::to_vec(&manifest).map_err(|_| config_error("Cannot encode catalog"))?;
     if bytes.len() > MAX_CATALOG {
         return Err(config_error("Reduce the catalog to 512 KiB"));
@@ -597,8 +642,12 @@ impl Backends {
                 "Provide toolId and a one-line reason for the Gateway",
             ));
         }
+        self.deliver(root, alias, Request::Call(tool.into(), args))
+    }
+
+    fn deliver(&self, root: &Path, alias: &str, request: Request) -> Result<Value> {
+        let server = &self.servers[alias];
         let mut live = self.live.borrow_mut();
-        let request = Request::Call(tool.into(), args);
         let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
             let entry = live.remove(i);
             match entry.1.request(request) {
@@ -627,6 +676,68 @@ impl Backends {
         }
         outcome
     }
+
+    pub fn offers_prompts(&self) -> bool {
+        self.servers
+            .values()
+            .any(|server| !server.offered.prompts.is_empty())
+    }
+
+    pub fn offers_resources(&self) -> bool {
+        self.servers.values().any(|server| {
+            !server.offered.resources.is_empty() || !server.offered.templates.is_empty()
+        })
+    }
+
+    pub fn prompts(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers.iter().flat_map(|(alias, server)| {
+            server.offered.prompts.iter().map(move |(name, prompt)| {
+                let mut out = prompt.value();
+                out["name"] = format!("{alias}__{name}").into();
+                out
+            })
+        })
+    }
+
+    pub fn resources(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers
+            .values()
+            .flat_map(|server| server.offered.resources.values().map(Schema::value))
+    }
+
+    pub fn templates(&self) -> impl Iterator<Item = Value> + '_ {
+        self.servers
+            .values()
+            .flat_map(|server| server.offered.templates.values().map(Schema::value))
+    }
+
+    pub fn prompt(&self, root: &Path, name: &str, args: Map<String, Value>) -> Result<Value> {
+        let (alias, prompt) = name
+            .split_once("__")
+            .filter(|(alias, prompt)| {
+                self.servers
+                    .get(*alias)
+                    .is_some_and(|server| server.offered.prompts.contains_key(*prompt))
+            })
+            .ok_or_else(|| Error::new("unknown_prompt", "Unknown prompt"))?;
+        self.deliver(root, alias, Request::Prompt(prompt.to_owned(), args))
+    }
+
+    pub fn read(&self, root: &Path, uri: &str) -> Result<Value> {
+        let alias = self
+            .servers
+            .iter()
+            .filter_map(|(alias, server)| {
+                server
+                    .offered
+                    .owns(uri)
+                    .map(|score| (alias.as_str(), score))
+            })
+            .max_by_key(|&(_, score)| score)
+            .map(|(alias, _)| alias)
+            .ok_or_else(|| Error::new("not_found", "Resource not found"))?;
+        self.deliver(root, alias, Request::Read(uri.to_owned()))
+    }
 }
 
 pub(crate) fn as_rpc(result: Value) -> Value {
@@ -639,12 +750,30 @@ pub(crate) fn as_rpc(result: Value) -> Value {
     response
 }
 
-fn validate_response(result: &Value) -> Result<()> {
-    if !result["content"].is_array() || result.get("isError").is_some_and(|x| !x.is_boolean()) {
-        return Err(Error::new("backend", "Invalid MCP tool response"));
-    }
+fn check_size(result: &Value) -> Result<()> {
     if encoded_len(result) > MAX_FRAME - 2048 {
         return Err(Error::limit("Backend response exceeds the frame budget"));
     }
     Ok(())
+}
+
+fn validate_response(result: &Value) -> Result<()> {
+    if !result["content"].is_array() || result.get("isError").is_some_and(|x| !x.is_boolean()) {
+        return Err(Error::new("backend", "Invalid MCP tool response"));
+    }
+    check_size(result)
+}
+
+fn validate_prompt(result: &Value) -> Result<()> {
+    if !result["messages"].is_array() {
+        return Err(Error::new("backend", "Invalid MCP prompt response"));
+    }
+    check_size(result)
+}
+
+fn validate_read(result: &Value) -> Result<()> {
+    if !result["contents"].is_array() {
+        return Err(Error::new("backend", "Invalid MCP resource response"));
+    }
+    check_size(result)
 }
