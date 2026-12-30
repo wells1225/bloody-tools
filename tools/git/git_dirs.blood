@@ -4,7 +4,8 @@ namespace brisk_git
 
 const SMALL_FILE: u64 = 1_048_576u64
 
-/// More files and folders than this in one git directory are not looked through.
+/// The most files and folders one call looks through, over every git directory and object store it
+/// leads to. Such folders may lie inside each other, and each look at an entry counts.
 const MAX_ENTRIES: u64 = 100_000u64
 
 /// The most object stores one git directory may use, and the most lines that name them, repeated ones
@@ -333,19 +334,18 @@ priv fn resolve_written(root: AllowedRepo, base: str, written: str) -> Option<st
 }
 
 /// Whether `dir` holds only files and folders at every depth: no link, nothing unreadable, and no
-/// more than `limit` of them.
-priv fn holds_no_link(dir: str, limit: u64) -> bool needs { std.sys.Fs } {
+/// more than `budget` of them. They are taken off `budget`.
+priv fn holds_no_link(dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
     let todo: Vec<str> = [dir.clone()]
     let next = 0u64
-    let seen = 0u64
     while next < todo.len() {
         let at = todo[next].clone()
         next = next + 1u64
         let listing = try { std.sys.Fs.list_lossless(at)? } catch { std.sys.IoError { .. } => return false, }
-        seen = seen + listing.entries.len()
-        if !listing.invalid.is_empty() || seen > limit {
+        if !listing.invalid.is_empty() || listing.entries.len() > budget {
             return false
         }
+        budget = budget - listing.entries.len()
         for entry in listing.entries {
             if entry.kind == .Dir {
                 todo.push(path_join(at, entry.name))
@@ -431,7 +431,7 @@ priv fn borrowed_stores(root: AllowedRepo, dir: str, mut lines: u64) -> Option<V
 
 /// Whether every object store git reads for the git directory `dir` is inside the root, also those
 /// that a borrowed store borrows from.
-priv fn keeps_stores_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs } {
+priv fn keeps_stores_inside(root: AllowedRepo, dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
     let .Some(own) = resolve_inside(root, path_join(dir, "objects")) else {
         return false
     }
@@ -446,7 +446,7 @@ priv fn keeps_stores_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys
             continue
         }
         // The first is a part of `dir`, which is checked as a whole.
-        if next > 1u64 && origin_of(root, store) is .Tracked && !holds_no_link(store, MAX_ENTRIES) {
+        if next > 1u64 && origin_of(root, store) is .Tracked && !holds_no_link(store, mut budget) {
             return false
         }
         let .Some(borrowed) = borrowed_stores(root, store, mut lines) else {
@@ -468,14 +468,14 @@ priv fn keeps_stores_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys
 /// folder itself, or the one with its shared data. Both are resolved and inside. The `HEAD` and
 /// `index` of a `git_dir` that can be tracked must not meet settings such a folder may not have,
 /// so its shared data gets the same checks, wherever it is.
-priv fn is_safe_git_dir(root: AllowedRepo, git_dir: str, dir: str) -> bool needs { std.sys.Fs } {
+priv fn is_safe_git_dir(root: AllowedRepo, git_dir: str, dir: str, mut budget: u64) -> bool needs { std.sys.Fs } {
     let is_tracked = match origin_of(root, dir) {
         .Root => return true,
         .DotGit => dir != git_dir && origin_of(root, git_dir) is .Tracked,
         .Tracked => true,
     }
-    if !has_safe_settings(root, git_dir, dir, is_tracked) || !keeps_stores_inside(root, dir) {
+    if !has_safe_settings(root, git_dir, dir, is_tracked) || !keeps_stores_inside(root, dir, mut budget) {
         return false
     }
-    if is_tracked { holds_no_link(dir, MAX_ENTRIES) } else { keeps_main_parts_inside(root, dir) }
+    if is_tracked { holds_no_link(dir, mut budget) } else { keeps_main_parts_inside(root, dir) }
 }

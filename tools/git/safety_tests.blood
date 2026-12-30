@@ -406,8 +406,47 @@ test "a git directory with too much in it, or that cannot be listed, is refused"
         for name in ["a", "b", "c"] {
             std.sys.Fs.write("/r/${name}", b"")?
         }
-        assert holds_no_link("/r", 3u64)
-        assert !holds_no_link("/r", 2u64)
-        assert !holds_no_link("/missing", 3u64)
+        let budget = 3u64
+        assert holds_no_link("/r", mut budget)
+        assert budget == 0u64
+        budget = 2u64
+        assert !holds_no_link("/r", mut budget)
+        budget = 3u64
+        assert !holds_no_link("/missing", mut budget)
+    }
+}
+
+test "one limit covers a git directory, its stores, and its shared data" {
+    provide { std.sys.MemFs } {
+        // `a` holds 8 files and folders, its store `deep` 4, and the store inside that one 2.
+        for name in ["a", "b"] {
+            std.sys.Fs.make_dir_all("/r/${name}/objects/info")?
+            std.sys.Fs.make_dir_all("/r/${name}/refs/heads")?
+            std.sys.Fs.write("/r/${name}/HEAD", b"")?
+            std.sys.Fs.write("/r/${name}/config", b"")?
+            std.sys.Fs.write("/r/${name}/objects/info/alternates", b"../../deep\n../../deep/in\n")?
+            std.sys.Fs.write("/r/${name}/k", b"")?
+        }
+        std.sys.Fs.make_dir_all("/r/deep/in/d")?
+        std.sys.Fs.write("/r/deep/in/d/k", b"")?
+        std.sys.Fs.write("/r/deep/k", b"")?
+        let root = root_at("/r", false)
+        let budget = 6u64
+        assert keeps_stores_inside(root, "/r/a", mut budget)
+        assert budget == 0u64
+        budget = 5u64
+        assert !keeps_stores_inside(root, "/r/a", mut budget)
+        budget = 14u64
+        assert is_safe_git_dir(root, "/r/a", "/r/a", mut budget)
+        assert budget == 0u64
+        budget = 13u64
+        assert !is_safe_git_dir(root, "/r/a", "/r/a", mut budget)
+        // `b` is the folder with the shared data of `a`.
+        budget = 28u64
+        assert is_safe_git_dir(root, "/r/a", "/r/a", mut budget) && is_safe_git_dir(root, "/r/a", "/r/b", mut budget)
+        assert budget == 0u64
+        budget = 27u64
+        assert is_safe_git_dir(root, "/r/a", "/r/a", mut budget)
+        assert !is_safe_git_dir(root, "/r/a", "/r/b", mut budget)
     }
 }

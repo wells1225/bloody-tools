@@ -955,10 +955,27 @@ def test_tracked_files_that_take_long_to_read(box: Box) -> None:
     t.add("a long name", {"config": "[core]\n" + "a" * 600_000 + "\n"})
     # Each of the settings repeats the section's name.
     t.add("a long section", {"config": f'[user "{"a" * 10_000}"]\n' + "b\n" * 1_000})
+    names = [*t.names, "/".join("a" * 15_000)]
+    # Stores inside each other, so that each of them leads to the same 6,000 files and folders. The
+    # limit is 100,000 for the whole call: 10 such stores pass, and twice 10 or 31 do not.
+    for i in range(3_000):
+        file = t.source / "deep" / "/".join("a" * 30) / f"d{i}" / "k"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"")
+    few, many = ("".join(f"../../deep{'/a' * i}\n" for i in range(count)) for count in (10, 31))
+    t.add("few nested stores", {"objects/info/alternates": few})
+    nested = {
+        "few and a commondir": {"objects/info/alternates": few, "commondir": "../few nested stores\n"},
+        "few and a start folder": {"objects/info/alternates": few, "commondir": ".\n", "gitdir": "../few nested stores/.git\n"},
+        "nested stores": {"objects/info/alternates": many},
+        "nested stores and a commondir": {"objects/info/alternates": many, "commondir": "../nested stores\n"},
+    }
+    for name, files in nested.items():
+        t.add(name, files)
     t.clone()
     server = Server([str(BRISK), "--repository", str(t.root)], box.env)
     wrong = []
-    for name in [*t.names, "/".join("a" * 15_000)]:
+    for name in names:
         times = []
         for _ in range(3):
             start = time.perf_counter()
@@ -968,6 +985,15 @@ def test_tracked_files_that_take_long_to_read(box: Box) -> None:
                 break
         if answer != outside(t.root / name, t.root) or min(times) >= 0.5:
             wrong.append(f"{name[:40]}: {answer[0]} after {min(times):.2f}s")
+    for name in nested:
+        start = time.perf_counter()
+        answer = server.ask("git_branch", t.root / name, branch_type="local")
+        took = time.perf_counter() - start
+        # Looking through 100,000 files and folders takes about 2 seconds.
+        if answer != outside(t.root / name, t.root) or took >= 6:
+            wrong.append(f"{name}: {answer[0]} after {took:.2f}s")
+    answer = server.ask("git_branch", t.root / "few nested stores", branch_type="local")
+    assert answer == ("ok", "main"), f"a folder within the limit is refused: {answer}"
     server.end()
     assert not wrong, "; ".join(wrong)
 

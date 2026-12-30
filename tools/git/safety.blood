@@ -898,7 +898,8 @@ priv fn common_dir_inside(root: AllowedRepo, dir: str) -> Option<str> needs { st
 }
 
 /// Whether git, when it takes the resolved `dir` for a git directory, stays inside the root.
-priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+/// `budget` is how many files and folders may still be looked through.
+priv fn keeps_data_inside(root: AllowedRepo, dir: str, mut budget: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
     let .Some(common_dir) = common_dir_inside(root, dir) else {
         return false
     }
@@ -906,7 +907,7 @@ priv fn keeps_data_inside(root: AllowedRepo, dir: str) -> bool needs { std.sys.F
         // Git takes this for no git directory, so an ordinary folder is not looked through.
         return true
     }
-    is_safe_git_dir(root, dir, dir) && (common_dir == dir || is_safe_git_dir(root, dir, common_dir))
+    is_safe_git_dir(root, dir, dir, mut budget) && (common_dir == dir || is_safe_git_dir(root, dir, common_dir, mut budget))
 }
 
 /// The folder git starts in for the checked `path`, or None when that is outside the root. A folder
@@ -927,8 +928,10 @@ priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sy
     if is_dot_git {
         return Option.Some(path.clone())
     }
+    // One for the whole call, so that folders inside each other cannot make it take long.
+    let budget = MAX_ENTRIES
     // Both before `open_repo`, which looks up what these files name.
-    if !keeps_data_inside(root, path) {
+    if !keeps_data_inside(root, path, mut budget) {
         return Option.None
     }
     if linked_worktree_of(path) is .Some(named) {
@@ -952,7 +955,7 @@ priv fn start_folder(root: AllowedRepo, path: str) -> Option<str> needs { std.sy
         }
         // The folder of a linked worktree has a `.git` file. A `gitdir` file in one without it names
         // yet another folder, unchecked, and nothing may look that name up.
-        if !has_dot_git && (!is_missing(path_join(cwd, "gitdir")) || !keeps_data_inside(root, cwd)) {
+        if !has_dot_git && (!is_missing(path_join(cwd, "gitdir")) || !keeps_data_inside(root, cwd, mut budget)) {
             return Option.None
         }
     }
