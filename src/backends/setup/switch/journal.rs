@@ -31,12 +31,19 @@ pub(super) struct FileChange {
     pub slots: Vec<Slot>,
 }
 
+pub(super) struct Applied {
+    pub folder: PathBuf,
+    /// Something to tell the person, although every file was changed.
+    pub warning: Option<String>,
+}
+
 pub(super) struct Undone {
     pub restored: Vec<String>,
     /// Name and reason.
     pub left: Vec<(String, String)>,
     /// Every file is byte for byte what it was before the switch.
     pub exact: bool,
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -75,6 +82,22 @@ struct Journal {
 
 fn sha(data: &str) -> String {
     format!("{:x}", Sha256::digest(data.as_bytes()))
+}
+
+/// What an entry says, without its layout. Clients save their settings in a layout of their own.
+fn meaning(kind: &Kind, entry: &Hidden) -> Hidden {
+    let text = entry.expose();
+    let value = match kind {
+        Kind::Codex => toml::from_str::<toml::Table>(text)
+            .ok()
+            .and_then(|table| serde_json::to_value(table).ok()),
+        _ => serde_json::from_str::<serde_json::Value>(text).ok(),
+    };
+    Hidden::new(value.map_or_else(|| text.to_owned(), |value| value.to_string()))
+}
+
+fn same(kind: &Kind, left: &Hidden, right: &Hidden) -> bool {
+    meaning(kind, left).same(&meaning(kind, right))
 }
 
 fn settings_changed() -> Error {
@@ -199,13 +222,18 @@ fn slot_record(slot: &Slot) -> SlotRecord {
         project,
         removed: slot.removed.iter().map(|(n, _)| n.clone()).collect(),
         entry: slot.kind.entry_name().into(),
-        entry_after: sha(slot.brisk_after.expose()),
+        entry_after: sha(meaning(&slot.kind, &slot.brisk_after).expose()),
         had_entry: slot.brisk_before.is_some(),
     }
 }
 
-fn load_journal(dir: &Path) -> Result<Journal> {
-    let data = fs::read(dir.join("journal.json")).map_err(|_| record_error(dir))?;
+/// A folder without a record belongs to a switch that stopped before it changed anything.
+fn load_journal(dir: &Path) -> Result<Option<Journal>> {
+    let data = match fs::read(dir.join("journal.json")) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(record_error(dir)),
+    };
     let journal: Journal = serde_json::from_slice(&data).map_err(|_| record_error(dir))?;
     if journal.version != 1
         || journal
@@ -215,7 +243,7 @@ fn load_journal(dir: &Path) -> Result<Journal> {
     {
         return Err(record_error(dir));
     }
-    Ok(journal)
+    Ok(Some(journal))
 }
 
 fn write_journal(dir: &Path, journal: &Journal) -> Result<()> {
@@ -228,13 +256,13 @@ fn check_slot(slot: &Slot, text: &str) -> Result<()> {
     let listed = super::entries(&slot.kind, text).map_err(|_| settings_changed())?;
     for (name, raw) in &slot.removed {
         match listed.iter().find(|(n, _)| n == name) {
-            Some((_, found)) if found.same(raw) => {}
+            Some((_, found)) if same(&slot.kind, found, raw) => {}
             _ => return Err(settings_changed()),
         }
     }
     let existing = listed.iter().find(|(n, _)| n == slot.kind.entry_name());
     match (&slot.brisk_before, existing) {
-        (Some(before), Some((_, found))) if found.same(before) => Ok(()),
+        (Some(before), Some((_, found))) if same(&slot.kind, found, before) => Ok(()),
         (None, None) => Ok(()),
         _ => Err(settings_changed()),
     }
@@ -258,9 +286,21 @@ fn verify_after(slot: &Slot, text: &str) -> Result<()> {
         }
     }
     match listed.iter().find(|(n, _)| n == slot.kind.entry_name()) {
-        Some((_, found)) if found.same(&slot.brisk_after) => Ok(()),
+        Some((_, found)) if same(&slot.kind, found, &slot.brisk_after) => Ok(()),
         _ => Err(settings_changed()),
     }
+}
+
+/// Some errors of `change::replace` come after the file was changed, so the file decides.
+fn replace(path: &Path, original: &str, new: &str, warning: &mut Option<String>) -> Result<()> {
+    let Err(e) = change::replace(path, original, new, MAX_SETTINGS) else {
+        return Ok(());
+    };
+    if read_text(path).is_ok_and(|now| now == new) {
+        *warning = Some(e.message);
+        return Ok(());
+    }
+    Err(e)
 }
 
 fn try_file(
@@ -299,15 +339,7 @@ fn try_file(
     }
     write_journal(dir, journal)?;
     pause(&path);
-    match change::replace(&path, &original, &updated, MAX_SETTINGS) {
-        Ok(()) => {}
-        Err(e) if e.code == "conflict" => return Err(e),
-        Err(e) if e.code == "denied" || e.code == "limit" => return Err(e),
-        Err(e) => match read_text(&path) {
-            Ok(now) if sha(&now) == sha(&updated) => *warning = Some(e.message),
-            _ => return Err(e),
-        },
-    }
+    replace(&path, &original, &updated, warning)?;
     let written = read_text(&path)?;
     for slot in &change.slots {
         verify_after(slot, &written)?;
@@ -317,13 +349,13 @@ fn try_file(
 
 type PutBack = (Vec<String>, Vec<(String, String)>);
 
-fn undo_file(dir: &Path, rec: &FileRecord) -> Result<PutBack> {
+fn undo_file(dir: &Path, rec: &FileRecord, warning: &mut Option<String>) -> Result<PutBack> {
     let copy = read_text(&dir.join(&rec.copy))?;
     let path = PathBuf::from(&rec.path);
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match undo_file_once(&path, rec, &copy) {
+        match undo_file_once(&path, rec, &copy, warning) {
             Ok(result) => return Ok(result),
             Err(e) if e.code == "conflict" && attempts < 3 => continue,
             Err(e) if e.code == "conflict" => return Err(settings_changed()),
@@ -332,7 +364,12 @@ fn undo_file(dir: &Path, rec: &FileRecord) -> Result<PutBack> {
     }
 }
 
-fn undo_file_once(path: &Path, rec: &FileRecord, copy: &str) -> Result<PutBack> {
+fn undo_file_once(
+    path: &Path,
+    rec: &FileRecord,
+    copy: &str,
+    warning: &mut Option<String>,
+) -> Result<PutBack> {
     let mut restored = Vec::new();
     let mut left = Vec::new();
     let Some(current) = read_optional(path)? else {
@@ -348,7 +385,7 @@ fn undo_file_once(path: &Path, rec: &FileRecord, copy: &str) -> Result<PutBack> 
         return Ok((restored, left));
     }
     if digest == rec.after {
-        change::replace(path, &current, copy, MAX_SETTINGS)?;
+        replace(path, &current, copy, warning)?;
         for rec_slot in &rec.slots {
             for name in &rec_slot.removed {
                 if !restored.contains(name) {
@@ -367,7 +404,7 @@ fn undo_file_once(path: &Path, rec: &FileRecord, copy: &str) -> Result<PutBack> 
         let entry = rec_slot.entry.as_str();
         let now_entry = now.iter().find(|(n, _)| n == entry);
         let changed = match now_entry {
-            Some((_, raw)) => sha(raw.expose()) != rec_slot.entry_after,
+            Some((_, raw)) => sha(meaning(&kind, raw).expose()) != rec_slot.entry_after,
             None => false,
         };
         let mut remove: Vec<&str> = Vec::new();
@@ -404,13 +441,13 @@ fn undo_file_once(path: &Path, rec: &FileRecord, copy: &str) -> Result<PutBack> 
         }
     }
     if updated != current {
-        change::replace(path, &current, &updated, MAX_SETTINGS)?;
+        replace(path, &current, &updated, warning)?;
     }
     Ok((restored, left))
 }
 
-/// Changes every file or none. Returns the private folder.
-pub(super) fn apply(out: &Path, changes: Vec<FileChange>) -> Result<PathBuf> {
+/// Changes every file or none.
+pub(super) fn apply(out: &Path, changes: Vec<FileChange>) -> Result<Applied> {
     apply_with(out, changes, &mut |_| ())
 }
 
@@ -418,11 +455,10 @@ fn apply_with(
     out: &Path,
     changes: Vec<FileChange>,
     pause: &mut impl FnMut(&Path),
-) -> Result<PathBuf> {
+) -> Result<Applied> {
     if changes.is_empty() {
         return Err(Error::invalid("There is nothing to change"));
     }
-    fs::create_dir_all(out)?;
     let dir = new_folder(out)?;
     let mut journal = Journal {
         version: 1,
@@ -446,44 +482,44 @@ fn apply_with(
             if let Some(message) = &warning {
                 first.message = format!("{} {}", first.message, message);
             }
-            return rollback(&dir, &mut journal, first);
+            return Err(rollback(&dir, &mut journal, first));
         }
     }
     journal.state = State::Applied;
     write_journal(&dir, &journal)?;
-    Ok(dir)
+    Ok(Applied {
+        folder: dir,
+        warning,
+    })
 }
 
-fn rollback(dir: &Path, journal: &mut Journal, first: Error) -> Result<PathBuf> {
-    let mut failed = None;
+/// Puts the changed files back. Returns the error to report.
+fn rollback(dir: &Path, journal: &mut Journal, first: Error) -> Error {
     for rec in journal.files.iter().rev() {
-        if let Err(e) = undo_file(dir, rec) {
-            failed = Some((PathBuf::from(&rec.path), e));
-            break;
+        if let Err(e) = undo_file(dir, rec, &mut None) {
+            return Error::new(
+                e.code,
+                format!(
+                    "The switch stopped and could not put back {}. The private folder {} still holds what is needed to undo it. {}",
+                    rec.path,
+                    dir.display(),
+                    e.message
+                ),
+            );
         }
-    }
-    if let Some((path, e)) = failed {
-        return Err(Error::new(
-            e.code,
-            format!(
-                "The switch stopped and could not put back {}. The private folder {} still holds what is needed to undo it. {}",
-                path.display(),
-                dir.display(),
-                e.message
-            ),
-        ));
     }
     journal.state = State::Undone;
     let _ = write_journal(dir, journal);
-    Err(first)
+    first
 }
 
 /// Undoes the newest switch that is not undone. Returns `None` when there is none.
 pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
     let mut chosen = None;
     for (_, dir) in folders(out)?.into_iter().rev() {
-        let journal = load_journal(&dir)?;
-        if journal.state != State::Undone {
+        if let Some(journal) = load_journal(&dir)?
+            && journal.state != State::Undone
+        {
             chosen = Some((dir, journal));
             break;
         }
@@ -493,8 +529,9 @@ pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
     };
     let mut restored = Vec::new();
     let mut left = Vec::new();
+    let mut warning = None;
     for rec in &journal.files {
-        let (file_restored, file_left) = undo_file(&dir, rec)?;
+        let (file_restored, file_left) = undo_file(&dir, rec, &mut warning)?;
         for name in file_restored {
             if !restored.contains(&name) {
                 restored.push(name);
@@ -502,22 +539,17 @@ pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
         }
         left.extend(file_left);
     }
-    let mut exact = true;
-    for rec in &journal.files {
-        match read_text(&PathBuf::from(&rec.path)) {
-            Ok(text) if sha(&text) == rec.before => {}
-            _ => {
-                exact = false;
-                break;
-            }
-        }
-    }
+    let exact = journal
+        .files
+        .iter()
+        .all(|rec| read_text(Path::new(&rec.path)).is_ok_and(|text| sha(&text) == rec.before));
     journal.state = State::Undone;
     write_journal(&dir, &journal)?;
     Ok(Some(Undone {
         restored,
         left,
         exact,
+        warning,
     }))
 }
 
@@ -526,11 +558,10 @@ pub(super) fn unfinished(out: &Path) -> Result<Option<PathBuf>> {
     let mut newest_prepared = None;
     let mut newest_applied = None;
     for (n, dir) in folders(out)? {
-        let journal = load_journal(&dir)?;
-        match journal.state {
-            State::Prepared => newest_prepared = Some((n, dir)),
-            State::Applied => newest_applied = Some(n),
-            State::Undone => {}
+        match load_journal(&dir)?.map(|journal| journal.state) {
+            Some(State::Prepared) => newest_prepared = Some((n, dir)),
+            Some(State::Applied) => newest_applied = Some(n),
+            Some(State::Undone) | None => {}
         }
     }
     Ok(match newest_prepared {
@@ -616,7 +647,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
         let out = dir.path().join("private");
-        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
         assert!(folder.starts_with(&out));
         let text = fs::read_to_string(&claude).unwrap();
         assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
@@ -740,6 +771,55 @@ mod tests {
             fs::read(&codex).unwrap() == CODEX.as_bytes(),
             "codex differs"
         );
+    }
+
+    #[test]
+    fn a_client_may_save_in_its_own_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let relayout = |path: &Path| {
+            let text = fs::read_to_string(path).unwrap();
+            let saved = if path == claude {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                serde_json::to_string_pretty(&value).unwrap()
+            } else {
+                text.replace(" = ", "=")
+            };
+            fs::write(path, saved).unwrap();
+        };
+        let mut seen = Vec::new();
+        apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if !seen.contains(&path.to_path_buf()) {
+                seen.push(path.to_path_buf());
+                relayout(path);
+            }
+        })
+        .unwrap();
+        relayout(&claude);
+        relayout(&codex);
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.left.is_empty(), "nothing left");
+        let now = fs::read_to_string(&claude).unwrap();
+        let mut user = names(&Kind::ClaudeUser, &now);
+        user.sort();
+        assert_eq!(user, vec!["github", "linear"]);
+        assert_eq!(names(&Kind::ClaudeProject("P".into()), &now), vec!["pj"]);
+        let now = fs::read_to_string(&codex).unwrap();
+        assert_eq!(names(&Kind::Codex, &now), vec!["docs"]);
+    }
+
+    #[test]
+    fn a_folder_without_a_record_is_not_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        fs::create_dir_all(out.join("switch-1")).unwrap();
+        assert!(unfinished(&out).unwrap().is_none());
+        assert!(undo(&out).unwrap().is_none());
+        let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
+        assert!(folder.ends_with("switch-2"));
+        assert!(undo(&out).unwrap().unwrap().exact);
     }
 
     #[test]
@@ -958,7 +1038,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
         let out = dir.path().join("private");
-        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
         assert!(folder.join("journal.json").exists());
         assert!(folder.join("file-1").exists());
         assert!(folder.join("file-2").exists());
@@ -987,7 +1067,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
         let out = dir.path().join("private");
-        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
         for entry in fs::read_dir(&folder).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name();
