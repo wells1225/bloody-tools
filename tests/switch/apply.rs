@@ -14,9 +14,6 @@ fn peer_exe() -> String {
     env::current_exe().unwrap().to_str().unwrap().to_owned()
 }
 
-fn brisk_exe() -> String {
-    env::var("BRISK_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_brisk").into())
-}
 
 fn peer(name: &str, modes: &[&str]) -> Value {
     let mut args = vec!["--peer".to_owned(), name.to_owned()];
@@ -350,6 +347,12 @@ pub fn run() {
     a_deny_rule_for_one_tool_keeps_the_server();
     an_allow_rule_is_reported();
     settings_that_change_while_servers_start();
+    one_client_fails_the_other_is_put_back();
+    a_later_server_joins();
+    an_unfinished_switch_is_found_first();
+    undo_without_a_switch();
+    keys_only_where_they_belong();
+    help_points_to_switch();
 }
 
 fn without_yes_nothing_is_written() {
@@ -492,6 +495,256 @@ fn settings_that_change_while_servers_start() {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
             assert!(!name.starts_with("manifest-"), "{name}");
             assert!(!name.starts_with("catalog-"), "{name}");
+        }
+    }
+}
+
+fn one_client_fails_the_other_is_put_back() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.docs]\ncommand = {}\nargs = [\"--peer\", \"docs\", \"change-codex:docs\"]\n",
+            json!(peer_exe())
+        ),
+    );
+    let before = snapshot(&sandbox);
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(2), "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["changed"], false, "{report}");
+    let after = snapshot(&sandbox);
+    assert_eq!(after.0, before.0, "Claude file not put back");
+    let codex = codex(&sandbox);
+    assert_eq!(
+        codex["mcp_servers"]["docs"]["enabled"],
+        toml::Value::Boolean(true),
+        "{codex:?}"
+    );
+    assert!(
+        codex["mcp_servers"].get("brisk").is_none(),
+        "{codex:?}"
+    );
+    if let Ok(entries) = fs::read_dir(sandbox.path("Brisk")) {
+        for entry in entries {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            assert!(!name.starts_with("manifest-"), "{name}");
+            assert!(!name.starts_with("catalog-"), "{name}");
+        }
+    }
+}
+
+fn a_later_server_joins() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &["keys"])}}),
+    );
+    write_codex(&sandbox, "");
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let first_starts = events(&sandbox).matches("start github").count();
+    assert!(first_starts >= 1, "{}", events(&sandbox));
+
+    let mut settings = claude(&sandbox);
+    assert_eq!(keys(settings["mcpServers"].as_object().unwrap()), vec!["brisk"]);
+    settings["mcpServers"]["linear"] = peer("linear", &[]);
+    write_claude(&sandbox, &settings);
+    let before_second = fs::read(sandbox.path("claude/.claude.json")).unwrap();
+
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let user = place(&report, "Claude Code", "all projects");
+    assert_eq!(moved_names(user), vec!["linear".to_owned()], "{user}");
+    assert_eq!(
+        events(&sandbox).matches("start github").count(),
+        first_starts,
+        "{}",
+        events(&sandbox)
+    );
+    let catalog_path = user["catalog"].as_str().unwrap();
+    let catalog: Value = serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
+    assert!(catalog["servers"]["github"].is_object(), "{catalog}");
+    assert!(catalog["servers"]["linear"].is_object(), "{catalog}");
+    assert_eq!(
+        keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
+        vec!["brisk"]
+    );
+
+    let one = sandbox.run(&["switch", "--undo", "--json"], "");
+    let undone: Value = serde_json::from_slice(&one.stdout).unwrap();
+    assert!(one.status.success(), "{undone}");
+    assert_eq!(undone["exact"], true, "{undone}");
+    assert_eq!(fs::read(sandbox.path("claude/.claude.json")).unwrap(), before_second);
+    assert_eq!(
+        keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
+        vec!["brisk", "linear"]
+    );
+
+    let two = sandbox.run(&["switch", "--undo", "--json"], "");
+    let undone: Value = serde_json::from_slice(&two.stdout).unwrap();
+    assert!(two.status.success(), "{undone}");
+    assert_eq!(undone["changed"], true, "{undone}");
+    let after = claude(&sandbox);
+    assert!(after["mcpServers"]["github"].is_object(), "{after}");
+    assert!(after["mcpServers"]["linear"].is_object(), "{after}");
+    assert!(after["mcpServers"]["brisk"].is_null(), "{after}");
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+fn an_unfinished_switch_is_found_first() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    write_codex(&sandbox, "");
+    let before = snapshot(&sandbox);
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let folder = Path::new(report["undo"]["private_copy"].as_str().unwrap());
+    let copied = folder.parent().unwrap().join("switch-2");
+    copy_folder(folder, &copied);
+    let mut journal: Value =
+        serde_json::from_slice(&fs::read(copied.join("journal.json")).unwrap()).unwrap();
+    assert_eq!(journal["state"], "applied", "{journal}");
+    journal["state"] = json!("prepared");
+    fs::write(copied.join("journal.json"), journal.to_string()).unwrap();
+    let switched = snapshot(&sandbox);
+    let starts = events(&sandbox).matches("start github").count();
+
+    let list = sandbox.run(&["switch", "--json"], "");
+    assert!(list.status.success(), "{list:?}");
+    let report: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(report["unfinished"], true, "{report}");
+    assert_eq!(report["changed"], false, "{report}");
+    assert_eq!(snapshot(&sandbox), switched);
+
+    let put_back = sandbox.run(&["switch", "--yes", "--json"], "");
+    assert!(put_back.status.success(), "{put_back:?}");
+    let report: Value = serde_json::from_slice(&put_back.stdout).unwrap();
+    assert_eq!(report["changed"], true, "{report}");
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(snapshot(&sandbox), before);
+    assert_eq!(events(&sandbox).matches("start github").count(), starts);
+}
+
+fn undo_without_a_switch() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["switch", "--undo"], "");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("There is no switch to undo."), "{text}");
+    let json = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(json.status.success(), "{json:?}");
+    let value: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["changed"], false, "{value}");
+    assert_eq!(value["restored"], json!([]), "{value}");
+    assert_eq!(value["left"], json!([]), "{value}");
+    assert_eq!(value["exact"], true, "{value}");
+    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+}
+
+fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+fn keys_only_where_they_belong() {
+    let sandbox = Sandbox::new();
+    let mut github = peer("github", &["keys"]);
+    github["env"] = json!({"API_KEY": "SENTINEL-github"});
+    write_claude(&sandbox, &json!({"mcpServers": {"github": github}}));
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.docs]\ncommand = {}\nargs = [\"--peer\", \"docs\", \"keys\"]\nenv = {{ API_KEY = \"SENTINEL-docs\" }}\n",
+            json!(peer_exe())
+        ),
+    );
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let undo = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert!(undo.status.success(), "{undo:?}");
+
+    let allowed_settings = [
+        sandbox.path("claude/.claude.json"),
+        sandbox.path("codex/config.toml"),
+    ];
+    let mut files = Vec::new();
+    walk(sandbox.0.path(), &mut files);
+    for path in files {
+        if allowed_settings.iter().any(|allowed| allowed == &path) {
+            continue;
+        }
+        let private_copy = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .is_some_and(|name| name.to_string_lossy().starts_with("switch-"))
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("file-"));
+        if private_copy {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(8).any(|w| w == b"SENTINEL"),
+            "a key leaked into {}",
+            path.display()
+        );
+    }
+
+    let log = events(&sandbox);
+    let expected = [
+        format!("args {}", hash_hex("github\0keys")),
+        format!("args {}", hash_hex("docs\0keys")),
+    ];
+    let args_lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("args "))
+        .collect();
+    assert!(!args_lines.is_empty(), "{log}");
+    for line in args_lines {
+        assert!(expected.iter().any(|e| e == line), "{log}");
+    }
+}
+
+fn help_points_to_switch() {
+    let sandbox = Sandbox::new();
+    let top = sandbox.run(&["--help"], "");
+    assert!(top.status.success(), "{top:?}");
+    let text = String::from_utf8(top.stdout).unwrap();
+    assert!(text.contains("brisk setup"), "{text}");
+    assert!(text.contains("switch"), "{text}");
+    for args in [&["switch", "--help"][..], &["help", "switch"][..]] {
+        let output = sandbox.run(args, "");
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for word in ["--keep", "--only", "--yes", "--json", "--undo", "brisk switch"] {
+            assert!(text.contains(word), "{args:?}: {text}");
         }
     }
 }
