@@ -90,6 +90,9 @@ pub fn run() {
         }
     }
     let mut tools = vec![tool("echo", "Echo the input")];
+    if has("delete") {
+        tools.push(tool("delete_repo", "Delete a repository"));
+    }
     if has("bad-tool") {
         tools.push(tool("bad tool", "Bad name"));
     }
