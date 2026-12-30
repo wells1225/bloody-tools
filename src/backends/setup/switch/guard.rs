@@ -1165,6 +1165,17 @@ mod tests {
             ("allowed-tools: Read(**/*.md), mcp__linear__list", None),
             ("{matcher: 'mcp__.*', hooks: [{command: pre-check}]}", None),
             ("description: >\n  note (see mcp__other__tool", None),
+            (
+                "description: >\n  Search issues (see mcp__linear__list).",
+                None,
+            ),
+            (
+                "description: |\n  Search (mcp__linear__list, mcp__linear__get)",
+                None,
+            ),
+            ("allowed-tools: mcp__linear__list(*)", None),
+            ("description: >\n  **mcp__other__tool**", None),
+            ("when_to_use: Search (via mcp__other__tool)", None),
             ("tools: [Read, mcp__github__delete_repo]", Some("github")),
         ] {
             write(&file, &format!("---\n{lines}\n---\n"));

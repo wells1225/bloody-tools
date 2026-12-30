@@ -540,6 +540,9 @@ fn unrelated_agent_tools_allow_both_servers_to_move() {
         "tools: [Read, mcp__chrome-devtools__click]",
         "allowed-tools: Bash(*), mcp__linear__list",
         "allowed-tools: Read(**/*.md), mcp__linear__list",
+        "description: >\n  Search issues (see mcp__linear__list).",
+        "description: |\n  Search (mcp__linear__list, mcp__linear__get)",
+        "allowed-tools: mcp__linear__list(*)",
     ] {
         let sandbox = Sandbox::new();
         let settings = json!({"mcpServers": {
