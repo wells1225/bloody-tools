@@ -969,6 +969,48 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
         server["cwd"] = json!(link);
         denied(server);
     }
+    let alias = outside.path().join("alias");
+    if directory_link(f.0.path(), &alias) {
+        if linked {
+            let mut server = base();
+            server["args"] = json!([alias.join("link").join("linked.py")]);
+            denied(server);
+        }
+        let program = outside
+            .path()
+            .join(format!("peer{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(support::bin(), &program).unwrap();
+        let mut server = base();
+        server["command"] = json!(alias.join("link").join(program.file_name().unwrap()));
+        server["cwd"] = json!(outside.path());
+        let path = catalog(server);
+        let out = f.run(&["rpc", "--allow-write", "--catalog", &path], b"");
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Server demo: program"),
+            "{out:?}"
+        );
+    }
+    let dev = outside.path().join("dev");
+    std::fs::create_dir(&dev).unwrap();
+    if linked && directory_link(&f.0.path().join("link"), &dev.join("hop")) {
+        let mut server = base();
+        server["args"] = json!([dev.join("hop").join("linked.py")]);
+        denied(server);
+    }
+    let equals = f.0.path().join("x=1");
+    std::fs::create_dir(&equals).unwrap();
+    let equals_script = equals.join("s.js");
+    std::fs::write(&equals_script, "x").unwrap();
+    let mut server = base();
+    server["args"] = json!([equals_script]);
+    denied(server);
+    let mut server = base();
+    server["args"] = json!([format!("--file={}", equals_script.display())]);
+    denied(server);
+    let mut server = base();
+    server["args"] = json!(["server"]);
+    denied(server);
 
     let mut server = base();
     server["args"] = json!(["--local-timezone", "America/New_York"]);
@@ -982,6 +1024,20 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
     let path = catalog(server);
     let out = f.run(&["rpc", "--allow-write", "--catalog", &path], b"");
     assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let mut server = base();
+    server["command"] = json!(
+        outside
+            .path()
+            .join(format!("missing{}", std::env::consts::EXE_SUFFIX))
+    );
+    denied(server.clone());
+    let path = catalog(server);
+    let out = f.run(&["rpc", "--allow-write", "--catalog", &path], b"");
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Server demo: program"),
+        "{out:?}"
+    );
     let out = f.run(
         &["rpc", "--catalog", &path, "--trust-workspace-programs"],
         b"",
@@ -1006,6 +1062,24 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
     }
 }
 
+fn directory_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
 #[test]
 fn a_workspace_script_created_after_startup_is_rejected_before_the_call() {
     use std::io::{BufRead, BufReader, Write};
@@ -1013,7 +1087,7 @@ fn a_workspace_script_created_after_startup_is_rejected_before_the_call() {
     let f = Fixture::new();
     let outside = tempfile::tempdir().unwrap();
     let catalog = json!({"version":1,"servers":{"demo":{
-        "server_name":"example","command":support::bin(),"args":["late.py"],"allow":["organize"],
+        "server_name":"example","command":support::bin(),"args":["late"],"allow":["organize"],
         "tools":{"organize":{"name":"organize","inputSchema":{"type":"object"}}}}}});
     let path = outside.path().join("catalog.json");
     std::fs::write(&path, catalog.to_string()).unwrap();
@@ -1036,7 +1110,7 @@ fn a_workspace_script_created_after_startup_is_rejected_before_the_call() {
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
     assert!(line.contains("\"ok\":true"), "{line}");
-    std::fs::write(f.0.path().join("late.py"), "print(1)").unwrap();
+    std::fs::write(f.0.path().join("late.js"), "print(1)").unwrap();
     writeln!(input, "{{\"tool\":\"demo__organize\"}}").unwrap();
     input.flush().unwrap();
     line.clear();

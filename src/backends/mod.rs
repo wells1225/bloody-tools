@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::OsString,
     io::Write,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -514,6 +515,99 @@ fn same_location(left: &Path, right: &Path) -> bool {
     path_key(left) == path_key(right)
 }
 
+fn push_components(pending: &mut VecDeque<OsString>, path: &Path) {
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => pending.push_back(OsString::from("..")),
+            Component::Normal(name) => pending.push_back(name.to_os_string()),
+            Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+}
+
+/// Walks an absolute path one component at a time, following one link per hop, and reports
+/// whether any written or resolved location is inside the workspace root.
+fn absolute_in_root(root: &Path, path: &Path) -> Result<bool> {
+    let root = plain_path(root);
+    let path = plain_path(path);
+    if !path.is_absolute() {
+        return absolute_in_root(&root, &std::env::current_dir()?.join(&path));
+    }
+    let mut current = PathBuf::new();
+    let mut pending = VecDeque::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => current.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => pending.push_back(OsString::from("..")),
+            Component::Normal(name) => pending.push_back(name.to_os_string()),
+        }
+    }
+    let mut hops = 0usize;
+    while let Some(segment) = pending.pop_front() {
+        if segment == ".." {
+            current.pop();
+            if within(&plain_path(&current), &root) {
+                return Ok(true);
+            }
+            continue;
+        }
+        if segment == "." {
+            continue;
+        }
+        let candidate = current.join(&segment);
+        if within(&plain_path(&candidate), &root) {
+            return Ok(true);
+        }
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if crate::workspace::is_link(&meta) => {
+                hops += 1;
+                if hops > 64 {
+                    return Ok(true);
+                }
+                let target = std::fs::read_link(&candidate)?;
+                if target.is_absolute() {
+                    let target = plain_path(&target);
+                    if within(&target, &root) {
+                        return Ok(true);
+                    }
+                    let mut rest = VecDeque::new();
+                    push_components(&mut rest, &target);
+                    rest.extend(pending);
+                    pending = rest;
+                    current = PathBuf::new();
+                    for part in target.components() {
+                        if matches!(part, Component::Prefix(_) | Component::RootDir) {
+                            current.push(part.as_os_str());
+                        } else {
+                            break;
+                        }
+                    }
+                } else if part_starts_root(&target) {
+                    return Ok(true);
+                } else {
+                    let mut rest = VecDeque::new();
+                    push_components(&mut rest, &target);
+                    rest.extend(pending);
+                    pending = rest;
+                }
+            }
+            _ => {
+                current = candidate;
+            }
+        }
+    }
+    Ok(within(&plain_path(&current), &root))
+}
+
+fn part_starts_root(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    )
+}
+
 fn file_url_path(value: &str) -> Option<PathBuf> {
     if !value
         .get(..5)
@@ -554,75 +648,145 @@ fn arg_denied(what: &str) -> Error {
     ))
 }
 
+fn arg_ambiguous(what: &str) -> Error {
+    Error::denied(format!(
+        "{what} uses a drive- or root-relative path. Use an absolute path outside the workspace, or start the session with --trust-workspace-programs."
+    ))
+}
+
+fn outside_denied(what: &str, flag: &str) -> Error {
+    Error::denied(format!(
+        "{what} is inside the workspace. Keep it outside, or start the session with {flag}."
+    ))
+}
+
 fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()> {
-    if within(&absolute_path(path)?, root) || within(&plain_path(&path.canonicalize()?), root) {
-        return Err(Error::denied(format!(
-            "{what} is inside the workspace. Keep it outside, or start the session with {flag}."
-        )));
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    if absolute_in_root(root, &absolute).map_err(|error| {
+        Error::denied(format!(
+            "{what} cannot be resolved: {}. Check the path, or start the session with {flag}.",
+            error.message
+        ))
+    })? {
+        return Err(outside_denied(what, flag));
+    }
+    let canonical = path.canonicalize().map_err(|error| {
+        Error::denied(format!(
+            "{what} cannot be resolved: {error}. Check the path, or start the session with {flag}."
+        ))
+    })?;
+    if within(&plain_path(&canonical), root) {
+        return Err(outside_denied(what, flag));
     }
     Ok(())
 }
 
 fn check_absolute_arg(root: &Path, path: &Path, what: &str) -> Result<()> {
-    if within(&absolute_path(path)?, root) {
-        return Err(arg_denied(what));
-    }
-    if let Some(found) = path
-        .ancestors()
-        .find(|p| p.exists() || p.symlink_metadata().is_ok())
-        && within(&plain_path(&found.canonicalize()?), root)
-    {
+    if absolute_in_root(root, path).map_err(|_| arg_denied(what))? {
         return Err(arg_denied(what));
     }
     Ok(())
 }
 
+fn has_stem_entry(parent: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let target = if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_owned()
+    };
+    for entry in entries.flatten() {
+        let text = entry.file_name().to_string_lossy().into_owned();
+        let text = if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        };
+        if text.len() > target.len()
+            && text.starts_with(&target)
+            && text.as_bytes()[target.len()] == b'.'
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Result<()> {
-    let v = if value
+    let mut candidates: Vec<&str> = Vec::new();
+    if value.starts_with('-') {
+        if let Some((_, rhs)) = value.split_once('=') {
+            candidates.push(rhs);
+        }
+    } else {
+        candidates.push(value);
+        if let Some((_, rhs)) = value.split_once('=') {
+            candidates.push(rhs);
+        }
+    }
+    for candidate in candidates {
+        check_one_arg(root, cwd, candidate, what)?;
+    }
+    Ok(())
+}
+
+fn check_one_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Result<()> {
+    if value.is_empty() || value.starts_with('-') {
+        return Ok(());
+    }
+    if value
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
     {
-        value
-    } else {
-        value.split_once('=').map_or(value, |(_, arg)| arg)
-    };
-    if v.is_empty() || v.starts_with('-') {
-        return Ok(());
-    }
-    if v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
-        let Some(path) = file_url_path(v) else {
+        let Some(path) = file_url_path(value) else {
             return Err(arg_denied(what));
         };
         return check_absolute_arg(root, &path, what);
     }
-    let path = Path::new(v);
+    let path = Path::new(value);
     if path.is_absolute() {
         return check_absolute_arg(root, path, what);
     }
     if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
-        return Err(arg_denied(what));
+        return Err(arg_ambiguous(what));
     }
     if let Some(cwd) = cwd {
         let joined = cwd.join(path);
-        if within(&absolute_path(&joined)?, root) {
+        if absolute_in_root(root, &joined).map_err(|_| arg_denied(what))? {
             return Err(arg_denied(what));
-        }
-        if let Some(found) = joined
-            .ancestors()
-            .find(|p| p.exists() || p.symlink_metadata().is_ok())
-        {
-            check_outside(root, found, what, "--trust-workspace-programs")?;
         }
         return Ok(());
     }
     if matches!(path.components().next(), Some(Component::CurDir)) {
         return Err(arg_denied(what));
     }
-    let resolved = normalize_path(&plain_path(&root.join(path)));
-    if within(&resolved, root) {
+    let mut seen_normal = false;
+    for part in path.components() {
+        match part {
+            Component::Normal(_) => seen_normal = true,
+            Component::ParentDir if seen_normal => return Err(arg_denied(what)),
+            _ => {}
+        }
+    }
+    let resolved = root.join(path);
+    let normalized = normalize_path(&plain_path(&resolved));
+    if within(&normalized, root) {
+        let stem = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| has_stem_entry(normalized.parent().unwrap_or(root), name));
         if resolved.exists()
             || resolved.symlink_metadata().is_ok()
-            || resolved
+            || normalized.exists()
+            || normalized.symlink_metadata().is_ok()
+            || stem
+            || normalized
                 .ancestors()
                 .skip(1)
                 .take_while(|p| !same_location(p, root))
@@ -632,15 +796,11 @@ fn check_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Result
         }
         return Ok(());
     }
-    if let Some(found) = resolved
-        .ancestors()
-        .find(|p| p.exists() || p.symlink_metadata().is_ok())
-    {
-        check_outside(root, found, what, "--trust-workspace-programs")?;
+    if absolute_in_root(root, &normalized).map_err(|_| arg_denied(what))? {
+        return Err(arg_denied(what));
     }
     Ok(())
 }
-
 pub(crate) fn check_catalog_root(root: &Path, catalog: &Path) -> Result<()> {
     let root = plain_path(root);
     if within(&absolute_path(catalog)?, &root)

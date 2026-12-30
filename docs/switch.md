@@ -45,9 +45,9 @@ Servers used everywhere go into an entry named `brisk` in Claude Code and in Cod
 - `--only claude` or `--only codex` handles one client only.
 - `--yes` answers yes without asking, for scripts.
 - `--json` prints the plan and result as JSON.
-- `--out DIR` keeps Brisk's lists and the private copy in that folder. Use the same `--out DIR` with `--undo`. The undo command that Brisk prints includes it.
+- `--out DIR` keeps Brisk's lists and the private copy in that folder. Use the same `--out DIR` with `--undo`. The undo command that Brisk prints includes it. If the workspace is your home folder, choose an output folder outside it; sessions refuse a catalog inside the workspace.
 
-Use `--root DIR` to choose the project. The switch command rejects `--catalog`, `--blood`, `--browser`, `--full` and the `--allow-*` flags. It does not grant extra permissions to the new entry.
+Use `--root DIR` to choose the project. The switch command rejects `--catalog`, `--blood`, `--browser`, `--full`, `--trust-workspace-programs` and the `--allow-*` flags. It does not grant extra permissions to the new entry.
 
 The exit code is 0 when everything you agreed to worked, even if some servers stay. It is 2 when a step after your yes failed.
 
@@ -76,7 +76,7 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
 | You passed `--keep` for it. | Run `brisk switch` without `--keep` for that server. |
 | It did not start, or its list of tools could not be read, when Brisk tried. | Check the server's command and run `brisk switch` again. |
-| Its program, compile cache, working directory, or script argument is inside the workspace. Sessions refuse or disable such servers unless started with `--trust-workspace-programs`. | Move the program and scripts outside the workspace, or start the session with `--trust-workspace-programs`. |
+| Its program, compile cache, working directory, or any argument that points into the workspace is inside it. Sessions refuse or disable such servers unless started with `--trust-workspace-programs`. | Move the program and scripts outside the workspace, or start the session with `--trust-workspace-programs`. |
 | It started but has no tools. | Leave it where it is. |
 
 A whole client stays as it is, shown before the question while the other client can still move, when:
