@@ -449,16 +449,22 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         },
         o.blood.as_deref(),
     )?;
-    if name == "setup" {
+    if name == "setup" || name == "switch" {
         if o.catalog.is_some() {
-            return Err(Error::invalid("Setup does not use --catalog"));
+            return Err(Error::invalid(format!(
+                "brisk {name} does not use --catalog"
+            )));
         }
         let connection = backends::setup::Connection {
             root: o.root.as_ref().map(|_| ws.root.as_path()),
             blood: o.blood.as_deref(),
             browser: &o.browser,
         };
-        return backends::setup::run(words, &ws.root, connection, o.json, w);
+        return if name == "setup" {
+            backends::setup::run(words, &ws.root, connection, o.json, w)
+        } else {
+            backends::setup::switch::run(words, &ws.root, connection, o.json, w)
+        };
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {

@@ -19,6 +19,7 @@ sha2 = "0.10"
 similar = { version = "2.7", default-features = false, features = ["text"] }
 tempfile = "3.14"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -56,4 +57,9 @@ harness = false
 [[test]]
 name = "setup"
 path = "tests/setup.rs"
+harness = false
+
+[[test]]
+name = "switch"
+path = "tests/switch.rs"
 harness = false

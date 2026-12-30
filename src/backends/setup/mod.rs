@@ -3,6 +3,7 @@ mod choose;
 mod launch;
 mod output;
 mod sources;
+pub(crate) mod switch;
 
 pub(crate) use output::shell_command;
 

@@ -2,6 +2,8 @@ mod client;
 #[cfg(windows)]
 mod console;
 mod gateway;
+#[allow(dead_code)]
+mod hidden;
 mod packed;
 mod schema;
 pub(crate) mod setup;
