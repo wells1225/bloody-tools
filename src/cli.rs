@@ -27,11 +27,12 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk browse URL                   Render a trusted page with Blood Browser
        brisk --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
        brisk --browser FILE browse URL    Use a specific absolute browser path
+       brisk --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
        brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).
 Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
-Sessions reject catalogs, backend and Blood programs, and the browser inside the workspace unless --trust-workspace-programs is set without --allow-write.
+Sessions reject catalogs and external programs inside the workspace unless --trust-workspace-programs is set without --allow-write.
 Send {\"tool\":\"help\"} to call or rpc for enabled tools and {\"tool\":\"help\",\"args\":{\"name\":\"read\"}} for a schema.
 Run brisk help grep or brisk help read for examples.";
 
@@ -40,6 +41,7 @@ struct Options {
     root: Option<PathBuf>,
     catalog: Option<PathBuf>,
     browser: crate::blood::Browser,
+    firecrawl: Option<PathBuf>,
     blood: Option<PathBuf>,
     json: bool,
     help: bool,
@@ -80,7 +82,11 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                 o.words.push(s);
                 o.words.extend(it.next());
             }
-            _ if matches!(name, "--root" | "--catalog" | "--browser" | "--blood") => {
+            _ if matches!(
+                name,
+                "--root" | "--catalog" | "--browser" | "--blood" | "--firecrawl"
+            ) =>
+            {
                 let path = inline
                     .map(str::to_owned)
                     .or_else(|| it.next())
@@ -93,6 +99,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                 let slot = match name {
                     "--root" => &mut o.root,
                     "--blood" => &mut o.blood,
+                    "--firecrawl" => &mut o.firecrawl,
                     _ => &mut o.catalog,
                 };
                 if slot.is_some() {
@@ -195,7 +202,11 @@ fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
 }
 
 fn example(tool: &Tool) -> String {
-    let mut out = format!("brisk {}", tool.name);
+    let mut out = if tool.access == Access::Firecrawl {
+        format!("brisk --firecrawl FILE {}", tool.name)
+    } else {
+        format!("brisk {}", tool.name)
+    };
     let args = tool.example();
     for (index, field) in tool.fields.iter().enumerate() {
         let Some(value) = args.get(field.name) else {
@@ -250,6 +261,10 @@ fn help(
             match t.access {
                 Access::Read => (),
                 Access::Blood => writeln!(w, "\nUses bundled tools or --blood DIR.")?,
+                Access::Firecrawl => writeln!(
+                    w,
+                    "\nRequires --firecrawl FILE at startup. Use the absolute path to a trusted fcb executable."
+                )?,
                 Access::Browser => writeln!(
                     w,
                     "\nSessions require --allow-browser or --browser FILE. Trusted pages only."
@@ -327,6 +342,20 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
     let v = &r.data;
     match name {
         "csv" | "sort" if v.is_string() => write!(w, "{}", v.as_str().unwrap())?,
+        "scrape" => {
+            let status = &v["metadata"]["statusCode"];
+            if v["blocked"] == true {
+                eprintln!("brisk: the site blocked the request (HTTP {status})");
+            } else {
+                if status.as_u64().is_some_and(|code| code >= 400) {
+                    eprintln!("brisk: the site returned HTTP {status}");
+                }
+                if let Some(warning) = v["warning"].as_str() {
+                    eprintln!("brisk: scrape warning: {warning:?}");
+                }
+            }
+            write!(w, "{}", v["markdown"].as_str().unwrap())?;
+        }
         "browse" if v["content"].is_string() => {
             let content = v["content"].as_str().unwrap();
             write!(w, "{content}")?;
@@ -424,6 +453,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(0);
     }
+    if matches!(name, "switch" | "setup") && !o.help && o.firecrawl.is_some() {
+        return Err(Error::invalid(format!(
+            "brisk {name} does not use --firecrawl"
+        )));
+    }
     if name == "switch" && !o.help {
         let unsupported = [
             (o.catalog.is_some(), "--catalog"),
@@ -501,6 +535,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             &o.browser
         },
         o.blood.as_deref(),
+        o.firecrawl.as_deref(),
     )?;
     if name == "switch" {
         return backends::setup::switch::run(words, &ws.root, o.json, w);

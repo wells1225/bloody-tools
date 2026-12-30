@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub(crate) const MAX_HTML: usize = 12 * 1024;
 const MAX_OUTPUT: usize = MAX_FRAME - 4096;
 
-fn validate_url(url: &str) -> Result<()> {
+pub(crate) fn validate_url(url: &str) -> Result<()> {
     let invalid = || Error::invalid("Use a trusted http:// or https:// URL without credentials");
     if url.len() > 4096
         || url.contains('\\')

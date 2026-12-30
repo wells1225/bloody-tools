@@ -83,8 +83,11 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
             &format!("brisk_{}", t.name),
             t.about,
             t.schema(),
-            !matches!(t.access, Access::Change | Access::Browser),
-            matches!(t.access, Access::Git | Access::Browser),
+            !matches!(
+                t.access,
+                Access::Change | Access::Browser | Access::Firecrawl
+            ),
+            matches!(t.access, Access::Git | Access::Browser | Access::Firecrawl),
         ));
     }
     result.extend(ws.backends.tools());

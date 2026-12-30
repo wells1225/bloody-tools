@@ -1,6 +1,6 @@
 # Command reference
 
-Run `brisk help NAME` for parameters and an example. Add `--json` for the machine-readable schema and types. Both `--root DIR` and `--root=DIR` work. The same applies to `--catalog`, `--blood`, and `--browser`. Put `--` before positional text that looks like an option.
+Run `brisk help NAME` for parameters and an example. Add `--json` for the machine-readable schema and types. Both `--root DIR` and `--root=DIR` work. The same applies to `--catalog`, `--blood`, `--browser`, and `--firecrawl`. Put `--` before positional text that looks like an option.
 
 Use [`brisk setup`](setup.md) to print connection commands without editing client settings. Use [`brisk switch`](switch.md) to move existing Claude Code or Codex servers after confirmation. Both commands run only on the CLI.
 
@@ -21,6 +21,7 @@ With `--json`, a search returns an object with `note` and `tools`. Run `brisk to
 | `wc`, `sha256sum` | `count`, `hash` | Count text or calculate a digest. |
 | `df`, `free` | `health` | Inspect disk space and CPU count. Linux and Windows also report memory. |
 | `headless`, `browser`, `blood-browser`, `screenshot` | `browse` | Render a trusted page with Blood Browser. |
+| `fcb`, `firecrawl` | `scrape` | Extract Markdown, links, and metadata from a public page. |
 | `ps`, `htop`, `Get-Process` | `top` | Rank processes by resident memory on Linux and Windows. |
 
 ## Workspace reads
@@ -141,6 +142,10 @@ brisk top worker --limit 3
 ## Headless browser
 
 Use `brisk browse URL` or supply literal HTML with `--html` or `--stdin`. For agent sessions, opt in with `--allow-browser` or select an absolute path with `--browser FILE`. See [Blood Browser setup and page options](browser.md) for the trust boundary, supported output formats, and MCP examples.
+
+## Public page scraping
+
+Use `brisk --firecrawl FILE scrape URL` with the absolute path to a separate Firecrawl Blood executable. Add `--json` for links, metadata, and warnings. See [Scrape a public page](scrape.md) for the network restrictions and agent setup.
 
 ## Limits and exit codes
 
