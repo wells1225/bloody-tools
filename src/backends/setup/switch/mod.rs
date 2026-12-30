@@ -7,7 +7,7 @@ mod json_text;
 mod places;
 mod toml_text;
 
-use super::{Connection, choose, clean, output};
+use super::{choose, clean, output};
 use crate::{Error, Result, backends::hidden::Hidden};
 use places::{Client, Kind, Place, State};
 use serde_json::{Value, json};
@@ -330,13 +330,7 @@ fn undo_command(out: Option<&Path>) -> Result<String> {
     Ok(command)
 }
 
-pub(crate) fn run(
-    words: &[String],
-    root: &Path,
-    _connection: Connection<'_>,
-    json: bool,
-    w: &mut impl Write,
-) -> Result<u8> {
+pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
     let opts = Options::parse(words)?;
     let out = output::destination(opts.out.clone(), root)?;
     if opts.undo {

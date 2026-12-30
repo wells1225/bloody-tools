@@ -709,7 +709,10 @@ fn load_claude(selection: &mut Selection, root: &Path, out: &Path, keep: &BTreeS
     let block = file_problem.or_else(|| {
         (info.matching.len() > 1).then(|| "two project entries match this folder".into())
     });
-    selection.project_servers_elsewhere = !info.project_servers.is_empty();
+    selection.project_servers_elsewhere = info
+        .project_servers
+        .iter()
+        .any(|name| name != "brisk-project");
     for key in info.matching {
         let kind = Kind::ClaudeProject(key);
         let entries = super::entries(&kind, &text);

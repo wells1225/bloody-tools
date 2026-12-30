@@ -47,6 +47,8 @@ Servers used everywhere go into an entry named `brisk` in Claude Code and in Cod
 - `--json` prints the plan and result as JSON.
 - `--out DIR` keeps Brisk's lists and the private copy in that folder. Use the same `--out DIR` with `--undo`. The undo command that Brisk prints includes it.
 
+Use `--root DIR` to choose the project. The switch command rejects `--catalog`, `--blood`, `--browser`, `--full` and the `--allow-*` flags. It does not grant extra permissions to the new entry.
+
 The exit code is 0 when everything you agreed to worked, even if some servers stay. It is 2 when a step after your yes failed.
 
 With no terminal and no `--yes`, Brisk shows the plan and changes nothing. The command exists only on the command line, never for an agent through MCP or JSON lines.
@@ -83,7 +85,7 @@ A whole client stays as it is, shown before the question while the other client 
 | Its settings cannot be read or changed safely. | Brisk prints the setup steps instead. |
 | Company-managed settings are present, or your own settings limit which servers may run. | Leave the client as it is. |
 | Brisk is turned off there: its entry in Codex, or `brisk` in `disabledMcpServers` of a project. | Turn it on first. |
-| Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
+| Its Brisk entry uses a flag other than `--catalog`, such as `--root`, `--allow-write` or `--full`. | Leave the client as it is if you need that flag. |
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
 | Its Brisk entry uses a catalog that `brisk setup` or `brisk switch` did not write. | Point the entry at a catalog that one of them wrote, or leave it as it is. |
 | Some project has its own entry named `brisk`, in Claude Code's settings, its `.mcp.json` or its Codex settings. One would hide the other there. | Remove that project's `brisk` entry if you want the all-projects servers to move. |

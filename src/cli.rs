@@ -410,6 +410,26 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(0);
     }
+    if name == "switch" && !o.help {
+        let unsupported = [
+            (o.catalog.is_some(), "--catalog"),
+            (o.permissions.write, "--allow-write"),
+            (o.permissions.git, "--allow-git"),
+            (o.permissions.system, "--allow-system"),
+            (o.blood.is_some(), "--blood"),
+            (
+                matches!(o.browser, crate::blood::Browser::Bundled),
+                "--allow-browser",
+            ),
+            (
+                matches!(o.browser, crate::blood::Browser::File(_)),
+                "--browser",
+            ),
+        ];
+        if let Some((_, flag)) = unsupported.iter().find(|(set, _)| *set) {
+            return Err(Error::invalid(format!("brisk switch does not use {flag}")));
+        }
+    }
     let backends = Backends::load(o.catalog.as_deref())?;
     if (name == "setup" && o.help)
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
@@ -456,22 +476,19 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         },
         o.blood.as_deref(),
     )?;
-    if name == "setup" || name == "switch" {
+    if name == "switch" {
+        return backends::setup::switch::run(words, &ws.root, o.json, w);
+    }
+    if name == "setup" {
         if o.catalog.is_some() {
-            return Err(Error::invalid(format!(
-                "brisk {name} does not use --catalog"
-            )));
+            return Err(Error::invalid("brisk setup does not use --catalog"));
         }
         let connection = backends::setup::Connection {
             root: o.root.as_ref().map(|_| ws.root.as_path()),
             blood: o.blood.as_deref(),
             browser: &o.browser,
         };
-        return if name == "setup" {
-            backends::setup::run(words, &ws.root, connection, o.json, w)
-        } else {
-            backends::setup::switch::run(words, &ws.root, connection, o.json, w)
-        };
+        return backends::setup::run(words, &ws.root, connection, o.json, w);
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {
