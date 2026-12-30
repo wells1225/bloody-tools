@@ -434,15 +434,32 @@ fn styled_inner(
     }
 }
 
+fn verify(result: &str, at: &At<'_>, expected: &[(String, String)]) -> Result<(), &'static str> {
+    let got = entries(result, at)?;
+    if got.len() != expected.len() {
+        return Err("the change did not come out as planned");
+    }
+    for ((name, value), (expected_name, expected_value)) in got.iter().zip(expected.iter()) {
+        if name != expected_name || value.expose() != expected_value {
+            return Err("the change did not come out as planned");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &'static str> {
     let root = read_root(text)?;
     let located = locate(text, at, &root)?;
     if edit.remove.is_empty() && edit.put.is_empty() {
         return Ok(text.to_string());
     }
-    match located {
+    let (result, expected) = match located {
         Located::Found { object, key_depth } => {
             let entries = build_final(text, &object.fields, edit)?;
+            let expected: Vec<(String, String)> = entries
+                .iter()
+                .map(|entry| (entry.name.clone(), entry.value.clone()))
+                .collect();
             let replacement = if entries.is_empty() {
                 String::new()
             } else if object.fields.is_empty() {
@@ -465,17 +482,22 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
                 }
                 format!("{lead}{}{trail}", pieces.join(&separator))
             };
-            Ok(splice(text, object.open + 1, object.close, &replacement))
+            let result = splice(text, object.open + 1, object.close, &replacement);
+            (result, expected)
         }
         Located::Missing { parent, key_depth } => {
             let entries = build_final(text, &[], edit)?;
             if entries.is_empty() {
                 return Ok(text.to_string());
             }
+            let expected: Vec<(String, String)> = entries
+                .iter()
+                .map(|entry| (entry.name.clone(), entry.value.clone()))
+                .collect();
             let style = file_style(text, &root);
             let inner = styled_inner(&style, key_depth, &entries)?;
             let value_text = format!("{{{inner}}}");
-            if let Some(first) = parent.fields.first() {
+            let result = if let Some(first) = parent.fields.first() {
                 let last = parent.fields.last().ok_or("the file is not valid JSON")?;
                 let parent_colon = &text[first.key_end..first.value_start];
                 let new_field = format!("\"mcpServers\"{parent_colon}{value_text}");
@@ -492,7 +514,7 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
                     new_field,
                     &text[last.value_end..parent.close]
                 );
-                Ok(splice(text, parent.open + 1, parent.close, &replacement))
+                splice(text, parent.open + 1, parent.close, &replacement)
             } else {
                 let new_field = format!("\"mcpServers\"{}{value_text}", style.colon);
                 let replacement = if style.single_line {
@@ -505,18 +527,20 @@ pub(super) fn edit(text: &str, at: &At<'_>, edit: &Edit<'_>) -> Result<String, &
                         style.eol, key_indent, new_field, style.eol, close_indent
                     )
                 };
-                Ok(splice(text, parent.open + 1, parent.close, &replacement))
-            }
+                splice(text, parent.open + 1, parent.close, &replacement)
+            };
+            (result, expected)
         }
         Located::NoProject => {
             let entries = build_final(text, &[], edit)?;
             if entries.is_empty() {
-                Ok(text.to_string())
-            } else {
-                Err("the project is not in the file")
+                return Ok(text.to_string());
             }
+            return Err("the project is not in the file");
         }
-    }
+    };
+    verify(&result, at, &expected)?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -719,5 +743,159 @@ mod tests {
         let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"brisk\": {\"command\":\"x\"}\n      }\n    }\n  }\n}\n";
         let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
+    }
+
+    #[test]
+    fn edits_the_right_project() {
+        let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p1one\"},\n        \"two\": {\"command\":\"p1two\"}\n      }\n    },\n    \"C:\\\\other\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p2one\"},\n        \"two\": {\"command\":\"p2two\"}\n      }\n    }\n  },\n  \"mcpServers\": {\n    \"one\": {\"command\":\"topone\"},\n    \"two\": {\"command\":\"toptwo\"}\n  },\n  \"z\": 1\n}\n";
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"two\": {\"command\":\"p1two\"},\n        \"brisk\": {\"command\":\"p1x\"}\n      }\n    },\n    \"C:\\\\other\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p2one\"},\n        \"two\": {\"command\":\"p2two\"}\n      }\n    }\n  },\n  \"mcpServers\": {\n    \"one\": {\"command\":\"topone\"},\n    \"two\": {\"command\":\"toptwo\"}\n  },\n  \"z\": 1\n}\n";
+        let brisk = hidden("{\"command\":\"p1x\"}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let at = At::Project("C:\\work");
+        let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+        let listed = entries(&result, &at).unwrap_or_else(|err| panic!("{err}"));
+        let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["two", "brisk"]);
+        let other =
+            entries(&result, &At::Project("C:\\other")).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(other[0].1.expose(), "{\"command\":\"p2one\"}");
+        assert_eq!(other[1].1.expose(), "{\"command\":\"p2two\"}");
+        let top = entries(&result, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(top[0].1.expose(), "{\"command\":\"topone\"}");
+        assert_eq!(top[1].1.expose(), "{\"command\":\"toptwo\"}");
+    }
+
+    #[test]
+    fn a_value_that_mentions_mcp_servers_is_left_alone() {
+        let before = "{\n  \"note\": \"mcpServers is just text here\",\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\",\"args\":[\"--server\",\"mcpServers\"]},\n    \"two\": {\"command\":\"b\"}\n  },\n  \"deep\": {\"mcpServers\": {\"inside\": 1}}\n}\n";
+        let after = "{\n  \"note\": \"mcpServers is just text here\",\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"brisk\": {\"command\":\"x\",\"args\":[\"mcpServers\"]}\n  },\n  \"deep\": {\"mcpServers\": {\"inside\": 1}}\n}\n";
+        let brisk = hidden("{\"command\":\"x\",\"args\":[\"mcpServers\"]}");
+        let change = Edit {
+            remove: vec!["one"],
+            put: vec![("brisk", &brisk)],
+        };
+        let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after);
+    }
+
+    #[test]
+    fn refuses_the_same_name_twice() {
+        let no_change = Edit {
+            remove: vec![],
+            put: vec![],
+        };
+        let twice = "{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"a\":{\"command\":\"y\"}}}";
+        assert_eq!(
+            entries(twice, &At::Top).err(),
+            Some("the same server name appears twice")
+        );
+        assert_eq!(
+            edit(twice, &At::Top, &no_change).err(),
+            Some("the same server name appears twice")
+        );
+        let escaped =
+            "{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"\\u0061\":{\"command\":\"y\"}}}";
+        assert_eq!(
+            entries(escaped, &At::Top).err(),
+            Some("the same server name appears twice")
+        );
+        assert_eq!(
+            edit(escaped, &At::Top, &no_change).err(),
+            Some("the same server name appears twice")
+        );
+        let two_blocks = "{\"mcpServers\":{},\"mcpServers\":{}}";
+        assert!(entries(two_blocks, &At::Top).err().is_some());
+        let two_projects = "{\"projects\":{},\"projects\":{}}";
+        assert!(entries(two_projects, &At::Project("p")).err().is_some());
+        let same_project = "{\"projects\":{\"p\":{},\"p\":{}}}";
+        assert!(entries(same_project, &At::Project("p")).err().is_some());
+    }
+
+    #[test]
+    fn broken_files_are_errors() {
+        let brisk = hidden("{\"command\":\"x\"}");
+        let change = Edit {
+            remove: vec![],
+            put: vec![("brisk", &brisk)],
+        };
+        assert!(entries("", &At::Top).err().is_some());
+        assert!(edit("", &At::Top, &change).err().is_some());
+        assert!(entries("[]", &At::Top).err().is_some());
+        assert!(edit("[]", &At::Top, &change).err().is_some());
+        let sample = "{\"mcpServers\":{\"a\":{\"command\":\"x\"}},\"z\":1}";
+        for len in 0..sample.len() {
+            let cut = &sample[..len];
+            assert!(entries(cut, &At::Top).err().is_some(), "entries at {len}");
+            assert!(
+                edit(cut, &At::Top, &change).err().is_some(),
+                "edit at {len}"
+            );
+        }
+        for bad in [
+            "{\"mcpServers\":5}",
+            "{\"mcpServers\":null}",
+            "{\"mcpServers\":[]}",
+        ] {
+            assert!(entries(bad, &At::Top).err().is_some());
+            assert!(edit(bad, &At::Top, &change).err().is_some());
+        }
+        let project_bad = "{\"projects\":{\"p\":{\"mcpServers\":5}}}";
+        assert!(entries(project_bad, &At::Project("p")).err().is_some());
+        assert!(
+            edit(project_bad, &At::Project("p"), &change)
+                .err()
+                .is_some()
+        );
+        let remove_missing = Edit {
+            remove: vec!["missing"],
+            put: vec![],
+        };
+        let good = "{\"mcpServers\":{\"a\":{}}}";
+        assert_eq!(
+            edit(good, &At::Top, &remove_missing).err(),
+            Some("a server to remove is not in the file")
+        );
+    }
+
+    #[test]
+    fn there_and_back() {
+        let before = "{\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"},\n    \"three\": {\"command\":\"c\"}\n  }\n}\n";
+        let after_one = "{\n  \"mcpServers\": {\n    \"three\": {\"command\":\"c\"},\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let after_two = "{\n  \"mcpServers\": {\n    \"three\": {\"command\":\"c\"},\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  }\n}\n";
+        let one = hidden("{\"command\":\"a\"}");
+        let two = hidden("{\"command\":\"b\"}");
+        let brisk = hidden("{\"command\":\"x\"}");
+        let there = Edit {
+            remove: vec!["one", "two"],
+            put: vec![("brisk", &brisk)],
+        };
+        let middle = edit(before, &At::Top, &there).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(middle, after_one);
+        let listed = entries(&middle, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["three", "brisk"]);
+        let back = Edit {
+            remove: vec!["brisk"],
+            put: vec![("one", &one), ("two", &two)],
+        };
+        let result = edit(&middle, &At::Top, &back).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(result, after_two);
+        let original = entries(before, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        let returned = entries(&result, &At::Top).unwrap_or_else(|err| panic!("{err}"));
+        let mut original_set: Vec<(String, String)> = original
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose().to_string()))
+            .collect();
+        let mut returned_set: Vec<(String, String)> = returned
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose().to_string()))
+            .collect();
+        original_set.sort();
+        returned_set.sort();
+        assert_eq!(returned_set, original_set);
     }
 }
