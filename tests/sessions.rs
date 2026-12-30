@@ -891,20 +891,23 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
         json!({"server_name":"example","command":support::bin(),"allow":["organize"],
             "tools":{"organize":{"name":"organize","inputSchema":{"type":"object"}}}})
     };
+    let attempts = std::cell::Cell::new(0usize);
     let denied = |server: serde_json::Value| {
+        let attempt = attempts.get() + 1;
+        attempts.set(attempt);
         let path = catalog(server);
         let out = f.run(
             &["rpc", "--catalog", &path],
             b"{\"tool\":\"demo__organize\"}\n",
         );
-        assert!(out.status.success(), "{out:?}");
+        assert!(out.status.success(), "case {attempt}: {out:?}");
         let text = String::from_utf8_lossy(&out.stderr);
         assert!(
             text.contains("demo") && text.contains("--trust-workspace-programs"),
-            "{text}"
+            "case {attempt}: {text} / {out:?}"
         );
         let reply = String::from_utf8_lossy(&out.stdout);
-        assert!(reply.contains("unknown_tool"), "{reply}");
+        assert!(reply.contains("unknown_tool"), "case {attempt}: {reply}");
     };
     let mut server = base();
     server["command"] = json!(bin);
@@ -975,6 +978,17 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
             let mut server = base();
             server["args"] = json!([alias.join("link").join("linked.py")]);
             denied(server);
+            let mut server = base();
+            server["args"] = json!(["--local-timezone", "America/New_York"]);
+            catalog(server);
+            let via = alias.join("link").join("catalog.json");
+            let out = f.run(&["rpc", "--catalog", via.to_str().unwrap()], b"");
+            assert_eq!(out.status.code(), Some(4), "{out:?}");
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                text.contains("catalog") && text.contains("--trust-workspace-programs"),
+                "{text}"
+            );
         }
         let program = outside
             .path()
@@ -997,6 +1011,64 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
         let mut server = base();
         server["args"] = json!([dev.join("hop").join("linked.py")]);
         denied(server);
+    }
+    if directory_link(f.0.path(), &dev.join("j")) {
+        let root_name =
+            f.0.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+        let mut server = base();
+        server["args"] = json!([dev.join("j").join("..").join(&root_name).join("server.js")]);
+        denied(server);
+    }
+    {
+        let parent = f.0.path().parent().unwrap();
+        let sibling = tempfile::tempdir_in(parent).unwrap();
+        let root_name =
+            f.0.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut server = base();
+        server["cwd"] = json!(sibling.path());
+        server["args"] = json!([format!("..{sep}{root_name}{sep}server.js")]);
+        denied(server);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(short_root) = short_path(f.0.path())
+            && short_root != f.0.path()
+        {
+            let mut server = base();
+            server["args"] = json!([short_root.join("server.js")]);
+            denied(server);
+        }
+        if let Some(subst) = Subst::new(f.0.path()) {
+            let mut server = base();
+            server["args"] = json!([subst.0.join("server.js")]);
+            denied(server);
+        }
+        let device = format!(r"\\.\{}", f.0.path().join("server.js").display());
+        let mut server = base();
+        server["args"] = json!([device]);
+        denied(server);
+        let trailing = format!("{}.\\server.js", f.0.path().display());
+        let mut server = base();
+        server["args"] = json!([trailing]);
+        denied(server);
+        let root_text = f.0.path().to_string_lossy();
+        if let Some(rest) = root_text.strip_prefix(r"C:\") {
+            let unc = format!(r"\\localhost\C$\{rest}\server.js");
+            if std::fs::metadata(&unc).is_ok() {
+                let mut server = base();
+                server["args"] = json!([unc]);
+                denied(server);
+            }
+        }
     }
     let equals = f.0.path().join("x=1");
     std::fs::create_dir(&equals).unwrap();
@@ -1077,6 +1149,59 @@ fn directory_link(target: &std::path::Path, link: &std::path::Path) -> bool {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+}
+
+#[cfg(windows)]
+fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let full: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 32768];
+    let len = unsafe { GetShortPathNameW(full.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    if len == 0 || len as usize >= short.len() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+        &short[..len as usize],
+    )))
+}
+
+#[cfg(windows)]
+struct Subst(std::path::PathBuf);
+
+#[cfg(windows)]
+impl Subst {
+    fn new(target: &std::path::Path) -> Option<Self> {
+        for letter in ['P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W'] {
+            let root = format!("{letter}:\\");
+            if std::path::Path::new(&root).exists() {
+                continue;
+            }
+            let status = std::process::Command::new("subst")
+                .arg(format!("{letter}:"))
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if status.is_ok_and(|status| status.success()) {
+                return Some(Self(std::path::PathBuf::from(root)));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Subst {
+    fn drop(&mut self) {
+        let letter = self.0.to_string_lossy().chars().next().unwrap();
+        let _ = std::process::Command::new("subst")
+            .arg(format!("{letter}:"))
+            .arg("/D")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }
 

@@ -483,15 +483,6 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-fn absolute_path(path: &Path) -> Result<PathBuf> {
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    Ok(normalize_path(&plain_path(&joined)))
-}
-
 fn path_key(path: &Path) -> Vec<String> {
     path.components()
         .map(|part| {
@@ -608,6 +599,59 @@ fn part_starts_root(path: &Path) -> bool {
     )
 }
 
+/// Reports whether a path points into the workspace by any spelling: written text,
+/// collapsed `..`, linked components, canonical form, or file identity of existing ancestors.
+fn path_in_root(root: &Path, path: &Path) -> Result<bool> {
+    let root = plain_path(root);
+    let raw = plain_path(path);
+    if !raw.is_absolute() {
+        return path_in_root(&root, &std::env::current_dir()?.join(&raw));
+    }
+    #[cfg(windows)]
+    if raw.to_string_lossy().starts_with(r"\\.\") {
+        return Ok(true);
+    }
+    let collapsed = normalize_path(&raw);
+    if within(&collapsed, &root)
+        || absolute_in_root(&root, &raw)?
+        || absolute_in_root(&root, &collapsed)?
+    {
+        return Ok(true);
+    }
+    for candidate in [&raw, &collapsed] {
+        let mut found = candidate.as_path();
+        while !(found.exists() || found.symlink_metadata().is_ok()) {
+            match found.parent() {
+                Some(parent) if parent != found => found = parent,
+                _ => break,
+            }
+        }
+        if !(found.exists() || found.symlink_metadata().is_ok()) {
+            continue;
+        }
+        if within(&plain_path(found), &root) {
+            return Ok(true);
+        }
+        for ancestor in found.ancestors() {
+            if same_file::is_same_file(&root, ancestor).unwrap_or(false) {
+                return Ok(true);
+            }
+        }
+        if let Ok(canonical) = found.canonicalize() {
+            let canonical = plain_path(&canonical);
+            if within(&canonical, &root) {
+                return Ok(true);
+            }
+            for ancestor in canonical.ancestors() {
+                if same_file::is_same_file(&root, ancestor).unwrap_or(false) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn file_url_path(value: &str) -> Option<PathBuf> {
     if !value
         .get(..5)
@@ -666,7 +710,7 @@ fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()>
     } else {
         std::env::current_dir()?.join(path)
     };
-    if absolute_in_root(root, &absolute).map_err(|error| {
+    if path_in_root(root, &absolute).map_err(|error| {
         Error::denied(format!(
             "{what} cannot be resolved: {}. Check the path, or start the session with {flag}.",
             error.message
@@ -686,7 +730,7 @@ fn check_outside(root: &Path, path: &Path, what: &str, flag: &str) -> Result<()>
 }
 
 fn check_absolute_arg(root: &Path, path: &Path, what: &str) -> Result<()> {
-    if absolute_in_root(root, path).map_err(|_| arg_denied(what))? {
+    if path_in_root(root, path).map_err(|_| arg_denied(what))? {
         return Err(arg_denied(what));
     }
     Ok(())
@@ -758,7 +802,7 @@ fn check_one_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Re
     }
     if let Some(cwd) = cwd {
         let joined = cwd.join(path);
-        if absolute_in_root(root, &joined).map_err(|_| arg_denied(what))? {
+        if path_in_root(root, &joined).map_err(|_| arg_denied(what))? {
             return Err(arg_denied(what));
         }
         return Ok(());
@@ -796,16 +840,26 @@ fn check_one_arg(root: &Path, cwd: Option<&Path>, value: &str, what: &str) -> Re
         }
         return Ok(());
     }
-    if absolute_in_root(root, &normalized).map_err(|_| arg_denied(what))? {
+    if path_in_root(root, &normalized).map_err(|_| arg_denied(what))? {
         return Err(arg_denied(what));
     }
     Ok(())
 }
+
 pub(crate) fn check_catalog_root(root: &Path, catalog: &Path) -> Result<()> {
     let root = plain_path(root);
-    if within(&absolute_path(catalog)?, &root)
-        || within(&plain_path(&catalog.canonicalize()?), &root)
-    {
+    let absolute = if catalog.is_absolute() {
+        catalog.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(catalog)
+    };
+    if path_in_root(&root, &absolute).map_err(|error| {
+        Error::denied(format!(
+            "The catalog {} cannot be resolved: {}. Keep it outside the workspace, or start the session with --trust-workspace-programs.",
+            catalog.display(),
+            error.message
+        ))
+    })? {
         return Err(Error::denied(format!(
             "The catalog {} is inside the workspace. Keep it outside, or start the session with --trust-workspace-programs.",
             catalog.display()
@@ -813,7 +867,6 @@ pub(crate) fn check_catalog_root(root: &Path, catalog: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 pub(crate) fn check_server_roots(
     root: &Path,
     alias: &str,
