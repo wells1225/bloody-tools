@@ -19,8 +19,8 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk setup [--from FILE]          Print connection commands and optionally choose servers
        brisk setup --inspect NAME         Show tools on a trusted server
        brisk setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
-       brisk switch [--keep NAME] [--only claude|codex] [--yes] [--json]
-       brisk switch --undo                Move tool servers into Brisk, or put them back
+       brisk switch                       Move tool servers from Claude Code and Codex into Brisk
+       brisk switch --undo                Put them back
        brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
        brisk --catalog FILE tools         List native and indexed backend tools
        brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin

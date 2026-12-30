@@ -35,15 +35,19 @@ pub(super) struct Moved {
     pub asks_again: bool,
 }
 
-/// The files and the entry that replace the servers that move.
-pub(super) struct Pair {
+pub(super) struct Files {
     pub manifest: PathBuf,
     pub catalog: PathBuf,
+}
+
+/// The files and the entry that replace the servers that move.
+pub(super) struct Pair {
+    pub files: Files,
     /// The new Brisk entry, ready for `Edit::put`.
     pub entry: Hidden,
 }
 
-impl Pair {
+impl Files {
     /// For a switch that does not happen after all.
     pub fn delete(&self) {
         let _ = fs::remove_file(&self.manifest);
@@ -327,7 +331,7 @@ impl Lists {
 }
 
 fn unreadable() -> Error {
-    Error::new("catalog", "Cannot read the earlier Brisk list")
+    Error::new("catalog", "the earlier Brisk list cannot be read")
 }
 
 /// Writes the two files and tests the new entry. Leaves no files behind when that fails.
@@ -342,29 +346,25 @@ fn write(
     fs::create_dir_all(out)?;
     let (manifest, catalog) = output::next_pair(out)?;
     let entry = entry(place, path_arg(&catalog)?, shared)?;
-    let pair = Pair {
+    let files = Files {
         manifest,
         catalog: client_path(&catalog).to_path_buf(),
-        entry,
     };
-    let done = write_new(&pair.manifest, &lists.manifest.bytes())
-        .and_then(|()| write_new(&pair.catalog, &lists.catalog.bytes()))
+    let done = write_new(&files.manifest, &lists.manifest.bytes())
+        .and_then(|()| write_new(&files.catalog, &lists.catalog.bytes()))
         .and_then(|()| {
-            if works(&place.kind, &pair.entry, new, root) {
+            if works(&place.kind, &entry, new, root) {
                 return Ok(());
             }
             Err(Error::new(
                 "backend",
-                format!(
-                    "The new Brisk entry did not pass its test. {} stays as it is.",
-                    super::label(&place.kind).0
-                ),
+                "the new Brisk entry did not pass its test",
             ))
         });
     match done {
-        Ok(()) => Ok(pair),
+        Ok(()) => Ok(Pair { files, entry }),
         Err(error) => {
-            pair.delete();
+            files.delete();
             Err(error)
         }
     }

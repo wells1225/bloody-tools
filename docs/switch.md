@@ -36,6 +36,9 @@ Servers used everywhere go into an entry named `brisk` in Claude Code and in Cod
 - `--only claude` or `--only codex` handles one client only.
 - `--yes` answers yes without asking, for scripts.
 - `--json` prints the plan and result as JSON.
+- `--out DIR` keeps Brisk's lists and the private copy in that folder. Use the same `--out DIR` with `--undo`. The undo command that Brisk prints includes it.
+
+The exit code is 0 when everything you agreed to worked, even if some servers stay. It is 2 when a step after your yes failed.
 
 With no terminal and no `--yes`, Brisk shows the plan and changes nothing. The command exists only on the command line, never for an agent through MCP or JSON lines.
 
@@ -93,9 +96,9 @@ Run `brisk switch --undo`.
 
 - If a settings file is still exactly what Brisk wrote, undo restores the old file byte for byte.
 - Otherwise undo puts back only the entries Brisk moved and keeps everything else that changed since. Claude Code rewrites its settings file often, so this is the normal case.
-- If you added a server again or edited the Brisk entry, undo leaves that alone and says so.
+- If you added a server again with other settings, or edited the Brisk entry, undo leaves that alone and says so.
 - Running undo again goes one switch further back.
-- If a switch was interrupted, the next run finds it and offers to undo it first.
+- If a switch was interrupted or could not put a file back, the next run finds it and offers to undo it first.
 
 Undo changes nothing else in your settings files.
 

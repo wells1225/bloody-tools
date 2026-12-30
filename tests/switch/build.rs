@@ -514,8 +514,11 @@ fn new_entry_is_tested_first() {
     let (out, report) = switch_yes(&sandbox, &[]);
     assert_eq!(out.status.code(), Some(2), "{report}");
     let user = place(&report, "Claude Code", "all projects");
-    let failed = user["failed"].as_str().unwrap_or_else(|| panic!("{user}"));
-    assert!(failed.contains("Claude Code stays as it is"), "{failed}");
+    assert_eq!(user["failed"], true, "{user}");
+    assert_eq!(
+        user["blocked"], "the new Brisk entry did not pass its test",
+        "{user}"
+    );
     assert_eq!(user["catalog"], Value::Null, "{user}");
     assert_eq!(
         fs::read(sandbox.path("claude/.claude.json")).unwrap(),

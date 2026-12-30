@@ -18,7 +18,7 @@ use std::{
 };
 
 const GUIDE: &str = "brisk switch [--keep NAME] [--only claude|codex] [--out DIR] [--yes] [--json]
-brisk switch --undo
+brisk switch --undo [--out DIR]
 
 Show which tool servers can move into Brisk and which stay, ask once, then move them.
 With no terminal and no --yes, Brisk shows the plan and changes nothing.
@@ -26,6 +26,7 @@ With no terminal and no --yes, Brisk shows the plan and changes nothing.
 --only claude or --only codex handles one client only.
 --yes answers yes without asking, for scripts.
 --json prints the plan and result as JSON.
+--out DIR keeps Brisk's lists and the private copy there instead of in Brisk's own folder.
 --undo puts the last switch back. It needs no --yes.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
@@ -95,16 +96,13 @@ impl Options {
                     if inline.is_some() {
                         return Err(Error::invalid(GUIDE));
                     }
-                    if flag == "--yes" {
-                        if opts.yes {
-                            return Err(Error::invalid("Repeated --yes"));
-                        }
-                        opts.yes = true;
+                    let set = if flag == "--yes" {
+                        &mut opts.yes
                     } else {
-                        if opts.undo {
-                            return Err(Error::invalid("Repeated --undo"));
-                        }
-                        opts.undo = true;
+                        &mut opts.undo
+                    };
+                    if std::mem::replace(set, true) {
+                        return Err(Error::invalid(format!("Repeated {flag}")));
                     }
                 }
                 "--keep" => {
@@ -137,10 +135,8 @@ impl Options {
                 }
             }
         }
-        if opts.undo
-            && (opts.yes || opts.only.is_some() || !opts.keep.is_empty() || opts.out.is_some())
-        {
-            return Err(Error::invalid("Use --undo by itself"));
+        if opts.undo && (opts.yes || opts.only.is_some() || !opts.keep.is_empty()) {
+            return Err(Error::invalid("Use --undo by itself or with --out"));
         }
         Ok(opts)
     }
@@ -171,386 +167,166 @@ fn label(kind: &Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn copy(hidden: &Hidden) -> Hidden {
-    Hidden::new(hidden.expose().to_owned())
-}
-
-/// One plain view of a place that both the text and the JSON are made from.
+/// What a person sees about one place. The text and the JSON are both made from it.
 struct Row {
     client: &'static str,
-    where_: &'static str,
+    location: &'static str,
+    /// Why the whole place stays as it is.
     blocked: Option<String>,
-    moved: Vec<(String, bool)>,
+    /// It was going to move, but something failed.
+    failed: bool,
+    /// Name, and whether the client will ask again before it uses the server.
+    moves: Vec<(String, bool)>,
+    /// Name and reason.
     stays: Vec<(String, String)>,
     catalog: Option<PathBuf>,
-    failed: Option<String>,
 }
 
-fn row_for(place: &Place, outcome: Option<&std::result::Result<build::Built, String>>) -> Row {
-    let (client, where_) = label(&place.kind);
-    let mut row = Row {
-        client,
-        where_,
-        blocked: place.blocked.as_deref().map(clean),
-        moved: Vec::new(),
-        stays: Vec::new(),
-        catalog: None,
-        failed: None,
-    };
-    match outcome {
-        Some(Ok(built)) => {
-            for moved in &built.moved {
-                row.moved.push((clean(&moved.name), moved.asks_again));
-            }
-            for (name, reason) in &built.stayed {
-                row.stays.push((clean(name), clean(reason)));
-            }
-            if let Some(pair) = &built.pair {
-                row.catalog = Some(pair.catalog.clone());
-            }
-        }
-        Some(Err(reason)) => {
-            row.failed = Some(clean(reason));
-            for server in &place.servers {
-                let why = match &server.state {
-                    State::Stay(why) => clean(why),
-                    State::Move { .. } => "the new Brisk entry did not pass its test".to_owned(),
-                };
-                row.stays.push((clean(&server.name), why));
-            }
-        }
-        None => {
-            for server in &place.servers {
-                match &server.state {
-                    State::Move { .. } => row.moved.push((clean(&server.name), false)),
-                    State::Stay(reason) => row.stays.push((clean(&server.name), clean(reason))),
-                }
-            }
+impl Row {
+    fn new(place: &Place) -> Self {
+        let (client, location) = label(&place.kind);
+        Self {
+            client,
+            location,
+            blocked: place.blocked.clone(),
+            failed: false,
+            moves: vec![],
+            stays: vec![],
+            catalog: None,
         }
     }
-    row
-}
 
-fn row_json(row: &Row) -> Value {
-    let names: Vec<&str> = row.moved.iter().map(|(name, _)| name.as_str()).collect();
-    let asks: Vec<&str> = row
-        .moved
-        .iter()
-        .filter(|(_, asks)| *asks)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    let stay: Vec<Value> = row
-        .stays
-        .iter()
-        .map(|(name, reason)| json!({"name": name, "reason": reason}))
-        .collect();
-    let catalog = row
-        .catalog
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
-    let mut value = json!({
-        "client": row.client,
-        "where": row.where_,
-        "blocked": row.blocked,
-        "move": names,
-        "stay": stay,
-        "catalog": catalog,
-        "asks_again": asks,
-    });
-    if let Some(reason) = &row.failed {
-        value["failed"] = json!(reason);
+    fn plan(place: &Place) -> Self {
+        let mut row = Self::new(place);
+        for server in &place.servers {
+            match &server.state {
+                State::Move { .. } => row.moves.push((server.name.clone(), false)),
+                State::Stay(reason) => row.stays.push((server.name.clone(), reason.clone())),
+            }
+        }
+        row
     }
-    value
-}
 
-fn print_rows(w: &mut impl Write, rows: &[Row]) -> Result<()> {
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
+    fn json(&self) -> Value {
+        let asks_again = self.moves.iter().filter(|(_, asks_again)| *asks_again);
+        json!({
+            "client": self.client,
+            "where": self.location,
+            "blocked": self.blocked.as_deref().map(clean),
+            "failed": self.failed,
+            "move": self.moves.iter().map(|(name, _)| clean(name)).collect::<Vec<_>>(),
+            "stay": self.stays.iter()
+                .map(|(name, reason)| json!({"name": clean(name), "reason": clean(reason)}))
+                .collect::<Vec<_>>(),
+            "asks_again": asks_again.map(|(name, _)| clean(name)).collect::<Vec<_>>(),
+            "catalog": self.catalog.as_ref().map(|path| path.to_string_lossy()),
+        })
+    }
+
+    fn print(&self, w: &mut impl Write, moves: &str) -> Result<()> {
+        writeln!(w, "{}, {}", self.client, self.location)?;
+        if let Some(reason) = &self.blocked {
+            writeln!(w, "Stays as it is: {}", clean(reason))?;
+        }
+        if !self.moves.is_empty() {
+            writeln!(w, "{moves}")?;
+        }
+        for (name, asks_again) in &self.moves {
+            write!(w, "  {}", clean(name))?;
+            if *asks_again {
+                write!(w, " ({} will ask again before using it)", self.client)?;
+            }
             writeln!(w)?;
         }
-        writeln!(w, "{}, {}", row.client, row.where_)?;
-        if let Some(reason) = &row.blocked {
-            writeln!(w, "Stays as it is: {reason}")?;
-        }
-        if !row.moved.is_empty() {
-            writeln!(w, "Can move")?;
-            for (name, _) in &row.moved {
-                writeln!(w, "  {name}")?;
-            }
-        }
-        if !row.stays.is_empty() {
+        if !self.stays.is_empty() {
             writeln!(w, "Stays where it is")?;
-            for (name, reason) in &row.stays {
-                writeln!(w, "  {name}: {reason}")?;
-            }
         }
+        for (name, reason) in &self.stays {
+            writeln!(w, "  {}: {}", clean(name), clean(reason))?;
+        }
+        Ok(writeln!(w)?)
     }
-    Ok(())
 }
 
-fn print_undone(w: &mut impl Write, undone: &journal::Undone, json: bool) -> Result<()> {
-    let restored: Vec<String> = undone.restored.iter().map(|name| clean(name)).collect();
-    let left: Vec<(String, String)> = undone
-        .left
-        .iter()
-        .map(|(name, reason)| (clean(name), clean(reason)))
-        .collect();
+/// The change of one place, joined with the other place of the same file.
+fn add_change(
+    changes: &mut Vec<journal::FileChange>,
+    place: Place,
+    moved: &[build::Moved],
+    entry: Hidden,
+) {
+    let slot = journal::Slot {
+        kind: place.kind,
+        removed: place
+            .servers
+            .into_iter()
+            .filter(|server| moved.iter().any(|moved| moved.name == server.name))
+            .map(|server| (server.name, server.raw))
+            .collect(),
+        brisk_before: place.brisk.map(|previous| previous.raw),
+        brisk_after: entry,
+    };
+    match changes.iter_mut().find(|change| change.file == place.file) {
+        Some(change) => change.slots.push(slot),
+        None => changes.push(journal::FileChange {
+            file: place.file,
+            slots: vec![slot],
+        }),
+    }
+}
+
+fn undo(out: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
+    let undone = journal::undo(out).map_err(|error| Error::new("switch", error.message))?;
+    let found = undone.is_some();
+    let undone = undone.unwrap_or_default();
+    let restored: Vec<_> = undone.restored.iter().map(|name| clean(name)).collect();
+    let clients: Vec<_> = undone.clients.into_iter().collect();
     let warning = undone.warning.as_deref().map(clean);
     if json {
-        let left: Vec<Value> = left
+        let left: Vec<_> = undone
+            .left
             .iter()
-            .map(|(name, reason)| json!({"name": name, "reason": reason}))
+            .map(|(name, reason)| json!({"name": clean(name), "reason": clean(reason)}))
             .collect();
         writeln!(
             w,
             "{}",
-            json!({
-                "ok": true,
-                "changed": true,
-                "restored": restored,
-                "left": left,
-                "exact": undone.exact,
-                "warning": warning,
-            })
+            json!({"ok":true,"changed":found,"restored":restored,"left":left,
+                "exact":undone.exact || !found,"warning":warning})
         )?;
-        return Ok(());
+        return Ok(0);
     }
-    if restored.is_empty() {
-        writeln!(w, "No servers came back.")?;
-    } else {
-        writeln!(w, "Put back: {}", restored.join(", "))?;
-    }
-    for (name, reason) in &left {
-        writeln!(w, "Left alone: {name}: {reason}")?;
-    }
-    if undone.exact {
-        writeln!(
-            w,
-            "The settings files are exactly as they were before the switch."
-        )?;
-    } else {
-        writeln!(w, "Other changes to the settings files were kept.")?;
+    if !found {
+        writeln!(w, "There is no switch to undo.")?;
+        return Ok(0);
     }
     if !restored.is_empty() {
-        writeln!(w, "Restart Claude Code and Codex.")?;
+        writeln!(w, "Put back: {}", restored.join(", "))?;
     }
-    if let Some(warning) = &warning {
-        writeln!(w, "{warning}")?;
+    for (name, reason) in &undone.left {
+        writeln!(w, "Left alone: {}: {}", clean(name), clean(reason))?;
     }
-    Ok(())
-}
-
-fn restart_clients(rows: &[Row]) -> Vec<&'static str> {
-    let mut clients = Vec::new();
-    for row in rows {
-        if row.catalog.is_some() && !row.moved.is_empty() && !clients.contains(&row.client) {
-            clients.push(row.client);
-        }
-    }
-    clients
-}
-
-fn print_report(
-    w: &mut impl Write,
-    rows: &[Row],
-    folder: &Path,
-    warning: Option<&str>,
-    clients: &[&str],
-) -> Result<()> {
-    for row in rows {
-        if row.moved.is_empty() {
-            continue;
-        }
-        let names: Vec<&str> = row.moved.iter().map(|(name, _)| name.as_str()).collect();
-        writeln!(
-            w,
-            "Moved into Brisk, {}, {}: {}",
-            row.client,
-            row.where_,
-            names.join(", ")
-        )?;
-    }
-    let stays: Vec<(&str, &str, &str, &str)> = rows
-        .iter()
-        .filter(|row| row.catalog.is_some() || row.failed.is_some())
-        .flat_map(|row| {
-            row.stays
-                .iter()
-                .map(move |(name, reason)| (row.client, row.where_, name.as_str(), reason.as_str()))
-        })
-        .collect();
-    if !stays.is_empty() {
-        writeln!(w, "\nStays where it is:")?;
-        for (client, where_, name, reason) in stays {
-            writeln!(w, "  {client}, {where_}: {name}: {reason}")?;
-        }
-    }
-    for row in rows {
-        for (name, asks) in &row.moved {
-            if *asks {
-                writeln!(w, "{} will ask again before it uses {name}.", row.client)?;
-            }
-        }
+    if undone.exact {
+        writeln!(w, "Your settings are exactly as they were before.")?;
+    } else {
+        writeln!(w, "Other changes to your settings were kept.")?;
     }
     if !clients.is_empty() {
-        writeln!(w, "\nRestart {}.", clients.join(" and "))?;
+        writeln!(w, "Restart {}.", clients.join(" and "))?;
     }
-    let cmd = output::shell_command()?;
-    writeln!(w, "To undo, run {cmd} switch --undo.")?;
-    writeln!(
-        w,
-        "The private copy is in {}. It contains keys. Delete it when you no longer need to undo.",
-        clean(&folder.to_string_lossy())
-    )?;
     if let Some(warning) = warning {
-        writeln!(w, "{}", clean(warning))?;
-    }
-    Ok(())
-}
-
-fn file_changes(
-    places: &[Place],
-    outcomes: &[Option<std::result::Result<build::Built, String>>],
-) -> Vec<journal::FileChange> {
-    let mut changes: Vec<journal::FileChange> = Vec::new();
-    for (place, outcome) in places.iter().zip(outcomes) {
-        let Some(Ok(built)) = outcome else { continue };
-        let Some(pair) = &built.pair else { continue };
-        let moved: BTreeSet<&str> = built.moved.iter().map(|m| m.name.as_str()).collect();
-        let removed: Vec<(String, Hidden)> = place
-            .servers
-            .iter()
-            .filter(|server| moved.contains(server.name.as_str()))
-            .map(|server| (server.name.clone(), copy(&server.raw)))
-            .collect();
-        let slot = journal::Slot {
-            kind: place.kind.clone(),
-            removed,
-            brisk_before: place.brisk.as_ref().map(|previous| copy(&previous.raw)),
-            brisk_after: copy(&pair.entry),
-        };
-        match changes.iter_mut().find(|change| change.file == place.file) {
-            Some(change) => change.slots.push(slot),
-            None => changes.push(journal::FileChange {
-                file: place.file.clone(),
-                slots: vec![slot],
-            }),
-        }
-    }
-    changes
-}
-
-fn delete_pairs(outcomes: &[Option<std::result::Result<build::Built, String>>]) {
-    for outcome in outcomes.iter().flatten() {
-        if let Ok(built) = outcome
-            && let Some(pair) = &built.pair
-        {
-            pair.delete();
-        }
-    }
-}
-
-fn report_error(w: &mut impl Write, error: &Error, json: bool) -> Result<()> {
-    if json {
-        writeln!(
-            w,
-            "{}",
-            json!({"ok":false,"changed":false,"error":{"code":error.code,"message":clean(&error.message)}})
-        )?;
-    } else {
-        writeln!(w, "{}", clean(&error.message))?;
-    }
-    Ok(())
-}
-
-fn undo_run(out: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
-    match journal::undo(out) {
-        Ok(Some(undone)) => {
-            print_undone(w, &undone, json)?;
-            Ok(0)
-        }
-        Ok(None) => {
-            if json {
-                writeln!(
-                    w,
-                    "{}",
-                    json!({"ok":true,"changed":false,"restored":[],"left":[],"exact":true,"warning":null})
-                )?;
-            } else {
-                writeln!(w, "There is no switch to undo.")?;
-            }
-            Ok(0)
-        }
-        Err(error) => {
-            report_error(w, &error, json)?;
-            Ok(2)
-        }
-    }
-}
-
-fn interactive(json: bool) -> bool {
-    !json && io::stdin().is_terminal() && io::stdout().is_terminal()
-}
-
-fn unfinished_run(opts: &Options, out: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
-    if !json {
-        writeln!(w, "An earlier switch stopped halfway.")?;
-    }
-    let put_back = if opts.yes {
-        true
-    } else if interactive(json) {
-        choose::confirm(w, "Put everything back first?")?
-    } else {
-        false
-    };
-    if put_back {
-        return match journal::undo(out) {
-            Ok(Some(undone)) => {
-                print_undone(w, &undone, json)?;
-                Ok(0)
-            }
-            Ok(None) => {
-                if json {
-                    writeln!(
-                        w,
-                        "{}",
-                        json!({"ok":true,"changed":false,"restored":[],"left":[],"exact":true,"warning":null})
-                    )?;
-                } else {
-                    writeln!(w, "There is no switch to undo.")?;
-                }
-                Ok(0)
-            }
-            Err(error) => {
-                report_error(w, &error, json)?;
-                Ok(2)
-            }
-        };
-    }
-    if json {
-        writeln!(
-            w,
-            "{}",
-            json!({"ok":true,"changed":false,"unfinished":true,"undo":{"command":"brisk switch --undo"}})
-        )?;
-    } else {
-        let cmd = output::shell_command()?;
-        writeln!(w, "Run {cmd} switch --undo to put everything back first.")?;
+        writeln!(w, "{warning}")?;
     }
     Ok(0)
 }
 
-fn list_rows(places: &[Place]) -> Vec<Row> {
-    places.iter().map(|place| row_for(place, None)).collect()
-}
-
-fn print_list(w: &mut impl Write, places: &[Place], rows: &[Row]) -> Result<()> {
-    if places.is_empty() {
-        writeln!(w, "No tool servers found in Claude Code or Codex.")?;
-    } else {
-        print_rows(w, rows)?;
+fn undo_command(out: Option<&Path>) -> Result<String> {
+    let mut command = format!("{} switch --undo", output::shell_command()?);
+    if let Some(out) = out {
+        command.push_str(" --out ");
+        command.push_str(&output::quote(output::path_arg(out)?));
     }
-    Ok(())
+    Ok(command)
 }
 
 pub(crate) fn run(
@@ -563,11 +339,34 @@ pub(crate) fn run(
     let opts = Options::parse(words)?;
     let out = output::destination(opts.out.clone(), root)?;
     if opts.undo {
-        return undo_run(&out, json, w);
+        return undo(&out, json, w);
     }
+    let undo_command = undo_command(opts.out.as_ref().map(|_| out.as_path()))?;
+    let can_ask = !json && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let agreed = |w: &mut _, question: &str| {
+        Ok::<_, Error>(opts.yes || can_ask && choose::confirm(w, question)?)
+    };
+
     if journal::unfinished(&out)?.is_some() {
-        return unfinished_run(&opts, &out, json, w);
+        if !json {
+            writeln!(w, "An earlier switch stopped halfway.")?;
+        }
+        if agreed(w, "Put everything back first?")? {
+            return undo(&out, json, w);
+        }
+        if json {
+            let undo = json!({"command": undo_command});
+            writeln!(
+                w,
+                "{}",
+                json!({"ok":true,"changed":false,"unfinished":true,"undo":undo})
+            )?;
+        } else {
+            writeln!(w, "To put everything back, run\n  {undo_command}")?;
+        }
+        return Ok(0);
     }
+
     let places = places::load(root, &out, opts.only, &opts.keep);
     if let Some(name) = opts.keep.iter().find(|name| {
         !places
@@ -579,184 +378,131 @@ pub(crate) fn run(
             clean(name)
         )));
     }
-    let can_move: usize = places
-        .iter()
-        .map(|place| {
-            place
-                .servers
-                .iter()
-                .filter(|server| matches!(server.state, State::Move { .. }))
-                .count()
-        })
-        .sum();
-    if can_move == 0 {
-        let rows = list_rows(&places);
-        if json {
-            let rows: Vec<Value> = rows.iter().map(row_json).collect();
+    let print_json =
+        |w: &mut dyn Write, ok: bool, rows: &[Row], applied: Option<&journal::Applied>| {
+            let undo = applied.map(|applied| {
+            json!({"command": undo_command, "private_copy": applied.folder.to_string_lossy()})
+        });
+            let warning = applied.and_then(|applied| applied.warning.as_deref());
+            let places: Vec<_> = rows.iter().map(Row::json).collect();
             writeln!(
                 w,
                 "{}",
-                json!({"ok":true,"changed":false,"places":rows,"undo":null})
-            )?;
+                json!({"ok":ok,"changed":applied.is_some(),"places":places,"undo":undo,
+                "warning":warning.map(clean)})
+            )
+        };
+
+    let mut rows: Vec<_> = places.iter().map(Row::plan).collect();
+    if !json {
+        for row in &rows {
+            row.print(w, "Can move")?;
+        }
+        if places.is_empty() {
+            writeln!(w, "No tool servers found in Claude Code or Codex.")?;
+        }
+    }
+    let count: usize = rows.iter().map(|row| row.moves.len()).sum();
+    let question = match count {
+        1 => "Move this server into Brisk? Brisk starts it to read its list of tools.".into(),
+        _ => format!(
+            "Move these {count} servers into Brisk? Brisk starts each one to read its list of tools."
+        ),
+    };
+    if count == 0 || !agreed(w, &question)? {
+        if json {
+            print_json(w, true, &rows, None)?;
         } else {
-            print_list(w, &places, &rows)?;
-            if !places.is_empty() {
-                writeln!(w, "Nothing can move.")?;
-            }
             writeln!(w, "Nothing was changed.")?;
         }
         return Ok(0);
     }
-    if !opts.yes {
-        if !interactive(json) {
-            let rows = list_rows(&places);
-            if json {
-                let rows: Vec<Value> = rows.iter().map(row_json).collect();
-                writeln!(
-                    w,
-                    "{}",
-                    json!({"ok":true,"changed":false,"places":rows,"undo":null})
-                )?;
-            } else {
-                print_list(w, &places, &rows)?;
-                writeln!(w, "Nothing was changed.")?;
-            }
-            return Ok(0);
-        }
-        let rows = list_rows(&places);
-        print_list(w, &places, &rows)?;
-        writeln!(w)?;
-        let question = if can_move == 1 {
-            "Move this server into Brisk? Brisk starts it to read its list of tools.".to_owned()
-        } else {
-            format!(
-                "Move these {can_move} servers into Brisk? Brisk starts each one to read its list of tools."
-            )
-        };
-        if !choose::confirm(w, &question)? {
-            writeln!(w, "Nothing was changed.")?;
-            return Ok(0);
-        }
-    } else if !json {
-        let rows = list_rows(&places);
-        print_list(w, &places, &rows)?;
-    }
-    let mut outcomes: Vec<Option<std::result::Result<build::Built, String>>> = Vec::new();
-    let mut entry_failed = false;
-    for place in &places {
-        let has_move = place.blocked.is_none()
-            && place
-                .servers
-                .iter()
-                .any(|server| matches!(server.state, State::Move { .. }));
-        if !has_move {
-            outcomes.push(None);
+
+    let mut changes = vec![];
+    let mut pairs = vec![];
+    for (place, row) in places.into_iter().zip(&mut rows) {
+        if row.moves.is_empty() {
             continue;
         }
-        let result = guard::Rules::load(place, root).and_then(|rules| {
-            let mut notice = |name: &str| {
-                if !json {
-                    let _ = writeln!(w, "Starting {} ...", clean(name));
-                    let _ = w.flush();
-                }
-            };
-            build::build(place, &rules, root, &out, &mut notice).map_err(|error| error.message)
+        let mut starting = |name: &str| {
+            if !json {
+                let _ = writeln!(w, "Starting {} ...", clean(name)).and_then(|()| w.flush());
+            }
+        };
+        let built = guard::Rules::load(&place, root).and_then(|rules| {
+            build::build(&place, &rules, root, &out, &mut starting).map_err(|error| error.message)
         });
-        if let Err(reason) = &result
-            && reason.contains("did not pass its test")
-        {
-            entry_failed = true;
-        }
-        outcomes.push(Some(result));
-    }
-    let mut rows: Vec<Row> = places
-        .iter()
-        .enumerate()
-        .map(|(i, place)| row_for(place, outcomes.get(i).and_then(Option::as_ref)))
-        .collect();
-    let has_pairs = outcomes
-        .iter()
-        .flatten()
-        .any(|outcome| matches!(outcome, Ok(built) if built.pair.is_some()));
-    if !has_pairs {
-        let exit = if entry_failed { 2 } else { 0 };
-        if json {
-            let rows: Vec<Value> = rows.iter().map(row_json).collect();
-            writeln!(
-                w,
-                "{}",
-                json!({"ok":exit == 0,"changed":false,"places":rows,"undo":null,"warning":null})
-            )?;
-        } else {
-            print_list(w, &places, &rows)?;
-            for row in &rows {
-                if let Some(reason) = &row.failed {
-                    writeln!(w, "{reason}")?;
+        *row = Row::new(&place);
+        match built {
+            Ok(built) => {
+                row.moves = built
+                    .moved
+                    .iter()
+                    .map(|moved| (moved.name.clone(), moved.asks_again))
+                    .collect();
+                row.stays = built.stayed;
+                if let Some(pair) = built.pair {
+                    row.catalog = Some(pair.files.catalog.clone());
+                    pairs.push(pair.files);
+                    add_change(&mut changes, place, &built.moved, pair.entry);
                 }
             }
-            writeln!(w, "Nothing was changed.")?;
+            Err(reason) => {
+                row.blocked = Some(reason);
+                row.failed = true;
+            }
         }
+    }
+    let applied = if changes.is_empty() {
+        None
+    } else {
+        match journal::apply(&out, changes) {
+            Ok(applied) => Some(applied),
+            Err(error) => {
+                let message = if error.code == "unfinished" {
+                    // A settings file can still name the new lists, so they stay.
+                    format!(
+                        "{} To put everything back, run {undo_command}",
+                        error.message
+                    )
+                } else {
+                    pairs.iter().for_each(build::Files::delete);
+                    format!("Nothing was moved. {}", error.message)
+                };
+                return Err(Error::new("switch", message));
+            }
+        }
+    };
+
+    let failed = rows.iter().any(|row| row.failed);
+    let exit = if failed { 2 } else { 0 };
+    if json {
+        print_json(w, !failed, &rows, applied.as_ref())?;
         return Ok(exit);
     }
-    let changes = file_changes(&places, &outcomes);
-    match journal::apply(&out, changes) {
-        Ok(applied) => {
-            let clients = restart_clients(&rows);
-            let exit = if entry_failed { 2 } else { 0 };
-            if json {
-                let rows: Vec<Value> = rows.iter().map(row_json).collect();
-                writeln!(
-                    w,
-                    "{}",
-                    json!({
-                        "ok": exit == 0,
-                        "changed": true,
-                        "places": rows,
-                        "undo": {
-                            "command": "brisk switch --undo",
-                            "private_copy": applied.folder.to_string_lossy(),
-                        },
-                        "warning": applied.warning.as_deref().map(clean),
-                    })
-                )?;
-            } else {
-                print_report(
-                    w,
-                    &rows,
-                    &applied.folder,
-                    applied.warning.as_deref(),
-                    &clients,
-                )?;
-            }
-            Ok(exit)
-        }
-        Err(error) => {
-            delete_pairs(&outcomes);
-            for row in &mut rows {
-                row.catalog = None;
-            }
-            let put_back = !error.message.contains("could not put back");
-            if json {
-                let rows: Vec<Value> = rows.iter().map(row_json).collect();
-                writeln!(
-                    w,
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "changed": !put_back,
-                        "places": rows,
-                        "undo": null,
-                        "warning": null,
-                        "error": {"code": error.code, "message": clean(&error.message)},
-                    })
-                )?;
-            } else {
-                writeln!(w, "{}", clean(&error.message))?;
-                if put_back {
-                    writeln!(w, "Everything was put back. Nothing was changed.")?;
-                }
-            }
-            Ok(2)
-        }
+    writeln!(w)?;
+    for row in &rows {
+        row.print(w, "Moved into Brisk")?;
     }
+    let Some(applied) = applied else {
+        writeln!(w, "Nothing was changed.")?;
+        return Ok(exit);
+    };
+    let clients: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.catalog.is_some())
+        .map(|row| row.client)
+        .collect();
+    let clients: Vec<_> = clients.into_iter().collect();
+    writeln!(w, "Restart {}.", clients.join(" and "))?;
+    writeln!(w, "To undo, run\n  {undo_command}")?;
+    writeln!(
+        w,
+        "The private copy is in {}. It contains keys. Delete it when you no longer need to undo.",
+        clean(&applied.folder.to_string_lossy())
+    )?;
+    if let Some(warning) = &applied.warning {
+        writeln!(w, "{}", clean(warning))?;
+    }
+    Ok(exit)
 }

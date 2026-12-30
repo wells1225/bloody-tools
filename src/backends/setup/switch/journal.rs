@@ -9,6 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -37,8 +38,11 @@ pub(super) struct Applied {
     pub warning: Option<String>,
 }
 
+#[derive(Default)]
 pub(super) struct Undone {
     pub restored: Vec<String>,
+    /// The clients whose settings changed.
+    pub clients: BTreeSet<&'static str>,
     /// Name and reason.
     pub left: Vec<(String, String)>,
     /// Every file is byte for byte what it was before the switch.
@@ -61,7 +65,6 @@ struct SlotRecord {
     removed: Vec<String>,
     entry: String,
     entry_after: String,
-    had_entry: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,7 +104,10 @@ fn same(kind: &Kind, left: &Hidden, right: &Hidden) -> bool {
 }
 
 fn settings_changed() -> Error {
-    Error::new("conflict", "settings changed")
+    Error::new(
+        "conflict",
+        "Your settings changed while Brisk was working. Run the command again.",
+    )
 }
 
 fn record_error(dir: &Path) -> Error {
@@ -223,7 +229,6 @@ fn slot_record(slot: &Slot) -> SlotRecord {
         removed: slot.removed.iter().map(|(n, _)| n.clone()).collect(),
         entry: slot.kind.entry_name().into(),
         entry_after: sha(meaning(&slot.kind, &slot.brisk_after).expose()),
-        had_entry: slot.brisk_before.is_some(),
     }
 }
 
@@ -347,6 +352,13 @@ fn try_file(
     Ok(())
 }
 
+fn find<'a>(entries: &'a [(String, Hidden)], name: &str) -> Option<&'a Hidden> {
+    entries
+        .iter()
+        .find(|(entry, _)| entry == name)
+        .map(|(_, raw)| raw)
+}
+
 type PutBack = (Vec<String>, Vec<(String, String)>);
 
 fn undo_file(dir: &Path, rec: &FileRecord, warning: &mut Option<String>) -> Result<PutBack> {
@@ -402,36 +414,32 @@ fn undo_file_once(
             .map_err(|_| Error::invalid("The private copy cannot be read"))?;
         let now = super::entries(&kind, &updated).map_err(|_| settings_changed())?;
         let entry = rec_slot.entry.as_str();
-        let now_entry = now.iter().find(|(n, _)| n == entry);
-        let changed = match now_entry {
-            Some((_, raw)) => sha(meaning(&kind, raw).expose()) != rec_slot.entry_after,
-            None => false,
-        };
+        let old_entry = find(&old, entry);
         let mut remove: Vec<&str> = Vec::new();
         let mut put: Vec<(&str, &Hidden)> = Vec::new();
-        if changed {
-            left.push((entry.to_owned(), "you changed it".into()));
-        } else if rec_slot.had_entry {
-            let old_entry = old
-                .iter()
-                .find(|(n, _)| n == entry)
-                .ok_or_else(|| Error::invalid("The private copy is incomplete"))?;
-            put.push((entry, &old_entry.1));
-        } else if now_entry.is_some() {
-            remove.push(entry);
+        match (find(&now, entry), old_entry) {
+            (Some(raw), _) if sha(meaning(&kind, raw).expose()) != rec_slot.entry_after => {
+                // The file may still be as it was before the switch.
+                if !old_entry.is_some_and(|old| same(&kind, raw, old)) {
+                    left.push((entry.to_owned(), "you changed it".into()));
+                }
+            }
+            (_, Some(old)) => put.push((entry, old)),
+            (Some(_), None) => remove.push(entry),
+            (None, None) => {}
         }
         for name in &rec_slot.removed {
-            if now.iter().any(|(n, _)| n == name.as_str()) {
-                left.push((name.clone(), "you added it again".into()));
-            } else {
-                let old_raw = old
-                    .iter()
-                    .find(|(n, _)| n == name.as_str())
-                    .ok_or_else(|| Error::invalid("The private copy is incomplete"))?;
-                put.push((name.as_str(), &old_raw.1));
-                if !restored.contains(name) {
-                    restored.push(name.clone());
+            let old =
+                find(&old, name).ok_or_else(|| Error::invalid("The private copy is incomplete"))?;
+            match find(&now, name) {
+                None => {
+                    put.push((name, old));
+                    if !restored.contains(name) {
+                        restored.push(name.clone());
+                    }
                 }
+                Some(raw) if same(&kind, raw, old) => {}
+                Some(_) => left.push((name.clone(), "it is there with other settings".into())),
             }
         }
         if !remove.is_empty() || !put.is_empty() {
@@ -446,7 +454,7 @@ fn undo_file_once(
     Ok((restored, left))
 }
 
-/// Changes every file or none.
+/// Changes every file or none. The error code `unfinished` means that some file is still changed.
 pub(super) fn apply(out: &Path, changes: Vec<FileChange>) -> Result<Applied> {
     apply_with(out, changes, &mut |_| ())
 }
@@ -486,7 +494,9 @@ fn apply_with(
         }
     }
     journal.state = State::Applied;
-    write_journal(&dir, &journal)?;
+    if let Err(error) = write_journal(&dir, &journal) {
+        return Err(rollback(&dir, &mut journal, error));
+    }
     Ok(Applied {
         folder: dir,
         warning,
@@ -495,18 +505,27 @@ fn apply_with(
 
 /// Puts the changed files back. Returns the error to report.
 fn rollback(dir: &Path, journal: &mut Journal, first: Error) -> Error {
+    let mut stuck = None;
     for rec in journal.files.iter().rev() {
-        if let Err(e) = undo_file(dir, rec, &mut None) {
-            return Error::new(
-                e.code,
-                format!(
-                    "The switch stopped and could not put back {}. The private folder {} still holds what is needed to undo it. {}",
-                    rec.path,
-                    dir.display(),
-                    e.message
-                ),
-            );
+        let is_entry = |name: &str| rec.slots.iter().any(|slot| slot.entry == name);
+        match undo_file(dir, rec, &mut None) {
+            // An edited Brisk entry can still name the new lists.
+            Ok((_, left)) if left.iter().any(|(name, _)| is_entry(name)) => {
+                stuck = Some((&rec.path, settings_changed()));
+            }
+            Ok(_) => {}
+            Err(error) => stuck = Some((&rec.path, error)),
         }
+    }
+    if let Some((path, error)) = stuck {
+        return Error::new(
+            "unfinished",
+            format!(
+                "The switch stopped and could not put back {path}. The private folder {} still holds what is needed to undo it. {}",
+                dir.display(),
+                error.message
+            ),
+        );
     }
     journal.state = State::Undone;
     let _ = write_journal(dir, journal);
@@ -527,30 +546,28 @@ pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
     let Some((dir, mut journal)) = chosen else {
         return Ok(None);
     };
-    let mut restored = Vec::new();
-    let mut left = Vec::new();
-    let mut warning = None;
+    let mut undone = Undone::default();
     for rec in &journal.files {
-        let (file_restored, file_left) = undo_file(&dir, rec, &mut warning)?;
-        for name in file_restored {
-            if !restored.contains(&name) {
-                restored.push(name);
+        let (restored, left) = undo_file(&dir, rec, &mut undone.warning)?;
+        if !restored.is_empty() {
+            for slot in &rec.slots {
+                undone.clients.insert(super::label(&slot_kind(slot)?).0);
             }
         }
-        left.extend(file_left);
+        for name in restored {
+            if !undone.restored.contains(&name) {
+                undone.restored.push(name);
+            }
+        }
+        undone.left.extend(left);
     }
-    let exact = journal
+    undone.exact = journal
         .files
         .iter()
         .all(|rec| read_text(Path::new(&rec.path)).is_ok_and(|text| sha(&text) == rec.before));
     journal.state = State::Undone;
     write_journal(&dir, &journal)?;
-    Ok(Some(Undone {
-        restored,
-        left,
-        exact,
-        warning,
-    }))
+    Ok(Some(undone))
 }
 
 /// The private folder of a switch that stopped halfway.
@@ -711,7 +728,7 @@ mod tests {
         });
         let error = result.err().unwrap();
         assert_eq!(error.code, "conflict");
-        assert_eq!(error.message, "settings changed");
+        assert!(error.message.starts_with("Your settings changed"));
         let left = fs::read_to_string(&claude).unwrap();
         assert!(left.contains("SENTINEL-github-2"));
         assert!(
@@ -734,7 +751,7 @@ mod tests {
         });
         let error = result.err().unwrap();
         assert_eq!(error.code, "conflict");
-        assert_eq!(error.message, "settings changed");
+        assert!(error.message.starts_with("Your settings changed"));
         assert_eq!(calls, 3);
         assert!(
             fs::read(&codex).unwrap() == CODEX.as_bytes(),
@@ -835,7 +852,7 @@ mod tests {
         );
         edited = edited.replacen(
             "\"mcpServers\": {",
-            "\"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-github\"}},",
+            "\"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-new\"}},",
             1,
         );
         fs::write(&claude, edited).unwrap();
@@ -844,7 +861,7 @@ mod tests {
         assert!(
             undone
                 .left
-                .contains(&("github".into(), "you added it again".into()))
+                .contains(&("github".into(), "it is there with other settings".into()))
         );
         assert!(
             undone
@@ -877,7 +894,7 @@ mod tests {
         });
         let error = result.err().unwrap();
         assert_eq!(error.code, "conflict");
-        assert_eq!(error.message, "settings changed");
+        assert!(error.message.starts_with("Your settings changed"));
         assert!(
             fs::read(&claude).unwrap() == CLAUDE.as_bytes(),
             "claude differs"
@@ -944,6 +961,92 @@ mod tests {
         );
         assert!(unfinished(&out).unwrap().is_none());
         assert!(unfinished(&dir.path().join("absent")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_finished_puts_everything_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                // The record is replaced through this name.
+                fs::create_dir_all(out.join("switch-1/journal.tmp/full")).unwrap();
+            }
+        });
+        assert_ne!(result.err().unwrap().code, "unfinished");
+        assert!(fs::read(&claude).unwrap() == CLAUDE.as_bytes());
+        assert!(fs::read(&codex).unwrap() == CODEX.as_bytes());
+    }
+
+    #[test]
+    fn a_file_that_cannot_go_back_is_reported_as_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                fs::write(path, "[broken").unwrap();
+                fs::rename(out.join("switch-1/file-1"), out.join("switch-1/kept")).unwrap();
+            }
+        });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "unfinished");
+        assert!(!error.message.contains("SENTINEL"));
+        let folder = unfinished(&out).unwrap().unwrap();
+        fs::rename(folder.join("kept"), folder.join("file-1")).unwrap();
+        fs::write(&codex, CODEX).unwrap();
+        assert!(undo(&out).unwrap().unwrap().exact);
+        assert!(fs::read(&claude).unwrap() == CLAUDE.as_bytes());
+    }
+
+    #[test]
+    fn a_stuck_file_does_not_stop_the_others_from_going_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                fs::write(path, "[broken").unwrap();
+            }
+        });
+        assert_eq!(result.err().unwrap().code, "unfinished");
+        assert!(fs::read(&claude).unwrap() == CLAUDE.as_bytes());
+        assert!(fs::read(&codex).unwrap() == b"[broken");
+    }
+
+    #[test]
+    fn a_file_that_never_changed_has_nothing_to_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let with_brisk = format!("{CODEX}\n[mcp_servers.brisk]\ncommand = \"older\"\n");
+        fs::write(&codex, &with_brisk).unwrap();
+        let mut planned = changes(&claude, &codex);
+        planned[1].slots = vec![slot(
+            &Kind::Codex,
+            &with_brisk,
+            &["docs"],
+            &after(&Kind::Codex),
+        )];
+        let codex_path = codex.clone();
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply_with(&out, planned, &mut |path| {
+                if path == codex_path {
+                    panic!("interrupted");
+                }
+            })
+        }));
+        assert!(stopped.is_err());
+        let saved = with_brisk.replace("\"m\"", "\"other\"");
+        fs::write(&codex, &saved).unwrap();
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.left.is_empty(), "{:?}", undone.left);
+        assert_eq!(undone.clients, BTreeSet::from(["Claude Code"]));
+        assert_eq!(fs::read_to_string(&codex).unwrap(), saved);
     }
 
     #[cfg(unix)]

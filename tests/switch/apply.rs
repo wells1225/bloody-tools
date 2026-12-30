@@ -240,7 +240,8 @@ fn one_yes_moves_and_undo_restores_bytes() {
     assert_eq!(out.status.code(), Some(0), "{report}");
     assert_eq!(report["ok"], true, "{report}");
     assert_eq!(report["changed"], true, "{report}");
-    assert_eq!(report["undo"]["command"], "brisk switch --undo", "{report}");
+    let command = report["undo"]["command"].as_str().unwrap();
+    assert!(command.ends_with(" switch --undo"), "{command}");
     let folder = report["undo"]["private_copy"].as_str().unwrap();
     assert!(Path::new(folder).is_dir(), "{folder}");
     let user = place(&report, "Claude Code", "all projects");
@@ -364,6 +365,7 @@ pub fn run() {
     a_later_server_joins();
     an_unfinished_switch_is_found_first();
     undo_without_a_switch();
+    undo_finds_another_folder();
     keys_only_where_they_belong();
     help_points_to_switch();
 }
@@ -473,7 +475,7 @@ fn an_allow_rule_is_reported() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
-        text.contains("Claude Code will ask again before it uses github."),
+        text.contains("github (Claude Code will ask again before using it)"),
         "{text}"
     );
     let after = claude(&sandbox);
@@ -541,7 +543,8 @@ fn one_client_fails_the_other_is_put_back() {
     let (out, report) = switch_yes(&sandbox, &[]);
     assert_eq!(out.status.code(), Some(2), "{report}");
     assert_eq!(report["ok"], false, "{report}");
-    assert_eq!(report["changed"], false, "{report}");
+    let message = report["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Nothing was moved."), "{message}");
     let after = snapshot(&sandbox);
     assert_eq!(after.0, before.0, "Claude file not put back");
     let codex = codex(&sandbox);
@@ -683,6 +686,34 @@ fn undo_without_a_switch() {
     assert_eq!(value["left"], json!([]), "{value}");
     assert_eq!(value["exact"], true, "{value}");
     assert!(!sandbox.path("Brisk").exists(), "output folder written");
+}
+
+fn undo_finds_another_folder() {
+    let sandbox = Sandbox::new();
+    write_claude(
+        &sandbox,
+        &json!({"mcpServers": {"github": peer("github", &[])}}),
+    );
+    write_codex(&sandbox, "");
+    let before = snapshot(&sandbox);
+    let folder = sandbox.path("my lists");
+    let folder = folder.to_str().unwrap();
+    let (out, report) = switch_yes(&sandbox, &["--out", folder]);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    let command = report["undo"]["command"].as_str().unwrap();
+    let (_, words) = command.split_once(" switch --undo --out ").unwrap();
+    assert!(words.contains("my lists"), "{command}");
+    assert!(!sandbox.path("Brisk").exists(), "output folder written");
+
+    let nothing = sandbox.run(&["switch", "--undo"], "");
+    let text = String::from_utf8(nothing.stdout).unwrap();
+    assert!(text.contains("There is no switch to undo."), "{text}");
+    let undo = sandbox.run(&["switch", "--undo", "--out", folder], "");
+    let text = String::from_utf8(undo.stdout).unwrap();
+    assert_eq!(undo.status.code(), Some(0), "{text}");
+    assert!(text.contains("Put back: github"), "{text}");
+    assert!(text.contains("Restart Claude Code."), "{text}");
+    assert_eq!(snapshot(&sandbox), before);
 }
 
 fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
