@@ -56,8 +56,8 @@ A server either moves exactly as it is, or stays where it is and keeps working a
 | One of its tools has a name Brisk cannot use, or its new full name is over 128 characters. Claude Code drops longer names. | Leave it where it is. |
 | It is `@playwright/mcp` or `chrome-devtools-mcp`. They keep a page open, and Brisk closes idle servers. | Keep it connected directly. |
 | A permission rule or hook gives a different answer for the new tool name than for the old one. This stops a "never do this" rule from quietly no longer applying. | Leave it where it is. |
-| An agent, skill, or command file names the server. | Leave it where it is. |
-| Another project has its own server with the same name. | Leave it where it is. |
+| A deny or ask rule, a hook, or one of your agent, skill, command, rule, `CLAUDE.md` or `AGENTS.md` files names the server. | Leave it where it is. |
+| Another project, `.mcp.json` or a project's Codex settings have a server with the same name. | Leave it where it is. |
 | Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
 | You passed `--keep` for it. | Run `brisk switch` without `--keep` for that server. |
 | It did not start, or its list of tools could not be read, when Brisk tried. | Check the server's command and run `brisk switch` again. |
@@ -67,7 +67,7 @@ A whole client stays as it is, shown before the question while the other client 
 | Reason the client stays | What you can do |
 | --- | --- |
 | Its settings cannot be read or changed safely. | Brisk prints the setup steps instead. |
-| Company-managed settings are present. | Leave the client as it is. |
+| Company-managed settings are present, or your own settings limit which servers may run. | Leave the client as it is. |
 | Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
 | Its Brisk entry uses a catalog that `brisk setup` did not write. | Point the entry at a catalog `brisk setup` wrote, or leave it as it is. |
@@ -109,4 +109,4 @@ Add it to Claude Code or Codex the normal way, then run `brisk switch` again. Se
 - Written instructions a server sends to the agent are not passed on, nor are roots, sampling or questions to the user.
 - Prompts get a longer name: `/mcp__git__summarize` becomes `/mcp__brisk__git__summarize`. The lists of tools, prompts and resources are the ones from the day of the switch. To refresh them, run `brisk switch --undo` and then `brisk switch` again.
 - Calls to different servers run one after another.
-- Company rules sent by a server at sign-in, and hooks inside plugins, cannot be seen from here.
+- Company rules sent by a server at sign-in, hooks inside plugins, and hook scripts outside your `hooks` folders cannot be seen from here. If such a script checks for a tool's old name, use `--keep` for that server.

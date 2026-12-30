@@ -563,9 +563,9 @@ fn build_place(
             Ok(rules) => {
                 for server in &mut place.servers {
                     if matches!(server.state, State::Move { .. })
-                        && let Some(file) = rules.mentions(&server.name)
+                        && let Some(reason) = rules.mentions(&server.name)
                     {
-                        server.state = State::Stay(format!("{} names it", clean(&file)));
+                        server.state = State::Stay(clean(&reason));
                     }
                 }
             }

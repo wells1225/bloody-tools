@@ -139,9 +139,9 @@ fn a_project_file_with_the_same_name_keeps_it() {
     let user = place(&report, "Claude Code", "all projects");
     assert!(!moved(user, "github"), "{user}");
     let reason = stayed(user, "github").unwrap_or_else(|| panic!("{user}"));
-    assert!(
-        reason.contains("the project file .mcp.json has a server with the same name"),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "the project file .mcp.json has a server with the same name"
     );
     assert!(moved(user, "other"), "{user}");
 }
