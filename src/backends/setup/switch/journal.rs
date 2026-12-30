@@ -313,6 +313,7 @@ fn try_file(
     index: usize,
     change: &FileChange,
     journal: &mut Journal,
+    touched: &mut bool,
     warning: &mut Option<String>,
     pause: &mut impl FnMut(&Path),
 ) -> Result<()> {
@@ -344,7 +345,13 @@ fn try_file(
     }
     write_journal(dir, journal)?;
     pause(&path);
-    replace(&path, &original, &updated, warning)?;
+    *touched = true;
+    if let Err(e) = replace(&path, &original, &updated, warning) {
+        if e.code == "conflict" {
+            *touched = false;
+        }
+        return Err(e);
+    }
     let written = read_text(&path)?;
     for slot in &change.slots {
         verify_after(slot, &written)?;
@@ -475,11 +482,20 @@ fn apply_with(
     };
     write_journal(&dir, &journal)?;
     let mut warning = None;
+    let mut touched = vec![false; changes.len()];
     for (index, change) in changes.iter().enumerate() {
         let mut attempts = 0;
         let outcome = loop {
             attempts += 1;
-            match try_file(&dir, index, change, &mut journal, &mut warning, pause) {
+            match try_file(
+                &dir,
+                index,
+                change,
+                &mut journal,
+                &mut touched[index],
+                &mut warning,
+                pause,
+            ) {
                 Ok(()) => break Ok(()),
                 Err(e) if e.code == "conflict" && attempts < 3 => continue,
                 Err(e) if e.code == "conflict" => break Err(settings_changed()),
@@ -490,12 +506,12 @@ fn apply_with(
             if let Some(message) = &warning {
                 first.message = format!("{} {}", first.message, message);
             }
-            return Err(rollback(&dir, &mut journal, first));
+            return Err(rollback(&dir, &mut journal, &touched, first));
         }
     }
     journal.state = State::Applied;
     if let Err(error) = write_journal(&dir, &journal) {
-        return Err(rollback(&dir, &mut journal, error));
+        return Err(rollback(&dir, &mut journal, &touched, error));
     }
     Ok(Applied {
         folder: dir,
@@ -504,9 +520,12 @@ fn apply_with(
 }
 
 /// Puts the changed files back. Returns the error to report.
-fn rollback(dir: &Path, journal: &mut Journal, first: Error) -> Error {
+fn rollback(dir: &Path, journal: &mut Journal, touched: &[bool], first: Error) -> Error {
     let mut stuck = None;
-    for rec in journal.files.iter().rev() {
+    for (index, rec) in journal.files.iter().enumerate().rev() {
+        if !touched[index] {
+            continue;
+        }
         let is_entry = |name: &str| rec.slots.iter().any(|slot| slot.entry == name);
         match undo_file(dir, rec, &mut None) {
             // An edited Brisk entry can still name the new lists.
@@ -1006,16 +1025,27 @@ mod tests {
     fn a_stuck_file_does_not_stop_the_others_from_going_back() {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
+        let third = dir.path().join("third.toml");
+        fs::write(&third, CODEX).unwrap();
         let out = dir.path().join("private");
+        let mut planned = changes(&claude, &codex);
+        planned.push(FileChange {
+            file: third.clone(),
+            slots: vec![slot(&Kind::Codex, CODEX, &["docs"], &after(&Kind::Codex))],
+        });
         let codex_path = codex.clone();
-        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
-            if path == codex_path {
-                fs::write(path, "[broken").unwrap();
+        let third_path = third.clone();
+        let result = apply_with(&out, planned, &mut |path| {
+            if path == third_path {
+                // Corrupt a file Brisk already changed, and fail the next write.
+                fs::write(&codex_path, "[broken").unwrap();
+                fs::write(path, "model = \"m\"\n").unwrap();
             }
         });
         assert_eq!(result.err().unwrap().code, "unfinished");
         assert!(fs::read(&claude).unwrap() == CLAUDE.as_bytes());
         assert!(fs::read(&codex).unwrap() == b"[broken");
+        assert_eq!(fs::read_to_string(&third).unwrap(), "model = \"m\"\n");
     }
 
     #[test]
@@ -1223,5 +1253,22 @@ mod tests {
         for message in messages {
             assert!(!message.contains("SENTINEL"), "an error holds a key");
         }
+    }
+
+    #[test]
+    fn rollback_does_not_put_back_a_deleted_server_on_an_unapplied_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                fs::write(path, "model = \"m\"\n").unwrap();
+            }
+        });
+        assert_eq!(result.err().unwrap().code, "conflict");
+        assert_eq!(fs::read(&claude).unwrap(), CLAUDE.as_bytes());
+        assert_eq!(fs::read_to_string(&codex).unwrap(), "model = \"m\"\n");
+        assert!(unfinished(&out).unwrap().is_none());
     }
 }
