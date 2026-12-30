@@ -343,13 +343,16 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
     match name {
         "csv" | "sort" if v.is_string() => write!(w, "{}", v.as_str().unwrap())?,
         "scrape" => {
+            let status = &v["metadata"]["statusCode"];
             if v["blocked"] == true {
-                eprintln!(
-                    "brisk: the site blocked the request (HTTP {})",
-                    v["metadata"]["statusCode"]
-                );
-            } else if let Some(warning) = v["warning"].as_str() {
-                eprintln!("brisk: scrape warning: {warning:?}");
+                eprintln!("brisk: the site blocked the request (HTTP {status})");
+            } else {
+                if status.as_u64().is_some_and(|code| code >= 400) {
+                    eprintln!("brisk: the site returned HTTP {status}");
+                }
+                if let Some(warning) = v["warning"].as_str() {
+                    eprintln!("brisk: scrape warning: {warning:?}");
+                }
             }
             write!(w, "{}", v["markdown"].as_str().unwrap())?;
         }
