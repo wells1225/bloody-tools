@@ -114,6 +114,42 @@ fn lists_all_three_places() {
     assert!(moved(codex, "codexone"), "{codex}");
 }
 
+fn explains_project_servers_saved_for_another_folder() {
+    let sandbox = Sandbox::new();
+    let parent = sandbox.0.path().to_str().unwrap();
+    write_claude(
+        &sandbox,
+        &json!({
+            "mcpServers": {"shared": server()},
+            "projects": {parent: {"mcpServers": {"parent_only": server()}}}
+        }),
+    );
+    let report = switch(&sandbox, &[]);
+    let user = place(&report, "Claude Code", "all projects");
+    assert!(moved(user, "shared"));
+    assert_eq!(report["places"].as_array().unwrap().len(), 1);
+    let hint = "brisk --root DIR switch";
+    let text = String::from_utf8(sandbox.run(&["switch"], "").stdout).unwrap();
+    assert!(text.contains(hint), "{text}");
+    assert!(!text.contains("parent_only"));
+    assert!(!report.to_string().contains("parent_only"));
+    assert!(report["warning"].as_str().unwrap().contains(hint));
+    assert!(switch(&sandbox, &["--only", "codex"])["warning"].is_null());
+
+    let here = sandbox.path("work");
+    write_claude(
+        &sandbox,
+        &json!({"projects": {
+            parent: {"mcpServers": {"parent_only": server()}},
+            here.to_str().unwrap(): {"mcpServers": {"local": server()}}
+        }}),
+    );
+    let report = switch(&sandbox, &[]);
+    let project = place(&report, "Claude Code", "this project");
+    assert!(moved(project, "local"));
+    assert!(report["warning"].is_null());
+}
+
 fn stays_with_a_reason() {
     let sandbox = Sandbox::new();
     let mut servers = json!({
@@ -427,6 +463,7 @@ fn a_brisk_that_is_turned_off_takes_no_servers() {
 
 pub fn run() {
     lists_all_three_places();
+    explains_project_servers_saved_for_another_folder();
     stays_with_a_reason();
     only_one_client();
     piped_yes_changes_nothing();
