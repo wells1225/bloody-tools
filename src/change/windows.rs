@@ -29,7 +29,7 @@ fn wide(path: &Path) -> Vec<u16> {
 
 // The parent directory can be more permissive than the file being edited.
 // Stage new contents for the owner only until ReplaceFileW merges the original ACL.
-pub(super) fn private_file(path: &Path) -> io::Result<File> {
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         ..Default::default()
