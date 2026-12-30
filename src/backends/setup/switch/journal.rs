@@ -1,7 +1,20 @@
 //! Changes the settings files, keeps a private copy and undoes a switch.
 use super::places::Kind;
-use crate::{Error, Result, backends::hidden::Hidden};
-use std::path::{Path, PathBuf};
+use crate::{
+    Error, Result,
+    backends::hidden::Hidden,
+    change,
+    workspace::{is_link, limited, regular, text},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+const MAX_SETTINGS: usize = 8 * 1024 * 1024;
 
 /// The planned change of one place.
 pub(super) struct Slot {
@@ -26,17 +39,1006 @@ pub(super) struct Undone {
     pub exact: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Prepared,
+    Applied,
+    Undone,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SlotRecord {
+    kind: String,
+    project: Option<String>,
+    removed: Vec<String>,
+    entry: String,
+    entry_after: String,
+    had_entry: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileRecord {
+    path: String,
+    copy: String,
+    before: String,
+    after: String,
+    slots: Vec<SlotRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    version: u32,
+    state: State,
+    files: Vec<FileRecord>,
+}
+
+fn sha(data: &str) -> String {
+    format!("{:x}", Sha256::digest(data.as_bytes()))
+}
+
+fn settings_changed() -> Error {
+    Error::new("conflict", "settings changed")
+}
+
+fn record_error(dir: &Path) -> Error {
+    Error::new(
+        "invalid_argument",
+        format!("The switch record in {} cannot be read", dir.display()),
+    )
+}
+
+fn resolve(path: &Path) -> Result<PathBuf> {
+    if is_link(&fs::symlink_metadata(path)?) {
+        Ok(fs::canonicalize(path)?)
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
+fn read_text(path: &Path) -> Result<String> {
+    let data = limited(regular(path)?, MAX_SETTINGS)?;
+    Ok(text(&data)?.to_owned())
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match read_text(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.code == "not_found" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn create_private(path: &Path) -> Result<fs::File> {
+    Ok(change::private_file(path)?)
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut file = create_private(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn new_folder(out: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(out)?;
+    let next = folders(out)?.last().map(|(n, _)| n + 1).unwrap_or(1);
+    let dir = out.join(format!("switch-{next}"));
+    #[cfg(unix)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    Ok(dir)
+}
+
+fn folders(out: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    let list = match fs::read_dir(out) {
+        Ok(list) => list,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found = Vec::new();
+    for entry in list {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix("switch-") else {
+            continue;
+        };
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(n) = rest.parse::<u64>() else { continue };
+        if entry.file_type()?.is_dir() {
+            found.push((n, entry.path()));
+        }
+    }
+    found.sort_by_key(|(n, _)| *n);
+    Ok(found)
+}
+
+fn slot_kind(rec: &SlotRecord) -> Result<Kind> {
+    match (rec.kind.as_str(), &rec.project) {
+        ("claude-user", _) => Ok(Kind::ClaudeUser),
+        ("claude-project", Some(project)) => Ok(Kind::ClaudeProject(project.clone())),
+        ("codex", _) => Ok(Kind::Codex),
+        _ => Err(Error::invalid("unknown settings place")),
+    }
+}
+
+fn slot_record(slot: &Slot) -> SlotRecord {
+    let (kind, project) = match &slot.kind {
+        Kind::ClaudeUser => ("claude-user", None),
+        Kind::ClaudeProject(p) => ("claude-project", Some(p.clone())),
+        Kind::Codex => ("codex", None),
+    };
+    SlotRecord {
+        kind: kind.into(),
+        project,
+        removed: slot.removed.iter().map(|(n, _)| n.clone()).collect(),
+        entry: slot.kind.entry_name().into(),
+        entry_after: sha(slot.brisk_after.expose()),
+        had_entry: slot.brisk_before.is_some(),
+    }
+}
+
+fn load_journal(dir: &Path) -> Result<Journal> {
+    let data = fs::read(dir.join("journal.json")).map_err(|_| record_error(dir))?;
+    let journal: Journal = serde_json::from_slice(&data).map_err(|_| record_error(dir))?;
+    if journal.version != 1
+        || journal
+            .files
+            .iter()
+            .any(|f| f.slots.iter().any(|s| slot_kind(s).is_err()))
+    {
+        return Err(record_error(dir));
+    }
+    Ok(journal)
+}
+
+fn write_journal(dir: &Path, journal: &Journal) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(journal)
+        .map_err(|_| Error::invalid("Cannot write the switch record"))?;
+    write_private_atomic(&dir.join("journal.json"), &bytes)
+}
+
+fn check_slot(slot: &Slot, text: &str) -> Result<()> {
+    let listed = super::entries(&slot.kind, text).map_err(|_| settings_changed())?;
+    for (name, raw) in &slot.removed {
+        match listed.iter().find(|(n, _)| n == name) {
+            Some((_, found)) if found.same(raw) => {}
+            _ => return Err(settings_changed()),
+        }
+    }
+    let existing = listed.iter().find(|(n, _)| n == slot.kind.entry_name());
+    match (&slot.brisk_before, existing) {
+        (Some(before), Some((_, found))) if found.same(before) => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(settings_changed()),
+    }
+}
+
+fn edit_slot(slot: &Slot, text: &str) -> Result<String> {
+    let remove: Vec<&str> = slot.removed.iter().map(|(n, _)| n.as_str()).collect();
+    let entry = slot.kind.entry_name();
+    let edit = super::Edit {
+        remove,
+        put: vec![(entry, &slot.brisk_after)],
+    };
+    super::edit(&slot.kind, text, &edit).map_err(|_| settings_changed())
+}
+
+fn verify_after(slot: &Slot, text: &str) -> Result<()> {
+    let listed = super::entries(&slot.kind, text).map_err(|_| settings_changed())?;
+    for (name, _) in &slot.removed {
+        if listed.iter().any(|(n, _)| n == name) {
+            return Err(settings_changed());
+        }
+    }
+    match listed.iter().find(|(n, _)| n == slot.kind.entry_name()) {
+        Some((_, found)) if found.same(&slot.brisk_after) => Ok(()),
+        _ => Err(settings_changed()),
+    }
+}
+
+fn try_file(
+    dir: &Path,
+    index: usize,
+    change: &FileChange,
+    journal: &mut Journal,
+    warning: &mut Option<String>,
+    pause: &mut impl FnMut(&Path),
+) -> Result<()> {
+    let path = resolve(&change.file)?;
+    let original = read_text(&path)?;
+    for slot in &change.slots {
+        check_slot(slot, &original)?;
+    }
+    let mut updated = original.clone();
+    for slot in &change.slots {
+        updated = edit_slot(slot, &updated)?;
+    }
+    let copy = format!("file-{}", index + 1);
+    write_private_atomic(&dir.join(&copy), original.as_bytes())?;
+    let record = FileRecord {
+        path: path
+            .to_str()
+            .ok_or_else(|| Error::invalid("Settings file path is not UTF-8"))?
+            .to_owned(),
+        copy,
+        before: sha(&original),
+        after: sha(&updated),
+        slots: change.slots.iter().map(slot_record).collect(),
+    };
+    if journal.files.len() == index {
+        journal.files.push(record);
+    } else {
+        journal.files[index] = record;
+    }
+    write_journal(dir, journal)?;
+    pause(&path);
+    match change::replace(&path, &original, &updated, MAX_SETTINGS) {
+        Ok(()) => {}
+        Err(e) if e.code == "conflict" => return Err(e),
+        Err(e) if e.code == "denied" || e.code == "limit" => return Err(e),
+        Err(e) => match read_text(&path) {
+            Ok(now) if sha(&now) == sha(&updated) => *warning = Some(e.message),
+            _ => return Err(e),
+        },
+    }
+    let written = read_text(&path)?;
+    for slot in &change.slots {
+        verify_after(slot, &written)?;
+    }
+    Ok(())
+}
+
+type PutBack = (Vec<String>, Vec<(String, String)>);
+
+fn undo_file(dir: &Path, rec: &FileRecord) -> Result<PutBack> {
+    let copy = read_text(&dir.join(&rec.copy))?;
+    let path = PathBuf::from(&rec.path);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match undo_file_once(&path, rec, &copy) {
+            Ok(result) => return Ok(result),
+            Err(e) if e.code == "conflict" && attempts < 3 => continue,
+            Err(e) if e.code == "conflict" => return Err(settings_changed()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn undo_file_once(path: &Path, rec: &FileRecord, copy: &str) -> Result<PutBack> {
+    let mut restored = Vec::new();
+    let mut left = Vec::new();
+    let Some(current) = read_optional(path)? else {
+        for rec_slot in &rec.slots {
+            for name in &rec_slot.removed {
+                left.push((name.clone(), "the settings file is gone".into()));
+            }
+        }
+        return Ok((restored, left));
+    };
+    let digest = sha(&current);
+    if digest == rec.before {
+        return Ok((restored, left));
+    }
+    if digest == rec.after {
+        change::replace(path, &current, copy, MAX_SETTINGS)?;
+        for rec_slot in &rec.slots {
+            for name in &rec_slot.removed {
+                if !restored.contains(name) {
+                    restored.push(name.clone());
+                }
+            }
+        }
+        return Ok((restored, left));
+    }
+    let mut updated = current.clone();
+    for rec_slot in &rec.slots {
+        let kind = slot_kind(rec_slot)?;
+        let old = super::entries(&kind, copy)
+            .map_err(|_| Error::invalid("The private copy cannot be read"))?;
+        let now = super::entries(&kind, &updated).map_err(|_| settings_changed())?;
+        let entry = rec_slot.entry.as_str();
+        let now_entry = now.iter().find(|(n, _)| n == entry);
+        let changed = match now_entry {
+            Some((_, raw)) => sha(raw.expose()) != rec_slot.entry_after,
+            None => false,
+        };
+        let mut remove: Vec<&str> = Vec::new();
+        let mut put: Vec<(&str, &Hidden)> = Vec::new();
+        if changed {
+            left.push((entry.to_owned(), "you changed it".into()));
+        } else if rec_slot.had_entry {
+            let old_entry = old
+                .iter()
+                .find(|(n, _)| n == entry)
+                .ok_or_else(|| Error::invalid("The private copy is incomplete"))?;
+            put.push((entry, &old_entry.1));
+        } else if now_entry.is_some() {
+            remove.push(entry);
+        }
+        for name in &rec_slot.removed {
+            if now.iter().any(|(n, _)| n == name.as_str()) {
+                left.push((name.clone(), "you added it again".into()));
+            } else {
+                let old_raw = old
+                    .iter()
+                    .find(|(n, _)| n == name.as_str())
+                    .ok_or_else(|| Error::invalid("The private copy is incomplete"))?;
+                put.push((name.as_str(), &old_raw.1));
+                if !restored.contains(name) {
+                    restored.push(name.clone());
+                }
+            }
+        }
+        if !remove.is_empty() || !put.is_empty() {
+            let next = super::edit(&kind, &updated, &super::Edit { remove, put })
+                .map_err(|_| settings_changed())?;
+            updated = next;
+        }
+    }
+    if updated != current {
+        change::replace(path, &current, &updated, MAX_SETTINGS)?;
+    }
+    Ok((restored, left))
+}
+
 /// Changes every file or none. Returns the private folder.
-pub(super) fn apply(_out: &Path, _changes: Vec<FileChange>) -> Result<PathBuf> {
-    Err(Error::invalid("not built yet"))
+pub(super) fn apply(out: &Path, changes: Vec<FileChange>) -> Result<PathBuf> {
+    apply_with(out, changes, &mut |_| ())
+}
+
+fn apply_with(
+    out: &Path,
+    changes: Vec<FileChange>,
+    pause: &mut impl FnMut(&Path),
+) -> Result<PathBuf> {
+    if changes.is_empty() {
+        return Err(Error::invalid("There is nothing to change"));
+    }
+    fs::create_dir_all(out)?;
+    let dir = new_folder(out)?;
+    let mut journal = Journal {
+        version: 1,
+        state: State::Prepared,
+        files: Vec::new(),
+    };
+    write_journal(&dir, &journal)?;
+    let mut warning = None;
+    for (index, change) in changes.iter().enumerate() {
+        let mut attempts = 0;
+        let outcome = loop {
+            attempts += 1;
+            match try_file(&dir, index, change, &mut journal, &mut warning, pause) {
+                Ok(()) => break Ok(()),
+                Err(e) if e.code == "conflict" && attempts < 3 => continue,
+                Err(e) if e.code == "conflict" => break Err(settings_changed()),
+                Err(e) => break Err(e),
+            }
+        };
+        if let Err(mut first) = outcome {
+            if let Some(message) = &warning {
+                first.message = format!("{} {}", first.message, message);
+            }
+            return rollback(&dir, &mut journal, first);
+        }
+    }
+    journal.state = State::Applied;
+    write_journal(&dir, &journal)?;
+    Ok(dir)
+}
+
+fn rollback(dir: &Path, journal: &mut Journal, first: Error) -> Result<PathBuf> {
+    let mut failed = None;
+    for rec in journal.files.iter().rev() {
+        if let Err(e) = undo_file(dir, rec) {
+            failed = Some((PathBuf::from(&rec.path), e));
+            break;
+        }
+    }
+    if let Some((path, e)) = failed {
+        return Err(Error::new(
+            e.code,
+            format!(
+                "The switch stopped and could not put back {}. The private folder {} still holds what is needed to undo it. {}",
+                path.display(),
+                dir.display(),
+                e.message
+            ),
+        ));
+    }
+    journal.state = State::Undone;
+    let _ = write_journal(dir, journal);
+    Err(first)
 }
 
 /// Undoes the newest switch that is not undone. Returns `None` when there is none.
-pub(super) fn undo(_out: &Path) -> Result<Option<Undone>> {
-    Err(Error::invalid("not built yet"))
+pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
+    let mut chosen = None;
+    for (_, dir) in folders(out)?.into_iter().rev() {
+        let journal = load_journal(&dir)?;
+        if journal.state != State::Undone {
+            chosen = Some((dir, journal));
+            break;
+        }
+    }
+    let Some((dir, mut journal)) = chosen else {
+        return Ok(None);
+    };
+    let mut restored = Vec::new();
+    let mut left = Vec::new();
+    for rec in &journal.files {
+        let (file_restored, file_left) = undo_file(&dir, rec)?;
+        for name in file_restored {
+            if !restored.contains(&name) {
+                restored.push(name);
+            }
+        }
+        left.extend(file_left);
+    }
+    let mut exact = true;
+    for rec in &journal.files {
+        match read_text(&PathBuf::from(&rec.path)) {
+            Ok(text) if sha(&text) == rec.before => {}
+            _ => {
+                exact = false;
+                break;
+            }
+        }
+    }
+    journal.state = State::Undone;
+    write_journal(&dir, &journal)?;
+    Ok(Some(Undone {
+        restored,
+        left,
+        exact,
+    }))
 }
 
 /// The private folder of a switch that stopped halfway.
-pub(super) fn unfinished(_out: &Path) -> Result<Option<PathBuf>> {
-    Ok(None)
+pub(super) fn unfinished(out: &Path) -> Result<Option<PathBuf>> {
+    let mut newest_prepared = None;
+    let mut newest_applied = None;
+    for (n, dir) in folders(out)? {
+        let journal = load_journal(&dir)?;
+        match journal.state {
+            State::Prepared => newest_prepared = Some((n, dir)),
+            State::Applied => newest_applied = Some(n),
+            State::Undone => {}
+        }
+    }
+    Ok(match newest_prepared {
+        Some((n, dir)) if newest_applied.is_none_or(|a| n > a) => Some(dir),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE: &str = "{\n  \"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-github\"}},\n    \"linear\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-linear\"}}\n  },\n  \"projects\": {\n    \"P\": {\n      \"mcpServers\": {\n        \"pj\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-pj\"}}\n      }\n    }\n  },\n  \"numStartups\": 1\n}\n";
+    const CODEX: &str = "model = \"m\"\n\n[mcp_servers.docs]\ncommand = \"npx\"\nenv = { API_KEY = \"SENTINEL-docs\" }\n";
+
+    fn take(listed: &mut Vec<(String, Hidden)>, name: &str) -> Hidden {
+        let i = listed.iter().position(|(n, _)| n == name).expect("entry");
+        listed.remove(i).1
+    }
+
+    fn slot(kind: &Kind, text: &str, remove: &[&str], after: &Hidden) -> Slot {
+        let mut listed = super::super::entries(kind, text).unwrap();
+        let removed = remove
+            .iter()
+            .map(|n| ((*n).to_string(), take(&mut listed, n)))
+            .collect();
+        let brisk_before = listed
+            .iter()
+            .position(|(n, _)| n == kind.entry_name())
+            .map(|i| listed.remove(i).1);
+        Slot {
+            kind: kind.clone(),
+            removed,
+            brisk_before,
+            brisk_after: Hidden::new(after.expose().to_owned()),
+        }
+    }
+
+    fn after(kind: &Kind) -> Hidden {
+        match kind {
+            Kind::Codex => Hidden::new("command = \"brisk\"\n".into()),
+            _ => Hidden::new("{\"command\":\"brisk\"}".into()),
+        }
+    }
+
+    fn setup(dir: &Path) -> (PathBuf, PathBuf) {
+        let claude = dir.join("claude.json");
+        let codex = dir.join("config.toml");
+        fs::write(&claude, CLAUDE).unwrap();
+        fs::write(&codex, CODEX).unwrap();
+        (claude, codex)
+    }
+
+    fn changes(claude: &Path, codex: &Path) -> Vec<FileChange> {
+        let user = Kind::ClaudeUser;
+        let project = Kind::ClaudeProject("P".into());
+        let codex_kind = Kind::Codex;
+        vec![
+            FileChange {
+                file: claude.to_path_buf(),
+                slots: vec![
+                    slot(&user, CLAUDE, &["github", "linear"], &after(&user)),
+                    slot(&project, CLAUDE, &["pj"], &after(&project)),
+                ],
+            },
+            FileChange {
+                file: codex.to_path_buf(),
+                slots: vec![slot(&codex_kind, CODEX, &["docs"], &after(&codex_kind))],
+            },
+        ]
+    }
+
+    fn names(kind: &Kind, text: &str) -> Vec<String> {
+        super::super::entries(kind, text)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    #[test]
+    fn one_switch_and_undo_restores_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        assert!(folder.starts_with(&out));
+        let text = fs::read_to_string(&claude).unwrap();
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        assert_eq!(
+            names(&Kind::ClaudeProject("P".into()), &text),
+            vec!["brisk-project"]
+        );
+        let ct = fs::read_to_string(&codex).unwrap();
+        assert_eq!(names(&Kind::Codex, &ct), vec!["brisk"]);
+        let undone = undo(&out).unwrap().unwrap();
+        for name in ["github", "linear", "pj", "docs"] {
+            assert!(undone.restored.contains(&name.to_string()));
+        }
+        assert!(undone.left.is_empty(), "nothing left");
+        assert!(undone.exact);
+        assert!(
+            fs::read(&claude).unwrap() == CLAUDE.as_bytes(),
+            "claude differs"
+        );
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+        assert!(undo(&out).unwrap().is_none());
+    }
+
+    #[test]
+    fn client_saves_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let mut calls = 0;
+        apply_with(&out, changes(&claude, &codex), &mut |path| {
+            calls += 1;
+            if calls == 1 {
+                let text = fs::read_to_string(path).unwrap();
+                let saved = text.replace("\"numStartups\": 1", "\"numStartups\": 2");
+                fs::write(path, saved).unwrap();
+            }
+        })
+        .unwrap();
+        let text = fs::read_to_string(&claude).unwrap();
+        assert!(text.contains("\"numStartups\": 2"));
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.exact);
+        let restored = fs::read_to_string(&claude).unwrap();
+        assert!(restored.contains("\"numStartups\": 2"));
+        assert!(restored.contains("SENTINEL-github"));
+    }
+
+    #[test]
+    fn changed_server_stops_the_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            let text = fs::read_to_string(path).unwrap();
+            let saved = text.replace("SENTINEL-github", "SENTINEL-github-2");
+            fs::write(path, saved).unwrap();
+        });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "conflict");
+        assert_eq!(error.message, "settings changed");
+        let left = fs::read_to_string(&claude).unwrap();
+        assert!(left.contains("SENTINEL-github-2"));
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+    }
+
+    #[test]
+    fn three_saves_stop_the_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let mut calls = 0;
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            calls += 1;
+            let mut text = fs::read_to_string(path).unwrap();
+            text.push('\n');
+            fs::write(path, text).unwrap();
+        });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "conflict");
+        assert_eq!(error.message, "settings changed");
+        assert_eq!(calls, 3);
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+        let claude_now = fs::read_to_string(&claude).unwrap();
+        assert_eq!(claude_now, format!("{CLAUDE}\n\n\n"));
+    }
+
+    #[test]
+    fn undo_after_the_client_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        apply(&out, changes(&claude, &codex)).unwrap();
+        let text = fs::read_to_string(&claude).unwrap();
+        let mut saved = text.replace("\"numStartups\": 1", "\"numStartups\": 1,\n  \"newKey\": 1");
+        let extra = "\"mcpServers\": {\n    \"extra\": {\"command\":\"x\"},";
+        saved = saved.replacen("\"mcpServers\": {", extra, 1);
+        fs::write(&claude, saved).unwrap();
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(!undone.exact);
+        assert!(undone.left.is_empty(), "nothing left");
+        let now = fs::read_to_string(&claude).unwrap();
+        assert!(now.contains("\"newKey\": 1"));
+        assert!(now.contains("SENTINEL-github"));
+        let mut user = names(&Kind::ClaudeUser, &now);
+        user.sort();
+        assert_eq!(user, vec!["extra", "github", "linear"]);
+        let mut project = names(&Kind::ClaudeProject("P".into()), &now);
+        project.sort();
+        assert_eq!(project, vec!["pj"]);
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+    }
+
+    #[test]
+    fn undo_leaves_user_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        apply(&out, changes(&claude, &codex)).unwrap();
+        let text = fs::read_to_string(&claude).unwrap();
+        let mut edited = text.replace(
+            "\"brisk\": {\"command\":\"brisk\"}",
+            "\"brisk\": {\"command\":\"brisk-edited\"}",
+        );
+        edited = edited.replacen(
+            "\"mcpServers\": {",
+            "\"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-github\"}},",
+            1,
+        );
+        fs::write(&claude, edited).unwrap();
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(!undone.exact);
+        assert!(
+            undone
+                .left
+                .contains(&("github".into(), "you added it again".into()))
+        );
+        assert!(
+            undone
+                .left
+                .contains(&("brisk".into(), "you changed it".into()))
+        );
+        assert!(undone.restored.contains(&"linear".to_string()));
+        assert!(undone.restored.contains(&"pj".to_string()));
+        let now = fs::read_to_string(&claude).unwrap();
+        assert!(now.contains("brisk-edited"));
+        assert!(now.contains("SENTINEL-linear"));
+        let mut user = names(&Kind::ClaudeUser, &now);
+        user.sort();
+        assert_eq!(user, vec!["brisk", "github", "linear"]);
+        assert_eq!(names(&Kind::ClaudeProject("P".into()), &now), vec!["pj"]);
+    }
+
+    #[test]
+    fn second_file_fails_first_goes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                let text = fs::read_to_string(path).unwrap();
+                let saved = text.replace("SENTINEL-docs", "SENTINEL-docs-2");
+                fs::write(path, saved).unwrap();
+            }
+        });
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "conflict");
+        assert_eq!(error.message, "settings changed");
+        assert!(
+            fs::read(&claude).unwrap() == CLAUDE.as_bytes(),
+            "claude differs"
+        );
+        let ct = fs::read_to_string(&codex).unwrap();
+        assert!(ct.contains("SENTINEL-docs-2"));
+    }
+
+    #[test]
+    fn put_back_keeps_a_new_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let claude_path = claude.clone();
+        let mut broke = false;
+        let result = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path && !broke {
+                broke = true;
+                let text = fs::read_to_string(path).unwrap();
+                let saved = text.replace("SENTINEL-docs", "SENTINEL-docs-2");
+                fs::write(path, saved).unwrap();
+                let text = fs::read_to_string(&claude_path).unwrap();
+                let saved = text.replace("\"numStartups\": 1", "\"numStartups\": 2");
+                fs::write(&claude_path, saved).unwrap();
+            }
+        });
+        assert!(result.is_err());
+        let now = fs::read_to_string(&claude).unwrap();
+        assert!(now.contains("\"numStartups\": 2"));
+        assert!(now.contains("SENTINEL-github"));
+        let mut user = names(&Kind::ClaudeUser, &now);
+        user.sort();
+        assert_eq!(user, vec!["github", "linear"]);
+        assert_eq!(names(&Kind::ClaudeProject("P".into()), &now), vec!["pj"]);
+    }
+
+    #[test]
+    fn interrupted_between_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let codex_path = codex.clone();
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply_with(&out, changes(&claude, &codex), &mut |path| {
+                if path == codex_path {
+                    panic!("interrupted");
+                }
+            })
+        }));
+        assert!(stopped.is_err());
+        let folder = unfinished(&out).unwrap().unwrap();
+        assert!(folder.starts_with(&out));
+        assert!(folder.join("journal.json").exists());
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.exact);
+        assert!(
+            fs::read(&claude).unwrap() == CLAUDE.as_bytes(),
+            "claude differs"
+        );
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+        assert!(unfinished(&out).unwrap().is_none());
+        assert!(unfinished(&dir.path().join("absent")).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_settings_file_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        let real = real_dir.join("claude.json");
+        fs::write(&real, CLAUDE).unwrap();
+        let link = dir.path().join("claude.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let codex = dir.path().join("config.toml");
+        fs::write(&codex, CODEX).unwrap();
+        let out = dir.path().join("private");
+        let change = vec![FileChange {
+            file: link.clone(),
+            slots: vec![slot(
+                &Kind::ClaudeUser,
+                CLAUDE,
+                &["github", "linear"],
+                &after(&Kind::ClaudeUser),
+            )],
+        }];
+        apply(&out, change).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let text = fs::read_to_string(&real).unwrap();
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.exact);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(
+            fs::read(&real).unwrap() == CLAUDE.as_bytes(),
+            "target differs"
+        );
+    }
+
+    #[test]
+    fn undo_twice_goes_two_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let user = Kind::ClaudeUser;
+        let project = Kind::ClaudeProject("P".into());
+        let codex_kind = Kind::Codex;
+        let first = vec![
+            FileChange {
+                file: claude.clone(),
+                slots: vec![
+                    slot(&user, CLAUDE, &["github"], &after(&user)),
+                    slot(&project, CLAUDE, &["pj"], &after(&project)),
+                ],
+            },
+            FileChange {
+                file: codex.clone(),
+                slots: vec![slot(&codex_kind, CODEX, &["docs"], &after(&codex_kind))],
+            },
+        ];
+        apply(&out, first).unwrap();
+        let after_first_claude = fs::read_to_string(&claude).unwrap();
+        let second = vec![FileChange {
+            file: claude.clone(),
+            slots: vec![slot(
+                &user,
+                &after_first_claude,
+                &["linear"],
+                &Hidden::new("{\"command\":\"brisk2\"}".into()),
+            )],
+        }];
+        apply(&out, second).unwrap();
+        let one = undo(&out).unwrap().unwrap();
+        assert!(one.exact);
+        assert!(
+            fs::read(&claude).unwrap() == after_first_claude.as_bytes(),
+            "one back differs"
+        );
+        let two = undo(&out).unwrap().unwrap();
+        assert!(two.exact);
+        assert!(
+            fs::read(&claude).unwrap() == CLAUDE.as_bytes(),
+            "claude differs"
+        );
+        assert!(
+            fs::read(&codex).unwrap() == CODEX.as_bytes(),
+            "codex differs"
+        );
+        assert!(undo(&out).unwrap().is_none());
+    }
+
+    #[test]
+    fn private_copy_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        assert!(folder.join("journal.json").exists());
+        assert!(folder.join("file-1").exists());
+        assert!(folder.join("file-2").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "wrong folder mode");
+            for name in ["journal.json", "file-1", "file-2"] {
+                let mode = fs::metadata(folder.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "wrong file mode for {name}");
+            }
+        }
+        #[cfg(windows)]
+        {
+            println!("Windows access list check skipped: no ACL helper in tests");
+        }
+    }
+
+    #[test]
+    fn journal_has_no_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let folder = apply(&out, changes(&claude, &codex)).unwrap();
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("file-") {
+                continue;
+            }
+            let data = fs::read_to_string(entry.path()).unwrap();
+            assert!(!data.contains("SENTINEL"), "the record holds a key");
+        }
+        let copy = fs::read_to_string(folder.join("file-1")).unwrap();
+        assert!(copy.contains("SENTINEL"));
+    }
+
+    #[test]
+    fn errors_have_no_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = setup(dir.path());
+        let out = dir.path().join("private");
+        let mut messages = Vec::new();
+        let empty = apply(&out, vec![]).err().unwrap();
+        messages.push(empty.message);
+        let changed = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            let text = fs::read_to_string(path).unwrap();
+            let saved = text.replace("SENTINEL-github", "SENTINEL-github-2");
+            fs::write(path, saved).unwrap();
+        })
+        .err()
+        .unwrap();
+        messages.push(changed.message);
+        fs::create_dir_all(dir.path().join("again")).unwrap();
+        let (claude, codex) = setup(&dir.path().join("again"));
+        let codex_path = codex.clone();
+        let failed = apply_with(&out, changes(&claude, &codex), &mut |path| {
+            if path == codex_path {
+                let text = fs::read_to_string(path).unwrap();
+                let saved = text.replace("SENTINEL-docs", "SENTINEL-docs-2");
+                fs::write(path, saved).unwrap();
+            }
+        })
+        .err()
+        .unwrap();
+        messages.push(failed.message);
+        let folder = folders(&out).unwrap().pop().unwrap().1;
+        let before = fs::read(folder.join("journal.json")).unwrap();
+        fs::write(folder.join("journal.json"), b"not a journal").unwrap();
+        let broken = undo(&out).err().unwrap();
+        messages.push(broken.message);
+        fs::write(folder.join("journal.json"), before).unwrap();
+        for message in messages {
+            assert!(!message.contains("SENTINEL"), "an error holds a key");
+        }
+    }
 }

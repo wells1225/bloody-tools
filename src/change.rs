@@ -100,6 +100,8 @@ mod windows;
 
 #[cfg(windows)]
 use windows::prepare;
+#[cfg(windows)]
+pub(crate) use windows::private_file;
 
 #[cfg(target_os = "linux")]
 fn has_attributes(file: &std::fs::File) -> Result<bool> {
