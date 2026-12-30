@@ -172,7 +172,7 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn new_folder(out: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(out)?;
+    super::output::create_private_dir(out)?;
     let next = folders(out)?.last().map(|(n, _)| n + 1).unwrap_or(1);
     let dir = out.join(format!("switch-{next}"));
     #[cfg(unix)]
@@ -1191,6 +1191,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let out_mode = fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+            assert_eq!(out_mode, 0o700, "wrong output folder mode");
             let dir_mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700, "wrong folder mode");
             for name in ["journal.json", "file-1", "file-2"] {

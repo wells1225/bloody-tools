@@ -404,14 +404,7 @@ fn merge_variables(names: &mut BTreeMap<String, bool>, source: &BTreeMap<String,
     }
 }
 
-pub(super) fn write(
-    dir: &Path,
-    root: &Path,
-    manifest: &Manifest,
-    inventory: &Inventory,
-    connection: &super::Connection<'_>,
-    notes: Vec<String>,
-) -> Result<Written> {
+pub(super) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -420,6 +413,18 @@ pub(super) fn write(
         builder.mode(0o700);
     }
     builder.create(dir)?;
+    Ok(())
+}
+
+pub(super) fn write(
+    dir: &Path,
+    root: &Path,
+    manifest: &Manifest,
+    inventory: &Inventory,
+    connection: &super::Connection<'_>,
+    notes: Vec<String>,
+) -> Result<Written> {
+    create_private_dir(dir)?;
     let dir = outside(dir, root)?;
     let (source, dest) = next_pair(&dir)?;
     let catalog = client_path(&dest);
