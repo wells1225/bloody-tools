@@ -754,6 +754,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_edit_is_not_a_concurrent_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original =
+            "mcp_servers.brisk.command = 'brisk'\n[mcp_servers.docs]\ncommand = 'docs'\n";
+        fs::write(&path, original).unwrap();
+        let kind = Kind::Codex;
+        let change = FileChange {
+            file: path.clone(),
+            slots: vec![slot(&kind, original, &["docs"], &after(&kind))],
+        };
+        let error = apply(&dir.path().join("private"), vec![change])
+            .err()
+            .unwrap();
+        assert_ne!(error.code, "conflict");
+        assert!(error.message.contains("cannot be edited exactly"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
     fn client_saves_in_between() {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());

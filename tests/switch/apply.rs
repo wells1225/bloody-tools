@@ -295,22 +295,20 @@ fn one_yes_moves_and_undo_restores_bytes() {
     let user_entry = after["mcpServers"]["brisk"].clone();
     let project_entry =
         after["projects"][root.to_str().unwrap()]["mcpServers"]["brisk-project"].clone();
-    if after["mcpServers"]["brisk"]["command"].is_string() {
-        call_entry(
-            user_entry["command"].as_str().unwrap(),
-            &entry_args(&user_entry),
-            &entry_env(&user_entry),
-            &root,
-            &["github__echo"],
-        );
-        call_entry(
-            project_entry["command"].as_str().unwrap(),
-            &entry_args(&project_entry),
-            &entry_env(&project_entry),
-            &root,
-            &["local__echo"],
-        );
-    }
+    call_entry(
+        user_entry["command"].as_str().unwrap(),
+        &entry_args(&user_entry),
+        &entry_env(&user_entry),
+        &root,
+        &["github__echo"],
+    );
+    call_entry(
+        project_entry["command"].as_str().unwrap(),
+        &entry_args(&project_entry),
+        &entry_env(&project_entry),
+        &root,
+        &["local__echo"],
+    );
     let (command, args, env) = codex_entry(&after_codex);
     call_entry(&command, &args, &env, &root, &["docs__echo"]);
 
@@ -365,6 +363,7 @@ fn one_yes_moves_and_undo_restores_bytes() {
 
 pub fn run() {
     one_yes_moves_and_undo_restores_bytes();
+    partial_codex_switch_preserves_root_settings_after_dotted_keys();
     without_yes_nothing_is_written();
     a_deny_rule_for_one_tool_keeps_the_server();
     an_allow_rule_is_reported();
@@ -381,6 +380,35 @@ pub fn run() {
     undo_finds_another_folder();
     keys_only_where_they_belong();
     help_points_to_switch();
+}
+
+fn partial_codex_switch_preserves_root_settings_after_dotted_keys() {
+    for mode in [
+        "mcp_servers.b.args = [\"--peer\", \"b\", \"dead\"]",
+        "mcp_servers.b.enabled = false",
+    ] {
+        let sandbox = Sandbox::new();
+        let exe = json!(peer_exe());
+        let kept =
+            format!("mcp_servers.b.command = {exe}\n{mode}\n# Keep my model\nmodel = \"gpt-5\"\n");
+        let before = format!(
+            "mcp_servers.a.command = {exe}\nmcp_servers.a.args = [\"--peer\", \"a\"]\n{kept}"
+        );
+        write_codex(&sandbox, &before);
+        let (out, report) = switch_yes(&sandbox, &[]);
+        assert!(out.status.success(), "{report}");
+        let row = place(&report, "Codex", "all projects");
+        assert_eq!(moved_names(row), ["a"], "{row}");
+        assert!(stayed(row, "b").is_some(), "{row}");
+        let settings = codex(&sandbox);
+        assert_eq!(settings["model"].as_str(), Some("gpt-5"));
+        assert!(settings["mcp_servers"]["brisk"]["command"].is_str());
+        let path = sandbox.path("codex/config.toml");
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&kept));
+        let undo = sandbox.run(&["switch", "--undo", "--json"], "");
+        assert!(undo.status.success());
+        assert_eq!(fs::read_to_string(path).unwrap(), before);
+    }
 }
 
 fn without_yes_nothing_is_written() {
