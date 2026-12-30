@@ -577,7 +577,7 @@ mod tests {
         assert!(shared.conflict(&value("KEY", "a"), &none).is_ok());
         assert!(shared.conflict(&value("SHELL_KEY", "b"), &none).is_err());
         let shell = BTreeSet::from(["SHELL_KEY".to_owned()]);
-        assert!(shared.conflict(&Overlay::new(), &shell).is_ok());
+        assert!(shared.conflict(&Overlay::new(), &shell).is_err());
     }
 
     #[test]

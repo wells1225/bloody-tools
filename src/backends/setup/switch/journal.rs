@@ -1234,8 +1234,9 @@ mod tests {
     fn private_copy_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
-        let out = dir.path().join("private");
+        let out = dir.path().join("parent").join("private");
         let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
+        assert_eq!(folder, out.join("switch-1"));
         assert!(folder.join("journal.json").exists());
         assert!(folder.join("file-1").exists());
         assert!(folder.join("file-2").exists());
@@ -1254,6 +1255,22 @@ mod tests {
                     & 0o777;
                 assert_eq!(mode, 0o600, "wrong file mode for {name}");
             }
+        }
+        #[cfg(windows)]
+        for path in [folder.as_path(), &out, out.parent().unwrap()] {
+            assert_eq!(
+                access_list(path),
+                "D:P(A;OICI;FA;;;OW)",
+                "{}",
+                path.display()
+            );
+            let sub = path.join("sub");
+            fs::create_dir(&sub).unwrap();
+            fs::write(sub.join("file"), "test").unwrap();
+            fs::rename(sub.join("file"), sub.join("renamed")).unwrap();
+            fs::remove_file(sub.join("renamed")).unwrap();
+            fs::rename(&sub, path.join("renamed")).unwrap();
+            fs::remove_dir(path.join("renamed")).unwrap();
         }
         #[cfg(windows)]
         for name in ["journal.json", "file-1", "file-2"] {

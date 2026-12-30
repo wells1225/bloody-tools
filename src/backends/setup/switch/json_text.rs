@@ -613,6 +613,18 @@ mod tests {
     }
 
     #[test]
+    fn keeps_mixed_whitespace_between_untouched_entries() {
+        let before = "{\"mcpServers\":{\"old\":{}, \"a\":{} ,\r\n\t\"b\" : { },\t\"c\":{}}}";
+        let after = "{\"mcpServers\":{\"a\":{} ,\r\n\t\"b\" : { },\t\"c\":{}, \"brisk\":{}}}";
+        let brisk = hidden("{}");
+        let change = Edit {
+            remove: vec!["old"],
+            put: vec![("brisk", &brisk)],
+        };
+        assert_eq!(edit(before, &At::Top, &change).unwrap(), after);
+    }
+
+    #[test]
     fn keeps_indents() {
         let before = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"one\": {\"command\":\"a\"},\n        \"two\": {\"command\":\"b\"}\n    },\n    \"z\": 2\n}\n";
         let after = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"two\": {\"command\":\"b\"},\n        \"brisk\": {\"command\":\"x\"}\n    },\n    \"z\": 2\n}\n";

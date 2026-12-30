@@ -371,8 +371,10 @@ pub fn run() {
     one_client_fails_the_other_is_put_back();
     a_later_server_joins();
     servers_in_one_brisk_get_only_their_own_key();
+    codex_keeps_an_earlier_key_out_of_env_vars();
     a_new_key_does_not_replace_one_from_the_shell();
     a_codex_hook_pattern_keeps_the_server();
+    undo_reports_uneditable_dotted_keys();
     undo_only_changes_the_settings_in_use();
     plain_text_says_what_to_do_next();
     an_unfinished_switch_is_found_first();
@@ -712,6 +714,50 @@ fn servers_in_one_brisk_get_only_their_own_key() {
     assert_eq!(seen, expected, "{log}");
 }
 
+fn codex_keeps_an_earlier_key_out_of_env_vars() {
+    let sandbox = Sandbox::new();
+    let server = |name: &str| {
+        format!(
+            "[mcp_servers.{name}]\ncommand = {}\nargs = ['--peer', '{name}']\n",
+            json!(peer_exe())
+        )
+    };
+    let with_key = |name: &str| format!("{}env_vars = ['DEMO_API_KEY']\n", server(name));
+    write_codex(&sandbox, &with_key("old"));
+    let (_, report) = switch_yes(&sandbox, &[]);
+    let catalog = place(&report, "Codex", "all projects")["catalog"]
+        .as_str()
+        .unwrap();
+    let catalog: Value = serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+    assert_eq!(
+        catalog["servers"]["old"]["pass_env"],
+        json!(["DEMO_API_KEY"])
+    );
+
+    let path = sandbox.path("codex/config.toml");
+    let mut settings: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+    settings["mcp_servers"]["brisk"]
+        .as_table_mut()
+        .unwrap()
+        .remove("env_vars")
+        .unwrap();
+    write_codex(
+        &sandbox,
+        &format!("{settings}\n{}{}", with_key("new"), server("free")),
+    );
+    let (out, report) = switch_yes(&sandbox, &[]);
+    assert!(out.status.success(), "{report}");
+    let row = place(&report, "Codex", "all projects");
+    assert_eq!(moved_names(row), ["free"], "{row}");
+    assert_eq!(
+        stayed(row, "new").as_deref(),
+        Some("adding DEMO_API_KEY to Brisk could change what another server receives")
+    );
+    let servers = &codex(&sandbox)["mcp_servers"];
+    assert_eq!(servers["new"]["env_vars"][0].as_str(), Some("DEMO_API_KEY"));
+    assert!(servers["brisk"].get("env_vars").is_none());
+}
+
 /// Setup prints an entry without the key when the key is only set in the shell.
 fn a_new_key_does_not_replace_one_from_the_shell() {
     let sandbox = Sandbox::new();
@@ -739,7 +785,7 @@ fn a_new_key_does_not_replace_one_from_the_shell() {
     assert_eq!(moved_names(user), ["free"], "{user}");
     assert_eq!(
         stayed(user, "new").as_deref(),
-        Some("a server already in Brisk takes DEMO_API_KEY from your shell")
+        Some("adding DEMO_API_KEY to Brisk could change what another server receives")
     );
     let after = claude(&sandbox);
     assert_eq!(after["mcpServers"]["new"], settings["mcpServers"]["new"]);
@@ -766,6 +812,44 @@ fn a_codex_hook_pattern_keeps_the_server() {
     assert!(after["mcp_servers"].get("github").is_some());
 }
 
+fn undo_reports_uneditable_dotted_keys() {
+    let sandbox = Sandbox::new();
+    write_codex(
+        &sandbox,
+        &format!(
+            "[mcp_servers.brisk]\ncommand = 'brisk'\nargs = ['mcp']\n\
+             [mcp_servers.docs]\ncommand = {}\nargs = ['--peer', 'docs']\n",
+            json!(peer_exe())
+        ),
+    );
+    let (_, report) = switch_yes(&sandbox, &[]);
+    assert_eq!(report["changed"], true, "{report}");
+    let entry = &codex(&sandbox)["mcp_servers"]["brisk"];
+    let dotted = format!(
+        "mcp_servers.brisk.command = {}\nmcp_servers.brisk.args = {}\n",
+        json!(entry["command"]),
+        json!(entry["args"])
+    );
+    for (settings, why) in [
+        (dotted.as_str(), "this server cannot be edited exactly"),
+        ("mcp_servers = 1\n", "mcp_servers is not a table"),
+    ] {
+        write_codex(&sandbox, settings);
+        let undo = sandbox.run(&["switch", "--undo", "--json"], "");
+        assert_eq!(undo.status.code(), Some(2), "{undo:?}");
+        let text = String::from_utf8_lossy(&undo.stdout);
+        assert!(
+            text.contains(&format!("Brisk could not edit the settings because {why}.")),
+            "{text}"
+        );
+        assert!(!text.contains("Your settings changed"), "{text}");
+        assert_eq!(
+            fs::read_to_string(sandbox.path("codex/config.toml")).unwrap(),
+            settings
+        );
+    }
+}
+
 fn undo_only_changes_the_settings_in_use() {
     let sandbox = Sandbox::new();
     write_claude(
@@ -786,6 +870,13 @@ fn undo_only_changes_the_settings_in_use() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let text = String::from_utf8_lossy(&output.stderr) + String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("CLAUDE_CONFIG_DIR"), "{text}");
+    assert_eq!(fs::read(&victim).unwrap(), before);
+
+    journal["files"][0]["slots"] = json!([]);
+    fs::write(&record, journal.to_string()).unwrap();
+    let output = sandbox.run(&["switch", "--undo", "--json"], "");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cannot be read"));
     assert_eq!(fs::read(&victim).unwrap(), before);
 
     fs::write(&record, good).unwrap();

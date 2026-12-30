@@ -794,3 +794,44 @@ pub(super) fn load(
     }
     selection
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_network_and_device_paths_from_local_disks() {
+        for path in [
+            r"\\server\share\proj",
+            "//server/share/proj",
+            "//wsl.localhost/Ubuntu/proj",
+            r"\\wsl$\Ubuntu\proj",
+            r"\\?\UNC\server\share\proj",
+            r"\\.\pipe\brisk",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\proj",
+        ] {
+            assert!(network_or_device(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\proj", r"\\?\C:\proj"] {
+            assert!(!network_or_device(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_device_path_cannot_claim_a_local_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = sources::client_path(dir.path());
+        fs::write(out.join("manifest-1.json"), "{}").unwrap();
+        let catalog = out.join("catalog-1.json");
+        assert!(own_catalog(&catalog, out));
+        let device = PathBuf::from(format!(r"\\.\{}", catalog.display()));
+        assert!(!own_catalog(&device, out));
+    }
+
+    #[test]
+    fn overview_skips_unc_project_keys() {
+        let text = r#"{"projects":{"//server/share/proj":{},"C:/proj":{}}}"#;
+        let info = overview(Path::new(r"C:\proj"), text).unwrap();
+        assert_eq!(info.matching, ["C:/proj"]);
+    }
+}
