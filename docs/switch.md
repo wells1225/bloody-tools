@@ -1,0 +1,112 @@
+# One-step switching
+
+## What it does
+
+`brisk switch` reads the tool server settings of Claude Code and Codex, shows which servers can move into Brisk and which stay, asks one question, and moves the ones that can move. `brisk switch --undo` puts everything back.
+
+```sh
+brisk switch
+brisk switch --undo
+```
+
+It handles Claude Code and Codex only. Cursor and Claude Desktop come in a second phase.
+
+## What you will see
+
+1. Brisk reads the settings of Claude Code and Codex. It starts nothing.
+2. It shows two lists: servers that can move, and servers that stay with one plain reason each.
+3. It asks one question. Enter means no.
+
+   ```
+   Move these 4 servers into Brisk? Brisk starts each one to read its list of tools. [y/N]
+   ```
+
+4. After you answer yes, Brisk starts each server and reads its list of tools. A server that fails here stays where it is, with the reason. The others go on.
+5. It tests the exact new Brisk entry before touching any settings.
+6. It saves a private copy, changes the settings, and reads them back.
+7. It prints what moved, what stayed, `restart Claude Code and Codex`, the undo command, and where the private copy is, with the warning that the copy contains keys.
+
+Brisk never uses a server's tools during this. For each moved server, Brisk has started it and listed its tools, nothing more. Moved servers allow calls up to 300 seconds and close after 60 seconds without a call.
+
+Servers used everywhere go into an entry named `brisk` in Claude Code and in Codex. Servers from Claude Code for this project only go into an entry named `brisk-project`; Claude Code saves there by default, and a project entry named `brisk` would hide the main one. In a project that has both Claude entries, two Brisks run and Brisk's few built-in tools are listed twice. `.mcp.json` and files given with `--from` are never edited, because a team shares them.
+
+## Options
+
+- `--keep NAME` leaves that server alone. Repeat it for more servers.
+- `--only claude` or `--only codex` handles one client only.
+- `--yes` answers yes without asking, for scripts.
+- `--json` prints the plan and result as JSON.
+
+With no terminal and no `--yes`, Brisk shows the plan and changes nothing. The command exists only on the command line, never for an agent through MCP or JSON lines.
+
+## What stays where it is
+
+A server either moves exactly as it is, or stays where it is and is used as before. Nothing is half moved. `brisk switch` never replaces a server with Brisk's own version; `brisk setup` offers that.
+
+| Reason it stays | What you can do |
+| --- | --- |
+| It is a server on the web, not a program on this computer, or it is turned off. | Keep it connected directly, or turn it on in the client first. |
+| It is named in `disabledMcpServers` of any project. | Enable it in that project, or leave it there. |
+| Its entry has a setting Brisk does not know. Claude Code may use `type` (stdio), `command`, `args`, and `env`. Codex may use `command`, `args`, `env`, `env_vars`, `cwd`, and `enabled = true`. | Remove the extra setting from the entry. |
+| A value in `env` is not plain text, or contains `${`. | Set the value as plain text in `env`, or leave it there. |
+| It sets a name every program shares, such as `PATH` or `HOME`. | Remove that name from the server's `env`. |
+| Another moved server uses the same key name with a different value. The first moves, the second stays. | Use `--keep` on the first server if you want the second one to move instead. |
+| It offers prompts or resources Brisk cannot pass on: a name or address Brisk cannot use, or an address another moved server also claims. | Leave it where it is. |
+| Its arguments look like they contain a key. `brisk setup` refuses those too. | Leave it where it is. |
+| One of its tools has a name Brisk cannot use, or its new full name is over 128 characters. Claude Code drops longer names. | Leave it where it is. |
+| It is `@playwright/mcp` or `chrome-devtools-mcp`. They keep a page open, and Brisk closes idle servers. | Keep it connected directly. |
+| A permission rule or hook gives a different answer for the new tool name than for the old one. This stops a "never do this" rule from silently stopping to apply. | Leave it where it is. |
+| An agent, skill, or command file names the server. | Leave it where it is. |
+| Another project has its own server with the same name. | Leave it where it is. |
+| Brisk's list is full: 16 servers, 128 tools, or 512 KiB. | Leave it where it is. |
+| You passed `--keep` for it. | Run `brisk switch` without `--keep` for that server. |
+| It did not start, or its list of tools could not be read, when Brisk tried. | Check the server's command and run `brisk switch` again. |
+
+A whole client stays as it is, shown before the question while the other client can still move, when:
+
+| Reason the client stays | What you can do |
+| --- | --- |
+| Its settings cannot be read or changed safely. | Brisk prints the setup steps instead. |
+| Company-managed settings are present. | Leave the client as it is. |
+| Its Brisk entry has `--root`. | Remove `--root` from the entry, or leave the client as it is. |
+| Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
+| Its Brisk entry uses a catalog that `brisk setup` did not write. | Point the entry at a catalog `brisk setup` wrote, or leave it as it is. |
+| For Claude Code's all-projects place, some project has its own entry named `brisk`. | Remove that project's `brisk` entry if you want the all-projects servers to move. |
+
+"Always allow" rules work the other way round:
+
+- A rule that allowed the old tool name only does not block a move. The client asks again, and the result says so.
+- A rule that allows everything from Brisk, such as `mcp__brisk`, would let moved tools run without asking. The server stays where it is.
+
+## Your keys
+
+- Brisk never puts a key in a program argument, in output, in `--json`, in an error, or in a log.
+- Keys go from the old entry to the new Brisk entry in the same settings file, which already holds them. Each server still gets only the key names it had before, not its neighbours'.
+- The only other copy is the private one for undo, readable by your account only. It is a folder named `switch-N` in Brisk's output folder: the trusted directory outside the workspace you can choose with `--out DIR`. By default that is `%LOCALAPPDATA%\Brisk` on Windows. Elsewhere Brisk uses `$XDG_CONFIG_HOME/brisk` or `~/.config/brisk`. On Unix, new directories and files are private to your user.
+
+The private copy contains keys. To delete it, remove the `switch-N` folder. Undo no longer works after that.
+
+## Undo
+
+Run `brisk switch --undo`.
+
+- If a settings file is still exactly what Brisk wrote, undo restores the old file byte for byte.
+- Otherwise undo puts back only the entries Brisk moved and keeps everything else that changed since. Claude Code rewrites its settings file often, so this is the normal case.
+- If you added a server again or edited the Brisk entry, undo leaves that alone and says so.
+- Running undo again goes one switch further back.
+- If a switch was interrupted, the next run finds it and offers to undo it first.
+
+Nothing else in your settings files is touched: your edits to the Brisk entry and servers you added again stay as they are. Without the private copy, undo no longer works.
+
+## Add a server later
+
+Add it to Claude Code or Codex the normal way, then run `brisk switch` again. Servers moved earlier are kept as they are and are not started again.
+
+## What this does not solve
+
+- A server that keeps things in memory between calls loses them after a minute without one. Use `--keep`.
+- A server that reads a key from the shell and does not list it in the client's settings will not get it. Use `--undo` or name the key.
+- Written instructions a server sends to the agent are not passed on, nor are roots, sampling or questions to the user.
+- Prompts get a longer name: `/mcp__git__summarize` becomes `/mcp__brisk__git__summarize`. The lists of prompts and resources are the ones from the day of the switch. Run `brisk switch` again to refresh them.
+- Calls to different servers run one after another.
+- Company rules sent by a server at sign-in, and hooks inside plugins, cannot be seen from here.

@@ -22,9 +22,13 @@ irm https://github.com/wells1225/brisk/releases/latest/download/install.ps1 | ie
 curl -fsSL https://github.com/wells1225/brisk/releases/latest/download/install.sh | sh
 ```
 
-The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Setup leaves your client settings alone.
+The installer checks the archive's SHA-256 and starts [setup](docs/setup.md). Setup leaves your client settings alone. `brisk switch` changes them after one yes.
 
 ## Move the tools you already use
+
+Run `brisk switch` in a terminal. It shows the tool servers in Claude Code and Codex that can move into Brisk and the ones that stay, asks once, then moves them. `brisk switch --undo` puts everything back. See [one-step switching](docs/switch.md).
+
+Or run `brisk setup` and follow these steps:
 
 1. Enter the numbers of servers you trust. Brisk starts them to list their tools.
 2. Choose which tools your agent may use. Use the range shown for all or press Enter to skip.

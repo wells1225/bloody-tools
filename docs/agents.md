@@ -6,6 +6,8 @@ Use one process per trusted workspace. Launch that process as a low-privilege us
 
 [Run `brisk setup` in a terminal](setup.md) and paste the command for your client. It prints client entries for the tools you choose. Agents can use the CLI with `--json`. Setup is unavailable in MCP, RPC, and `call`.
 
+`brisk switch` is for the person at the keyboard. An agent must not run it with `--yes` unless the person asked for it.
+
 1. Choose `brisk` on Linux or macOS, or `brisk.exe` on Windows. Give the client an absolute executable path and an argument array.
 2. Omit `--root` to follow the client's working directory. Set it to pin one project. Keep the default read-only native tools for the first run.
 3. Start the session and run the client's tool discovery. A packaged compact session lists `brisk_help`, `brisk_run`, and four Blood data tools.
