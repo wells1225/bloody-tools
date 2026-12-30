@@ -432,7 +432,7 @@ fn undo_file_once(
     for rec_slot in &rec.slots {
         let kind = slot_kind(rec_slot)?;
         if let Kind::ClaudeProject(project) = &kind
-            && !super::json_text::has_project(&updated, project).map_err(|_| settings_changed())?
+            && !super::json_text::has_project(&updated, project).map_err(edit_error)?
         {
             for name in &rec_slot.removed {
                 left.push((name.clone(), "its project entry is gone".into()));

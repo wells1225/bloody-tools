@@ -28,6 +28,23 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
+fn private_name(path: &Path) -> io::Result<Vec<u16>> {
+    use std::path::{Component, Prefix};
+
+    let name = wide(path);
+    // CreateDirectoryW needs an extended path at 248 UTF-16 units, excluding the NUL.
+    if name.len() > 248 {
+        // Verbatim paths skip Win32 normalization, so resolve separators and dots first.
+        let absolute = std::path::absolute(path)?;
+        if let Some(Component::Prefix(prefix)) = absolute.components().next()
+            && matches!(prefix.kind(), Prefix::Disk(_))
+        {
+            return Ok(r"\\?\".encode_utf16().chain(wide(&absolute)).collect());
+        }
+    }
+    Ok(name)
+}
+
 fn with_owner_access<T>(
     inherit_to_children: bool,
     create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
@@ -59,7 +76,7 @@ fn with_owner_access<T>(
 }
 
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
-    let name = wide(path);
+    let name = private_name(path)?;
     with_owner_access(true, |attributes| {
         // The name is NUL-terminated and both arguments live through the call.
         if unsafe { CreateDirectoryW(name.as_ptr(), attributes) } == 0 {
@@ -71,7 +88,7 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
 
 // Stage new contents for the owner only until ReplaceFileW merges the original ACL.
 pub(crate) fn private_file(path: &Path) -> io::Result<File> {
-    let name = wide(path);
+    let name = private_name(path)?;
     // The name and descriptor stay alive until CreateFileW returns. File owns the new handle.
     with_owner_access(false, |attributes| unsafe {
         let handle = CreateFileW(
