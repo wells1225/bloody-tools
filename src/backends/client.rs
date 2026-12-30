@@ -35,7 +35,7 @@ fn release_idle_pages() {
 // Every server gets these. They hold no secrets and include what the official
 // MCP TypeScript SDK passes by default. Other names go in `pass_env`.
 #[cfg(windows)]
-const INHERITED: &[&str] = &[
+pub(super) const INHERITED: &[&str] = &[
     "APPDATA",
     "COMSPEC",
     "HOME",
@@ -64,7 +64,7 @@ const INHERITED: &[&str] = &[
     "XDG_STATE_HOME",
 ];
 #[cfg(not(windows))]
-const INHERITED: &[&str] = &[
+pub(super) const INHERITED: &[&str] = &[
     "HOME",
     "LANG",
     "LC_ALL",

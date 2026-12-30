@@ -8,10 +8,20 @@ mod json_text;
 mod places;
 mod toml_text;
 
-use super::Connection;
+use super::{Connection, clean, output};
 use crate::{Error, Result, backends::hidden::Hidden};
-use places::Kind;
-use std::{io::Write, path::Path};
+use places::{Client, Kind, Place, State};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const GUIDE: &str = "brisk switch [--keep NAME] [--only claude|codex] [--out DIR]
+
+Show which tool servers can move into Brisk and which stay.
+Nothing is changed yet.";
 
 /// Which `mcpServers` object of a Claude Code settings file.
 enum At<'a> {
@@ -43,12 +53,208 @@ fn edit(kind: &Kind, text: &str, edit: &Edit<'_>) -> std::result::Result<String,
     }
 }
 
+struct Options {
+    keep: BTreeSet<String>,
+    only: Option<Client>,
+    yes: bool,
+    undo: bool,
+    out: Option<PathBuf>,
+}
+
+impl Options {
+    fn parse(words: &[String]) -> Result<Self> {
+        let mut opts = Self {
+            keep: BTreeSet::new(),
+            only: None,
+            yes: false,
+            undo: false,
+            out: None,
+        };
+        let mut it = words.iter();
+        while let Some(word) = it.next() {
+            let (flag, inline) = match word.split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+                _ => (word.as_str(), None),
+            };
+            match flag {
+                "--yes" | "--undo" => {
+                    if inline.is_some() {
+                        return Err(Error::invalid(GUIDE));
+                    }
+                    if flag == "--yes" {
+                        if opts.yes {
+                            return Err(Error::invalid("Repeated --yes"));
+                        }
+                        opts.yes = true;
+                    } else {
+                        if opts.undo {
+                            return Err(Error::invalid("Repeated --undo"));
+                        }
+                        opts.undo = true;
+                    }
+                }
+                "--keep" => {
+                    let value = value(inline, &mut it)?;
+                    opts.keep.insert(value.to_owned());
+                }
+                "--only" => {
+                    if opts.only.is_some() {
+                        return Err(Error::invalid("Repeated --only"));
+                    }
+                    let value = value(inline, &mut it)?;
+                    opts.only = Some(match value {
+                        "claude" => Client::Claude,
+                        "codex" => Client::Codex,
+                        _ => return Err(Error::invalid("Use --only claude or --only codex")),
+                    });
+                }
+                "--out" => {
+                    if opts.out.is_some() {
+                        return Err(Error::invalid("Repeated --out"));
+                    }
+                    let value = value(inline, &mut it)?;
+                    opts.out = Some(PathBuf::from(value));
+                }
+                _ => {
+                    return Err(Error::invalid(format!(
+                        "Unknown option {}. {GUIDE}",
+                        clean(word)
+                    )));
+                }
+            }
+        }
+        if opts.undo
+            && (opts.yes || opts.only.is_some() || !opts.keep.is_empty() || opts.out.is_some())
+        {
+            return Err(Error::invalid("Use --undo by itself"));
+        }
+        Ok(opts)
+    }
+}
+
+fn value<'a>(
+    inline: Option<&'a str>,
+    it: &mut impl Iterator<Item = &'a String>,
+) -> Result<&'a str> {
+    let value = match inline {
+        Some(value) => value,
+        None => it
+            .next()
+            .map(String::as_str)
+            .ok_or_else(|| Error::invalid(GUIDE))?,
+    };
+    if value.is_empty() {
+        return Err(Error::invalid(GUIDE));
+    }
+    Ok(value)
+}
+
+fn label(kind: &Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::ClaudeUser => ("Claude Code", "all projects"),
+        Kind::ClaudeProject(_) => ("Claude Code", "this project"),
+        Kind::Codex => ("Codex", "all projects"),
+    }
+}
+
+fn place_json(place: &Place) -> Value {
+    let (client, location) = label(&place.kind);
+    let mut move_names = Vec::new();
+    let mut stay = Vec::new();
+    for server in &place.servers {
+        match &server.state {
+            State::Move { .. } => move_names.push(clean(&server.name)),
+            State::Stay(reason) => {
+                stay.push(json!({"name": clean(&server.name), "reason": clean(reason)}));
+            }
+        }
+    }
+    json!({
+        "client": client,
+        "where": location,
+        "blocked": place.blocked.as_deref().map(clean),
+        "move": move_names,
+        "stay": stay,
+    })
+}
+
+fn print_text(w: &mut impl Write, places: &[Place]) -> Result<()> {
+    for place in places {
+        let (client, location) = label(&place.kind);
+        writeln!(w, "{client}, {location}")?;
+        if let Some(reason) = &place.blocked {
+            writeln!(w, "Stays as it is: {}", clean(reason))?;
+        }
+        let movers: Vec<_> = place
+            .servers
+            .iter()
+            .filter(|server| matches!(server.state, State::Move { .. }))
+            .collect();
+        if !movers.is_empty() {
+            writeln!(w, "Can move")?;
+            for server in movers {
+                writeln!(w, "  {}", clean(&server.name))?;
+            }
+        }
+        let stayers: Vec<_> = place
+            .servers
+            .iter()
+            .filter_map(|server| match &server.state {
+                State::Stay(reason) => Some((&server.name, reason)),
+                State::Move { .. } => None,
+            })
+            .collect();
+        if !stayers.is_empty() {
+            writeln!(w, "Stays where it is")?;
+            for (name, reason) in stayers {
+                writeln!(w, "  {}: {}", clean(name), clean(reason))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(
-    _words: &[String],
-    _root: &Path,
+    words: &[String],
+    root: &Path,
     _connection: Connection<'_>,
-    _json: bool,
-    _w: &mut impl Write,
+    json: bool,
+    w: &mut impl Write,
 ) -> Result<u8> {
-    Err(Error::invalid("brisk switch is not finished yet"))
+    let opts = Options::parse(words)?;
+    if opts.yes || opts.undo {
+        writeln!(w, "This part is not finished yet.")?;
+        return Ok(2);
+    }
+    let out = output::destination(opts.out.clone(), root)?;
+    let places = places::load(root, &out, opts.only, &opts.keep);
+    if let Some(name) = opts.keep.iter().find(|name| {
+        !places.iter().any(|place| {
+            place
+                .servers
+                .iter()
+                .any(|s| s.name == **name || s.alias == **name)
+        })
+    }) {
+        return Err(Error::invalid(format!(
+            "No server is named {}. {GUIDE}",
+            clean(name)
+        )));
+    }
+    if json {
+        let rows: Vec<Value> = places.iter().map(place_json).collect();
+        writeln!(
+            w,
+            "{}",
+            json!({"ok":true,"changed":false,"places":rows,"undo":null})
+        )?;
+    } else {
+        if places.is_empty() {
+            writeln!(w, "No tool servers found in Claude Code or Codex.")?;
+        } else {
+            print_text(w, &places)?;
+        }
+        writeln!(w, "Nothing was changed.")?;
+    }
+    Ok(0)
 }
