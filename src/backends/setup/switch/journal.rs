@@ -372,7 +372,7 @@ fn find<'a>(entries: &'a [(String, Hidden)], name: &str) -> Option<&'a Hidden> {
         .map(|(_, raw)| raw)
 }
 
-type PutBack = (Vec<String>, Vec<(String, String)>);
+type PutBack = (Vec<String>, Vec<(String, String)>, BTreeSet<&'static str>);
 
 fn undo_file(dir: &Path, rec: &FileRecord, warning: &mut Option<String>) -> Result<PutBack> {
     let copy = read_text(&dir.join(&rec.copy))?;
@@ -397,28 +397,30 @@ fn undo_file_once(
 ) -> Result<PutBack> {
     let mut restored = Vec::new();
     let mut left = Vec::new();
+    let mut clients = BTreeSet::new();
     let Some(current) = read_optional(path)? else {
         for rec_slot in &rec.slots {
             for name in &rec_slot.removed {
                 left.push((name.clone(), "the settings file is gone".into()));
             }
         }
-        return Ok((restored, left));
+        return Ok((restored, left, clients));
     };
     let digest = sha(&current);
     if digest == rec.before {
-        return Ok((restored, left));
+        return Ok((restored, left, clients));
     }
     if digest == rec.after {
         replace(path, &current, copy, warning)?;
         for rec_slot in &rec.slots {
+            clients.insert(super::label(&slot_kind(rec_slot)?).0);
             for name in &rec_slot.removed {
                 if !restored.contains(name) {
                     restored.push(name.clone());
                 }
             }
         }
-        return Ok((restored, left));
+        return Ok((restored, left, clients));
     }
     let mut updated = current.clone();
     for rec_slot in &rec.slots {
@@ -464,6 +466,7 @@ fn undo_file_once(
             }
         }
         if !remove.is_empty() || !put.is_empty() {
+            clients.insert(super::label(&kind).0);
             let next = super::edit(&kind, &updated, &super::Edit { remove, put })
                 .map_err(|_| settings_changed())?;
             updated = next;
@@ -472,7 +475,7 @@ fn undo_file_once(
     if updated != current {
         replace(path, &current, &updated, warning)?;
     }
-    Ok((restored, left))
+    Ok((restored, left, clients))
 }
 
 /// Changes every file or none. The error code `unfinished` means that some file is still changed.
@@ -543,7 +546,7 @@ fn rollback(dir: &Path, journal: &mut Journal, touched: &[bool], first: Error) -
         let is_entry = |name: &str| rec.slots.iter().any(|slot| slot.entry == name);
         match undo_file(dir, rec, &mut None) {
             // An edited Brisk entry can still name the new lists.
-            Ok((_, left)) if left.iter().any(|(name, _)| is_entry(name)) => {
+            Ok((_, left, _)) if left.iter().any(|(name, _)| is_entry(name)) => {
                 stuck = Some((&rec.path, settings_changed()));
             }
             Ok(_) => {}
@@ -581,12 +584,8 @@ pub(super) fn undo(out: &Path) -> Result<Option<Undone>> {
     };
     let mut undone = Undone::default();
     for rec in &journal.files {
-        let (restored, left) = undo_file(&dir, rec, &mut undone.warning)?;
-        if !restored.is_empty() {
-            for slot in &rec.slots {
-                undone.clients.insert(super::label(&slot_kind(slot)?).0);
-            }
-        }
+        let (restored, left, clients) = undo_file(&dir, rec, &mut undone.warning)?;
+        undone.clients.extend(clients);
         for name in restored {
             if !undone.restored.contains(&name) {
                 undone.restored.push(name);
@@ -1322,5 +1321,33 @@ mod tests {
         let mut user = names(&Kind::ClaudeUser, &now);
         user.sort();
         assert_eq!(user, vec!["github", "linear"]);
+    }
+
+    #[test]
+    fn undo_names_client_when_only_brisk_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, _) = setup(dir.path());
+        let out = dir.path().join("private");
+        let user = Kind::ClaudeUser;
+        apply(
+            &out,
+            vec![FileChange {
+                file: claude.clone(),
+                slots: vec![slot(&user, CLAUDE, &["github"], &after(&user))],
+            }],
+        )
+        .unwrap();
+        let text = fs::read_to_string(&claude).unwrap();
+        let edited = text.replacen(
+            "\"mcpServers\": {",
+            "\"mcpServers\": {\n    \"github\": {\"command\":\"npx\",\"env\":{\"API_KEY\":\"SENTINEL-new\"}},",
+            1,
+        );
+        fs::write(&claude, edited).unwrap();
+        let undone = undo(&out).unwrap().unwrap();
+        assert!(undone.restored.is_empty(), "{:?}", undone.restored);
+        assert_eq!(undone.clients, BTreeSet::from(["Claude Code"]));
+        let now = fs::read_to_string(&claude).unwrap();
+        assert_eq!(names(&user, &now), vec!["github", "linear"]);
     }
 }
