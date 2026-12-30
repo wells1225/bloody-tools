@@ -7,7 +7,7 @@ pub(super) struct Rules;
 impl Rules {
     /// An error says why this client stays as it is.
     pub fn load(_place: &Place, _root: &Path) -> Result<Self, String> {
-        Err("not built yet".into())
+        Ok(Self)
     }
 
     /// Checked before a server starts. Says which file names the server.
