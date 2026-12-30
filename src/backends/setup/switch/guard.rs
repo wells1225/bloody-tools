@@ -563,17 +563,27 @@ fn front_matter(text: &str) -> impl Iterator<Item = &str> {
 
 /// Agents, skills and commands can have tool lists and hooks of their own.
 fn front_matter_splits(text: &str, names: &[(ToolName, ToolName)]) -> bool {
+    let splits_one = |text: &str| {
+        rule_splits(text, names)
+            || Matcher::read(text, false).is_none_or(|matcher| matcher.splits(names))
+    };
     let splits = |text: &str| {
+        // YAML double quotes turn a doubled backslash into one regex backslash.
         text.contains("mcp__")
-            && (rule_splits(text, names)
-                || Matcher::read(text, false).is_some_and(|matcher| matcher.splits(names)))
+            && (splits_one(text)
+                || (text.contains(r"\\") && splits_one(&text.replace(r"\\", r"\"))))
     };
     front_matter(text)
         .filter(|line| !line.starts_with("description:"))
         .any(|line| {
             let line = line.trim().trim_start_matches("- ");
-            let value = line.split_once(": ").map_or(line, |(_, value)| value);
-            splits(value.trim().trim_matches(['"', '\'']))
+            let value = line
+                .split_once(": ")
+                .map_or(line, |(_, value)| value)
+                .trim();
+            // An inline YAML map is not itself a regex. Check its fields below.
+            let inline_map = value.starts_with('{') && value.ends_with('}');
+            (!inline_map && splits(value.trim_matches(['"', '\''])))
                 || line
                     .split([' ', ',', '"', '\'', '[', ']', '{', '}'])
                     .any(splits)
@@ -1121,6 +1131,7 @@ mod tests {
                 true,
             ),
             ("hooks: {PreToolUse: [{matcher: 'mcp__git.*'}]}", true),
+            ("hooks: {PreToolUse: [{matcher: 'mcp__.*'}]}", false),
             ("allowed-tools: Read, mcp__brisk__*", true),
             ("tools:\n  - Read\n  - mcp__brisk", true),
             ("tools: [Read, mcp__git*]", true),

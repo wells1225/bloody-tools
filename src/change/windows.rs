@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::os::windows::{
     ffi::OsStrExt,
-    io::{AsRawHandle, FromRawHandle},
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use std::path::Path;
 use tempfile::{NamedTempFile, TempPath};
@@ -14,14 +14,19 @@ use windows_sys::Win32::{
         INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
-        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-        SECURITY_ATTRIBUTES,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        },
+        GetTokenInformation, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
         FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileInformationByHandle,
         ReplaceFileW,
     },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -45,15 +50,68 @@ fn private_name(path: &Path) -> io::Result<Vec<u16>> {
     Ok(name)
 }
 
+struct LocalAllocation(*mut std::ffi::c_void);
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        // Both Windows conversion APIs transfer a LocalFree allocation on success.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn process_user_sid() -> io::Result<String> {
+    // Keep TOKEN_USER aligned and leave room for the SID that follows it.
+    #[repr(C)]
+    struct UserBuffer {
+        user: TOKEN_USER,
+        sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+    }
+    let mut buffer = UserBuffer {
+        user: TOKEN_USER::default(),
+        sid: [0; SECURITY_MAX_SID_SIZE as usize],
+    };
+    let mut token = std::ptr::null_mut();
+    let mut used = 0;
+    let mut text = std::ptr::null_mut();
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // OwnedHandle calls CloseHandle on every exit.
+        let token = OwnedHandle::from_raw_handle(token);
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::from_mut(&mut buffer).cast(),
+            size_of::<UserBuffer>() as u32,
+            &mut used,
+        ) == 0
+            || ConvertSidToStringSidW(buffer.user.User.Sid, &mut text) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // ConvertSidToStringSidW returns a NUL-terminated string independent of buffer.
+        let _allocation = LocalAllocation(text.cast());
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16(std::slice::from_raw_parts(text, len))
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+}
+
 fn with_owner_access<T>(
     inherit_to_children: bool,
     create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {
-    let sddl = if inherit_to_children {
-        windows_sys::core::w!("D:P(A;OICI;FA;;;OW)")
-    } else {
-        windows_sys::core::w!("D:P(A;;FA;;;OW)")
-    };
+    // An elevated process may assign ownership to Administrators instead of its user.
+    let sid = process_user_sid()?;
+    let flags = if inherit_to_children { "OICI" } else { "" };
+    let sddl: Vec<u16> = format!("D:P(A;{flags};FA;;;OW)(A;{flags};FA;;;{sid})")
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         ..Default::default()
@@ -61,7 +119,7 @@ fn with_owner_access<T>(
     // Keep the descriptor alive through creation and capture any OS error before LocalFree.
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl,
+            sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut attributes.lpSecurityDescriptor,
             std::ptr::null_mut(),
@@ -69,10 +127,9 @@ fn with_owner_access<T>(
         {
             return Err(io::Error::last_os_error());
         }
-        let result = create(&attributes);
-        LocalFree(attributes.lpSecurityDescriptor);
-        result
     }
+    let _descriptor = LocalAllocation(attributes.lpSecurityDescriptor);
+    create(&attributes)
 }
 
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
@@ -86,7 +143,7 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     })
 }
 
-// Stage new contents for the owner only until ReplaceFileW merges the original ACL.
+// Keep staged contents private until ReplaceFileW merges the original ACL.
 pub(crate) fn private_file(path: &Path) -> io::Result<File> {
     let name = private_name(path)?;
     // The name and descriptor stay alive until CreateFileW returns. File owns the new handle.
