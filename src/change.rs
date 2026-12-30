@@ -118,12 +118,8 @@ fn has_attributes(file: &std::fs::File) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn prepare(
-    _: &Path,
-    current: &std::fs::File,
-    temp: tempfile::NamedTempFile,
-) -> Result<impl FnOnce(&Path, Handle) -> Result<()> + use<>> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+fn check_preserved(current: &std::fs::File, temp: &tempfile::NamedTempFile) -> Result<u32> {
+    use std::os::unix::fs::MetadataExt;
     let source = current.metadata()?;
     if source.nlink() == 0 {
         return Err(conflict());
@@ -144,8 +140,19 @@ fn prepare(
             "Use a metadata-aware editor for files with extended attributes or ACLs",
         ));
     }
+    Ok(source.mode() & 0o777)
+}
+
+#[cfg(unix)]
+fn prepare(
+    _: &Path,
+    current: &std::fs::File,
+    temp: tempfile::NamedTempFile,
+) -> Result<impl FnOnce(&Path, Handle) -> Result<()> + use<>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = check_preserved(current, &temp)?;
     temp.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(source.mode() & 0o777))?;
+        .set_permissions(std::fs::Permissions::from_mode(mode))?;
     temp.as_file().sync_all()?;
     Ok(move |path: &Path, _locked_original: Handle| {
         temp.persist(path)
@@ -154,50 +161,84 @@ fn prepare(
     })
 }
 
+pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> Result<()> {
+    if new.len() > limit {
+        return Err(Error::limit(format!("New file would exceed {limit} bytes")));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".brisk-");
+    #[cfg(windows)]
+    let mut temp = builder.make_in(parent, windows::private_file)?;
+    #[cfg(unix)]
+    let mut temp = builder.tempfile_in(parent)?;
+    temp.write_all(new.as_bytes())?;
+    let mut current = regular(path).map_err(|_| conflict())?;
+    current.try_lock().map_err(|_| conflict())?;
+    if current.metadata()?.permissions().readonly() {
+        return Err(Error::denied("Refusing to replace a read-only file"));
+    }
+    let replace = prepare(path, &current, temp)?;
+    if limited(&mut current, limit)? != original.as_bytes() {
+        return Err(conflict());
+    }
+    let handle = Handle::from_file(current)?;
+    let latest = Handle::from_path(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => conflict(),
+        _ => Error::from(e),
+    })?;
+    if latest != handle {
+        return Err(conflict());
+    }
+    replace(path, handle)?;
+    Ok(())
+}
+
+// Used by brisk switch, which is being built.
+#[allow(dead_code)]
+pub(crate) fn replaceable(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".brisk-");
+    #[cfg(windows)]
+    let temp = builder.make_in(parent, windows::private_file)?;
+    #[cfg(unix)]
+    let temp = builder.tempfile_in(parent)?;
+    let current = regular(path).map_err(|_| conflict())?;
+    current.try_lock().map_err(|_| conflict())?;
+    if current.metadata()?.permissions().readonly() {
+        return Err(Error::denied("Refusing to replace a read-only file"));
+    }
+    #[cfg(unix)]
+    check_preserved(&current, &temp)?;
+    #[cfg(windows)]
+    windows::check_preserved(path, &current, &temp)?;
+    Ok(())
+}
+
 fn persist(path: &Path, original: Option<&str>, new: &str) -> Result<()> {
+    if let Some(old) = original {
+        return replace(path, old, new, MAX_FILE);
+    }
     let parent = path
         .parent()
         .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".brisk-");
     #[cfg(unix)]
-    if original.is_none() {
+    {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o666));
     }
-    #[cfg(windows)]
-    let mut temp = if original.is_some() {
-        builder.make_in(parent, windows::private_file)?
-    } else {
-        builder.tempfile_in(parent)?
-    };
-    #[cfg(unix)]
     let mut temp = builder.tempfile_in(parent)?;
     temp.write_all(new.as_bytes())?;
-    if let Some(old) = original {
-        let mut current = regular(path).map_err(|_| conflict())?;
-        current.try_lock().map_err(|_| conflict())?;
-        if current.metadata()?.permissions().readonly() {
-            return Err(Error::denied("Refusing to replace a read-only file"));
-        }
-        let replace = prepare(path, &current, temp)?;
-        if limited(&mut current, MAX_FILE)? != old.as_bytes() {
-            return Err(conflict());
-        }
-        let handle = Handle::from_file(current)?;
-        let latest = Handle::from_path(path).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => conflict(),
-            _ => Error::from(e),
-        })?;
-        if latest != handle {
-            return Err(conflict());
-        }
-        replace(path, handle)?;
-    } else {
-        temp.as_file().sync_all()?;
-        temp.persist_noclobber(path)
-            .map_err(|e| Error::from(e.error))?;
-    }
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)
+        .map_err(|e| Error::from(e.error))?;
     Ok(())
 }
 
@@ -307,4 +348,165 @@ fn stale_open_handle_after_atomic_replacement_is_a_conflict() {
     assert!(!error.outcome_unknown);
     assert_eq!(fs::read(path).unwrap(), b"winner");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(test)]
+fn listing(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn large_settings_file_keeps_conflict_checks() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let limit = 8 * 1024 * 1024;
+    let original = "a".repeat(3 * 1024 * 1024);
+    let new = "b".repeat(3 * 1024 * 1024);
+    fs::write(&path, &original).unwrap();
+    replace(&path, &original, &new, limit).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), new.as_bytes());
+    fs::write(&path, "newer").unwrap();
+    let error = replace(&path, &new, "third", limit).err().unwrap();
+    assert_eq!(error.code, "conflict");
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
+    assert_eq!(
+        listing(dir.path()),
+        vec![std::ffi::OsString::from("settings.json")]
+    );
+}
+
+#[test]
+fn replace_refuses_more_than_the_limit() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, "original").unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let error = replace(&path, "original", "0123456789", 8).err().unwrap();
+    assert_eq!(error.code, "limit");
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert_eq!(
+        listing(dir.path()),
+        vec![std::ffi::OsString::from("settings.json")]
+    );
+}
+
+#[test]
+fn replaceable_agrees_with_replace() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let normal = root.join("normal");
+    fs::write(&normal, "original").unwrap();
+    replaceable(&normal).unwrap();
+    replace(&normal, "original", "updated", 8 * 1024 * 1024).unwrap();
+    assert_eq!(fs::read(&normal).unwrap(), b"updated");
+
+    let readonly = root.join("readonly");
+    fs::write(&readonly, "original").unwrap();
+    let writable = fs::metadata(&readonly).unwrap().permissions();
+    let mut perms = writable.clone();
+    perms.set_readonly(true);
+    fs::set_permissions(&readonly, perms).unwrap();
+    let before = listing(root);
+    let why_not = replaceable(&readonly).err().unwrap();
+    let why_not_replace = replace(&readonly, "original", "changed", 8 * 1024 * 1024)
+        .err()
+        .unwrap();
+    assert_eq!(why_not.code, why_not_replace.code);
+    assert_eq!(why_not.message, why_not_replace.message);
+    assert_eq!(fs::read(&readonly).unwrap(), b"original");
+    assert_eq!(listing(root), before);
+    fs::set_permissions(&readonly, writable).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let linked = root.join("linked");
+        fs::write(&linked, "original").unwrap();
+        fs::hard_link(&linked, root.join("linked-other")).unwrap();
+        let before = listing(root);
+        let why_not = replaceable(&linked).err().unwrap();
+        let why_not_replace = replace(&linked, "original", "changed", 8 * 1024 * 1024)
+            .err()
+            .unwrap();
+        assert_eq!(why_not.code, why_not_replace.code);
+        assert_eq!(why_not.message, why_not_replace.message);
+        assert_eq!(fs::read(&linked).unwrap(), b"original");
+        assert_eq!(listing(root), before);
+
+        let special = root.join("special");
+        fs::write(&special, "original").unwrap();
+        fs::set_permissions(&special, fs::Permissions::from_mode(0o4755)).unwrap();
+        let before = listing(root);
+        let why_not = replaceable(&special).err().unwrap();
+        let why_not_replace = replace(&special, "original", "changed", 8 * 1024 * 1024)
+            .err()
+            .unwrap();
+        assert_eq!(why_not.code, why_not_replace.code);
+        assert_eq!(why_not.message, why_not_replace.message);
+        assert_eq!(fs::read(&special).unwrap(), b"original");
+        assert_eq!(listing(root), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let marked = root.join("marked");
+        fs::write(&marked, "original").unwrap();
+        let name = CString::new(marked.as_os_str().as_bytes()).unwrap();
+        let set = unsafe {
+            libc::setxattr(
+                name.as_ptr(),
+                c"user.brisk".as_ptr(),
+                b"1".as_ptr().cast(),
+                1,
+                0,
+            )
+        };
+        if set != 0 {
+            println!("skipped");
+        } else {
+            let before = listing(root);
+            let why_not = replaceable(&marked).err().unwrap();
+            let why_not_replace = replace(&marked, "original", "changed", 8 * 1024 * 1024)
+                .err()
+                .unwrap();
+            assert_eq!(why_not.code, why_not_replace.code);
+            assert_eq!(why_not.message, why_not_replace.message);
+            assert_eq!(fs::read(&marked).unwrap(), b"original");
+            assert_eq!(listing(root), before);
+        }
+    }
+}
+
+#[test]
+fn replaceable_changes_nothing() {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, "unchanged").unwrap();
+    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let before = listing(dir.path());
+    replaceable(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"unchanged");
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert_eq!(listing(dir.path()), before);
 }

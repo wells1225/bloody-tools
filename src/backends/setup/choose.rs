@@ -45,9 +45,14 @@ pub fn numbers(w: &mut impl Write, question: &str, count: usize) -> Result<BTree
     }
 }
 
+pub(super) fn agreed(answer: &str) -> bool {
+    let answer = answer.trim();
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
 pub fn confirm(w: &mut impl Write, question: &str) -> Result<bool> {
     let answer = prompt(w, &format!("{question} [y/N]"))?;
-    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+    Ok(agreed(&answer))
 }
 
 #[cfg(test)]
@@ -67,6 +72,20 @@ mod tests {
             "1-999999999999999",
         ] {
             assert!(selection(value, 5).is_none());
+        }
+    }
+
+    #[test]
+    fn only_a_clear_yes_agrees() {
+        for word in ["y", "Y", "yes", "YES"] {
+            assert!(agreed(word), "{word:?}");
+            for (before, after) in [(" ", ""), ("", " "), ("  ", "\r\n"), ("\t", "\n")] {
+                let wrapped = format!("{before}{word}{after}");
+                assert!(agreed(&wrapped), "{wrapped:?}");
+            }
+        }
+        for value in ["", "n", "no", "yep", "yes please", "1", "ye", " yess "] {
+            assert!(!agreed(value), "{value:?}");
         }
     }
 }
