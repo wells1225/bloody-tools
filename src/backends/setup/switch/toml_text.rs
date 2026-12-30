@@ -1,9 +1,12 @@
 //! Exact edits of Codex's `config.toml`.
+
 use super::Edit;
 use crate::backends::hidden::Hidden;
 use toml_edit::{Document, DocumentMut, InlineTable, Item, RawString, Table, Value};
-type R = std::ops::Range<usize>;
+
+type Span = std::ops::Range<usize>;
 type Res<T> = Result<T, &'static str>;
+
 const BAD_TOML: &str = "the settings file is not valid TOML";
 const BAD_PUT: &str = "a server to add is not valid TOML";
 const BAD_PARENT: &str = "mcp_servers is not a table";
@@ -13,6 +16,7 @@ const MISSING: &str = "a server to remove is not in the file";
 const CHANGED_ELSEWHERE: &str = "the edit would change settings outside mcp_servers";
 const CHANGED_SERVERS: &str = "the edit would not keep the servers as asked";
 const BOM: &str = "\u{feff}";
+
 /// The text of one entry is a small TOML document with the keys of that server's table.
 pub(super) fn entries(text: &str) -> Res<Vec<(String, Hidden)>> {
     let doc: DocumentMut = strip_bom(text).1.parse().map_err(|_| BAD_TOML)?;
@@ -34,6 +38,7 @@ pub(super) fn entries(text: &str) -> Res<Vec<(String, Hidden)>> {
     }
     Ok(out)
 }
+
 pub(super) fn edit(text: &str, edit: &Edit<'_>) -> Res<String> {
     let doc = Document::parse(text).map_err(|_| BAD_TOML)?;
     if let Some(item) = doc.as_table().get("mcp_servers") {
@@ -67,18 +72,22 @@ pub(super) fn edit(text: &str, edit: &Edit<'_>) -> Res<String> {
     check_safety(text, &out, edit)?;
     Ok(out)
 }
+
 fn parse_puts(edit: &Edit<'_>) -> Res<Vec<(String, Table)>> {
     edit.put
         .iter()
         .map(|(name, value)| Ok(((*name).to_string(), parse_put(value.expose())?)))
         .collect()
 }
+
 fn inline_of<'a>(value: &'a Value, bad: &'static str) -> Res<&'a InlineTable> {
     value.as_inline_table().ok_or(bad)
 }
+
 fn needed<T>(value: Option<T>) -> Res<T> {
     value.ok_or(BAD_FORM)
 }
+
 fn entry_table(item: &Item) -> Res<Table> {
     let mut table = match item {
         Item::Table(table) => table.clone(),
@@ -89,11 +98,13 @@ fn entry_table(item: &Item) -> Res<Table> {
     table.set_dotted(false);
     Ok(table)
 }
+
 fn render_entry(table: Table) -> String {
     let mut doc = DocumentMut::new();
     *doc.as_table_mut() = table;
     doc.to_string()
 }
+
 fn edit_inline(text: &str, doc: &Document<&str>, edit: &Edit<'_>) -> Res<String> {
     let parent = doc
         .as_table()
@@ -147,18 +158,21 @@ fn edit_inline(text: &str, doc: &Document<&str>, edit: &Edit<'_>) -> Res<String>
         &text[span.end..]
     ))
 }
+
 struct Block {
-    range: R,
+    range: Span,
     content_end: usize,
     trailing_blank: bool,
     header: usize,
 }
+
 struct Server {
     name: String,
     blocks: Vec<Block>,
-    key_lines: Vec<R>,
-    value_span: Option<R>,
+    key_lines: Vec<Span>,
+    value_span: Option<Span>,
 }
+
 fn collect_servers(parent: &Table, text: &str) -> Res<Vec<Server>> {
     let mut out = Vec::new();
     for (name, item) in parent.iter() {
@@ -194,6 +208,7 @@ fn collect_servers(parent: &Table, text: &str) -> Res<Vec<Server>> {
     }
     Ok(out)
 }
+
 fn collect_blocks(table: &Table, text: &str, out: &mut Vec<Block>) -> Res<()> {
     if !table.is_dotted() && !table.is_implicit() && table.span().is_some() {
         out.push(make_block(table, text)?);
@@ -207,7 +222,8 @@ fn collect_blocks(table: &Table, text: &str, out: &mut Vec<Block>) -> Res<()> {
     }
     Ok(())
 }
-fn collect_dotted_lines(table: &Table, text: &str, out: &mut Vec<R>) -> Res<()> {
+
+fn collect_dotted_lines(table: &Table, text: &str, out: &mut Vec<Span>) -> Res<()> {
     for (name, item) in table.iter() {
         match item {
             Item::Value(value) => {
@@ -222,10 +238,12 @@ fn collect_dotted_lines(table: &Table, text: &str, out: &mut Vec<R>) -> Res<()> 
     }
     Ok(())
 }
-fn key_line_range(text: &str, key: R, value_end: usize) -> R {
+
+fn key_line_range(text: &str, key: Span, value_end: usize) -> Span {
     let start = expand_comments_up(text, line_start(text, key.start));
     start..line_end(text, key.end.max(value_end))
 }
+
 fn make_block(table: &Table, text: &str) -> Res<Block> {
     let header = needed(table.span())?;
     let header = line_start(text, header.start);
@@ -247,6 +265,7 @@ fn make_block(table: &Table, text: &str) -> Res<Block> {
         header,
     })
 }
+
 fn edit_blocks(
     text: &str,
     parent: Option<&Table>,
@@ -255,8 +274,8 @@ fn edit_blocks(
     puts: Vec<(String, Table)>,
 ) -> Res<String> {
     let eol = eol(text);
-    let mut cuts: Vec<R> = Vec::new();
-    let mut ops: Vec<(R, String)> = Vec::new();
+    let mut cuts: Vec<Span> = Vec::new();
+    let mut ops: Vec<(Span, String)> = Vec::new();
     for s in servers {
         if edit.remove.iter().any(|name| *name == s.name) {
             cuts.extend(s.blocks.iter().map(|b| b.range.clone()));
@@ -285,11 +304,10 @@ fn edit_blocks(
                 }
                 inserts.push((first.range.start, block_text));
             }
-            Some(s) if s.value_span.is_some() => {
-                let span = s.value_span.clone().unwrap();
+            Some(s) => {
+                let span = needed(s.value_span.clone())?;
                 ops.push((span, render_inline(&table, eol)?));
             }
-            Some(_) => return Err(BAD_FORM),
             None => fresh.push((name, table)),
         }
     }
@@ -331,7 +349,8 @@ fn edit_blocks(
     }
     assemble(text, ops)
 }
-fn assemble(text: &str, mut ops: Vec<(R, String)>) -> Res<String> {
+
+fn assemble(text: &str, mut ops: Vec<(Span, String)>) -> Res<String> {
     ops.sort_by_key(|(range, _)| (range.start, range.end));
     let mut cursor = 0;
     for (range, _) in &ops {
@@ -350,10 +369,12 @@ fn assemble(text: &str, mut ops: Vec<(R, String)>) -> Res<String> {
     out.push_str(&text[cursor..]);
     Ok(out)
 }
+
 fn strip_bom(text: &str) -> (bool, &str) {
     text.strip_prefix(BOM)
         .map_or((false, text), |rest| (true, rest))
 }
+
 fn eol(text: &str) -> &'static str {
     let b = text.as_bytes();
     let i = text.find('\n').unwrap_or(0);
@@ -363,15 +384,18 @@ fn eol(text: &str) -> &'static str {
         "\n"
     }
 }
+
 fn line_start(text: &str, offset: usize) -> usize {
     let base = text.len() - strip_bom(text).1.len();
     let from = offset.min(text.len()).max(base);
     text[..from].rfind('\n').map_or(base, |i| (i + 1).max(base))
 }
+
 fn line_end(text: &str, offset: usize) -> usize {
     let from = offset.min(text.len());
     text[from..].find('\n').map_or(text.len(), |i| from + i + 1)
 }
+
 fn prev_line_start(text: &str, start: usize) -> Option<usize> {
     let base = text.len() - strip_bom(text).1.len();
     (start > base).then(|| {
@@ -379,6 +403,7 @@ fn prev_line_start(text: &str, start: usize) -> Option<usize> {
         previous.max(base)
     })
 }
+
 fn expand_comments_up(text: &str, mut start: usize) -> usize {
     while let Some(previous) = prev_line_start(text, start) {
         if !text[previous..start].trim_start().starts_with('#') {
@@ -388,6 +413,7 @@ fn expand_comments_up(text: &str, mut start: usize) -> usize {
     }
     start
 }
+
 fn last_value_end(table: &Table) -> Option<usize> {
     table
         .iter()
@@ -398,7 +424,8 @@ fn last_value_end(table: &Table) -> Option<usize> {
         })
         .max()
 }
-fn insertion_prefix(text: &str, pos: usize, cuts: &[R], eol: &str) -> String {
+
+fn insertion_prefix(text: &str, pos: usize, cuts: &[Span], eol: &str) -> String {
     let mut tail: Vec<u8> = Vec::new();
     let mut i = pos;
     while i > 0 && tail.len() < 4 {
@@ -426,6 +453,7 @@ fn insertion_prefix(text: &str, pos: usize, cuts: &[R], eol: &str) -> String {
     }
     prefix
 }
+
 fn with_eol(text: String, eol: &str) -> String {
     if eol == "\r\n" {
         text.replace('\n', "\r\n")
@@ -433,6 +461,7 @@ fn with_eol(text: String, eol: &str) -> String {
         text
     }
 }
+
 fn parse_put(text: &str) -> Res<Table> {
     let doc: DocumentMut = strip_bom(text).1.parse().map_err(|_| BAD_PUT)?;
     let mut table = doc.into_table();
@@ -441,6 +470,7 @@ fn parse_put(text: &str) -> Res<Table> {
     table.set_implicit(false);
     Ok(table)
 }
+
 fn table_to_inline(table: &Table) -> Res<InlineTable> {
     let mut inline = InlineTable::new();
     for (key, item) in table.iter() {
@@ -454,6 +484,7 @@ fn table_to_inline(table: &Table) -> Res<InlineTable> {
     }
     Ok(inline)
 }
+
 fn render_block(name: &str, table: Table, eol: &str) -> Res<String> {
     let mut servers = Table::new();
     servers.set_implicit(true);
@@ -463,11 +494,13 @@ fn render_block(name: &str, table: Table, eol: &str) -> Res<String> {
         .insert("mcp_servers", Item::Table(servers));
     Ok(with_eol(doc.to_string(), eol))
 }
+
 fn render_inline(table: &Table, eol: &str) -> Res<String> {
     let mut inline = table_to_inline(table)?;
     inline.decor_mut().clear();
     Ok(with_eol(inline.to_string(), eol))
 }
+
 fn inline_remove(table: &mut InlineTable, name: &str) -> bool {
     let names: Vec<String> = table.iter().map(|(key, _)| key.into()).collect();
     let Some(position) = names.iter().position(|found| found == name) else {
@@ -488,6 +521,7 @@ fn inline_remove(table: &mut InlineTable, name: &str) -> bool {
     }
     true
 }
+
 fn inline_insert(table: &mut InlineTable, name: &str, mut value: Value) {
     let last = table.iter().last().map(|(key, _)| key.to_string());
     if let Some(last) = last {
@@ -506,6 +540,7 @@ fn inline_insert(table: &mut InlineTable, name: &str, mut value: Value) {
     }
     table.insert(name, value);
 }
+
 fn take_servers(table: &mut toml::Table) -> Res<toml::Table> {
     match table.remove("mcp_servers") {
         None => Ok(toml::Table::new()),
@@ -513,6 +548,7 @@ fn take_servers(table: &mut toml::Table) -> Res<toml::Table> {
         Some(_) => Err(BAD_PARENT),
     }
 }
+
 fn check_safety(original: &str, new: &str, edit: &Edit<'_>) -> Res<()> {
     let parse = |text: &str, bad: &'static str| -> Res<toml::Table> {
         toml::from_str::<toml::Table>(strip_bom(text).1).map_err(|_| bad)
@@ -908,6 +944,35 @@ command = "brisk-bin"
         let restored: toml::Table = toml::from_str(&second).unwrap();
         assert_eq!(restored, original);
         let _ = brisk_text;
+    }
+
+    #[test]
+    fn there_and_back_with_windows_line_endings() {
+        let before = "model = \"m\"\r\n\r\n[mcp_servers.a]\r\ncommand = \"a\"\r\nargs = [\r\n  \"--x\",\r\n]\r\n\r\n[mcp_servers.a.env]\r\nK = \"SENTINEL-a\"\r\n\r\n[z]\r\ny = 1\r\n";
+        let listed = entries(before).unwrap();
+        let ours = brisk("command = \"brisk\"\n");
+        let there = edit(
+            before,
+            &Edit {
+                remove: vec!["a"],
+                put: vec![("brisk", &ours)],
+            },
+        )
+        .unwrap();
+        let back = edit(
+            &there,
+            &Edit {
+                remove: vec!["brisk"],
+                put: vec![("a", &listed[0].1)],
+            },
+        )
+        .unwrap();
+        assert!(!back.contains("\r\r"), "{back:?}");
+        assert_eq!(back.matches('\n').count(), back.matches("\r\n").count());
+        assert_eq!(
+            toml::from_str::<toml::Table>(&back).unwrap(),
+            toml::from_str::<toml::Table>(before).unwrap()
+        );
     }
 
     #[test]
