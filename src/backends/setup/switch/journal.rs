@@ -157,12 +157,18 @@ fn create_private(path: &Path) -> Result<fs::File> {
 fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
-    let mut file = create_private(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let written = (|| -> Result<()> {
+        let mut file = create_private(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn new_folder(out: &Path) -> Result<PathBuf> {
@@ -1270,5 +1276,14 @@ mod tests {
         assert_eq!(fs::read(&claude).unwrap(), CLAUDE.as_bytes());
         assert_eq!(fs::read_to_string(&codex).unwrap(), "model = \"m\"\n");
         assert!(unfinished(&out).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_private_write_removes_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("file-1");
+        fs::create_dir(&target).unwrap();
+        assert!(write_private_atomic(&target, b"SENTINEL-temp").is_err());
+        assert!(!dir.path().join("file-1.tmp").exists());
     }
 }
