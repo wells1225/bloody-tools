@@ -88,8 +88,6 @@ fn rules_in_another_listed_project_count() {
     let sandbox = Sandbox::new();
     let root = sandbox.path("work");
     let other = sandbox.path("other");
-    fs::create_dir_all(other.join(".claude")).unwrap();
-    fs::write(other.join(".claude").join("settings.json"), "{broken").unwrap();
     let mut projects = serde_json::Map::new();
     projects.insert(root.to_str().unwrap().to_owned(), json!({}));
     projects.insert(other.to_str().unwrap().to_owned(), json!({}));
@@ -97,6 +95,14 @@ fn rules_in_another_listed_project_count() {
         &sandbox,
         &json!({"mcpServers": {"github": server()}, "projects": projects}),
     );
+    let report = switch(&sandbox);
+    assert!(moved(
+        place(&report, "Claude Code", "all projects"),
+        "github"
+    ));
+
+    fs::create_dir_all(other.join(".claude")).unwrap();
+    fs::write(other.join(".claude").join("settings.json"), "{broken").unwrap();
     let report = switch(&sandbox);
     let user = place(&report, "Claude Code", "all projects");
     let blocked = user["blocked"].as_str().unwrap_or_else(|| panic!("{user}"));

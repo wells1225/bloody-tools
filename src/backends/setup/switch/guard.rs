@@ -1,5 +1,5 @@
 //! The person's own rules, hooks and files that depend on a server's name.
-use super::places::{Kind, Place};
+use super::places::{Kind, Place, network_or_device};
 use crate::{
     backends::hidden::Hidden,
     workspace::{limited, regular},
@@ -70,7 +70,7 @@ pub(super) struct Rules {
 impl Rules {
     /// An error says why this client stays as it is.
     pub fn load(place: &Place, root: &Path) -> Result<Self, String> {
-        Self::load_from(&Dirs::real(place, root), place)
+        Self::load_from(&Dirs::real(place, root)?, place)
     }
 
     fn load_from(dirs: &Dirs, place: &Place) -> Result<Self, String> {
@@ -629,11 +629,15 @@ struct Dirs {
 }
 
 impl Dirs {
-    fn real(place: &Place, root: &Path) -> Self {
+    fn real(place: &Place, root: &Path) -> Result<Self, String> {
         Self::real_with_codex(place, root, super::super::sources::codex_path())
     }
 
-    fn real_with_codex(place: &Place, root: &Path, codex_path: Option<PathBuf>) -> Self {
+    fn real_with_codex(
+        place: &Place,
+        root: &Path,
+        codex_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let codex = matches!(place.kind, Kind::Codex);
         let config = if codex {
             codex_path
@@ -646,9 +650,9 @@ impl Dirs {
                 .map(PathBuf::from)
                 .or_else(|| env::home_dir().map(|home| home.join(".claude")))
         };
-        Self {
+        Ok(Self {
             config,
-            projects: projects(place, root),
+            projects: projects(place, root)?,
             managed: Some(managed_folder(codex)),
             policy: if codex {
                 mac_policy("com.openai.codex.plist")
@@ -657,12 +661,12 @@ impl Dirs {
             },
             max_bytes: MAX_BYTES,
             max_files: MAX_FILES,
-        }
+        })
     }
 }
 
 /// The current project, and for a place that serves all projects the listed ones that exist.
-fn projects(place: &Place, root: &Path) -> Vec<Project> {
+fn projects(place: &Place, root: &Path) -> Result<Vec<Project>, String> {
     let text = place.text.expose();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let settings = match place.kind {
@@ -676,30 +680,37 @@ fn projects(place: &Place, root: &Path) -> Vec<Project> {
         .as_ref()
         .and_then(|settings| settings.get("projects")?.as_object())
         .into_iter()
-        .flat_map(|projects| projects.keys().map(PathBuf::from));
+        .flat_map(|projects| projects.keys());
     let home = env::home_dir();
     let mut projects = vec![Project {
         folder: root.to_path_buf(),
         label: String::new(),
     }];
-    for folder in listed {
-        if !folder.is_absolute()
-            || matches!(folder.try_exists(), Ok(false))
-            || same_file::is_same_file(root, &folder).unwrap_or(false)
-        {
+    for key in listed {
+        let folder = Path::new(key);
+        if !folder.is_absolute() || folder == root {
+            continue;
+        }
+        if network_or_device(folder) {
+            return Err("Brisk leaves network and device paths unopened, so it cannot check the rules of a listed project".into());
+        }
+        let exists = folder.try_exists().map_err(
+            |_| "Brisk cannot check a listed project folder. It may be offline or unreadable",
+        )?;
+        if !exists || same_file::is_same_file(root, folder).unwrap_or(false) {
             continue;
         }
         let short = home
             .as_ref()
             .and_then(|home| folder.strip_prefix(home).ok())
             .filter(|short| !short.as_os_str().is_empty())
-            .unwrap_or(&folder);
+            .unwrap_or(folder);
         projects.push(Project {
             label: short.to_string_lossy().replace('\\', "/"),
-            folder,
+            folder: folder.to_path_buf(),
         });
     }
-    projects
+    Ok(projects)
 }
 
 fn managed_folder(codex: bool) -> PathBuf {
@@ -1449,7 +1460,8 @@ mod tests {
             &codex_place,
             temp.path(),
             Some(codex_home.join("config.toml")),
-        );
+        )
+        .unwrap();
         assert_eq!(dirs.config.as_deref(), Some(codex_home.as_path()));
     }
 

@@ -447,6 +447,15 @@ struct Overview {
     project_brisk: Option<String>,
 }
 
+pub(super) fn network_or_device(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
 fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Json = serde_json::from_str(text).map_err(|_| BAD_JSON)?;
@@ -467,8 +476,10 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
             let Some(value) = value.as_object() else {
                 continue;
             };
+            let folder = Path::new(key);
             if sources::matches_root(key, root)
-                || (Path::new(key).is_absolute()
+                || (folder.is_absolute()
+                    && !network_or_device(folder)
                     && same_file::is_same_file(key, root).unwrap_or(false))
             {
                 out.matching.push(key.clone());

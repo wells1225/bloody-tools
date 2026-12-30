@@ -20,7 +20,7 @@ Choose a folder you trust. Brisk uses it to start servers that have no working d
 
 ## What you will see
 
-1. Brisk reads the settings of Claude Code and Codex. It starts nothing.
+1. Brisk reads the settings of Claude Code and Codex. It briefly locks each settings file and creates and removes a temporary file beside it to check that it can save changes. It starts no servers.
 2. It shows two lists: servers that can move, and servers that stay with one plain reason each.
 3. It asks one question. Enter means no.
 
@@ -87,7 +87,8 @@ A whole client stays as it is, shown before the question while the other client 
 | Its Brisk entry has any extra setting, such as automatic approval. | Remove the extra setting, or leave the client as it is. |
 | Its Brisk entry uses a catalog that `brisk setup` or `brisk switch` did not write. | Point the entry at a catalog that one of them wrote, or leave it as it is. |
 | Some project has its own entry named `brisk`, in Claude Code's settings, its `.mcp.json` or its Codex settings. One would hide the other there. | Remove that project's `brisk` entry if you want the all-projects servers to move. |
-| A settings file in one of your listed projects cannot be read. Brisk cannot tell what it forbids. | Repair the file that the message names. A project whose folder is gone or offline is skipped. |
+| A listed project folder or one of its settings files cannot be read. Brisk cannot tell what it forbids. | Reconnect an offline drive or repair the unreadable file. Brisk skips missing local folders. |
+| On Windows, another listed project has a network or device path, such as a WSL share. | Brisk leaves shared servers in place because it cannot check that project's rules without opening the path. Servers used only in the selected local project can still move. |
 
 "Always allow" rules work the other way round:
 
