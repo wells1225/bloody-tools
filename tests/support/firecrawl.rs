@@ -50,6 +50,11 @@ pub(super) fn peer() {
             result["data"]["markdown"] = "".into();
             result["data"]["metadata"]["statusCode"] = 403.into();
         }
+        "https://example.org/missing" => {
+            result["data"]["metadata"]["statusCode"] = 404.into();
+            result["data"]["metadata"]["contentType"] = "text/plain".into();
+            result["data"]["warning"] = Value::Null;
+        }
         "https://example.org/refused" => {
             println!(
                 "{}",
@@ -109,6 +114,22 @@ pub(super) fn test() {
             .unwrap()
             .contains("HTTP 403")
     );
+    let missing = f.run(
+        &[
+            "--firecrawl",
+            path,
+            "scrape",
+            "https://example.org/missing",
+            "--timeout-ms",
+            "100",
+        ],
+        b"",
+    );
+    assert!(missing.status.success());
+    assert_eq!(missing.stdout, "aéx".as_bytes());
+    let warning = String::from_utf8(missing.stderr).unwrap();
+    assert!(warning.contains("HTTP 404"), "{warning:?}");
+    assert!(!warning.contains("blocked"));
     let refused = f.value(&[
         "--firecrawl",
         path,
