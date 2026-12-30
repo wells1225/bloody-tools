@@ -265,6 +265,9 @@ impl Rules {
         if let Some(events) = settings.get("hooks") {
             for hooks in events.as_object().ok_or_else(bad)?.values() {
                 for hook in hooks.as_array().ok_or_else(bad)? {
+                    if !hook.is_object() {
+                        return Err(bad());
+                    }
                     let matcher = match hook.get("matcher") {
                         None | Some(Json::Null) => None,
                         Some(matcher) => Some(matcher.as_str().ok_or_else(bad)?),
@@ -530,9 +533,16 @@ struct Dirs {
 
 impl Dirs {
     fn real(place: &Place, root: &Path) -> Self {
+        Self::real_with_codex(place, root, super::super::sources::codex_path())
+    }
+
+    fn real_with_codex(place: &Place, root: &Path, codex_path: Option<PathBuf>) -> Self {
         let codex = matches!(place.kind, Kind::Codex);
         let config = if codex {
-            place.file.parent().map(Path::to_path_buf)
+            codex_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
         } else {
             env::var_os("CLAUDE_CONFIG_DIR")
                 .filter(|folder| !folder.is_empty())
@@ -1197,5 +1207,33 @@ mod tests {
             load().mentions("github").as_deref(),
             Some("the project file work/.codex/config.toml has a server with the same name")
         );
+    }
+
+    #[test]
+    fn codex_config_folder_uses_codex_home_not_link_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("dotfiles");
+        let codex_home = temp.path().join("codex");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&codex_home).unwrap();
+        let mut codex_place = place(Kind::Codex, "", "github", "github");
+        codex_place.file = target.join("config.toml");
+        let dirs = Dirs::real_with_codex(
+            &codex_place,
+            temp.path(),
+            Some(codex_home.join("config.toml")),
+        );
+        assert_eq!(dirs.config.as_deref(), Some(codex_home.as_path()));
+    }
+
+    #[test]
+    fn non_object_hook_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = config_dirs(temp.path());
+        write(
+            &temp.path().join("settings.json"),
+            r#"{"hooks":{"PreToolUse":[42]}}"#,
+        );
+        assert!(load(&dirs, Kind::ClaudeUser, "{}", "github", "github").is_err());
     }
 }
