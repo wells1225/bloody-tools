@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Clone)]
 enum Origin {
+    Control(&'static str),
     Literal(Arc<str>),
     // Keep literal alternatives so a coalesce cannot hide a static escape.
     ConfinedPath(Arc<BTreeSet<Arc<str>>>),
@@ -61,6 +62,18 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
             let start = env
                 .get(root)
                 .ok_or_else(|| Error::invalid(format!("$ref root {root:.80} is out of scope. Use an earlier binding in this block or an enclosing block")))?;
+            if let Control(kind) = start {
+                if let Some(Selector::Key(child)) = parts.first()
+                    && env.get(child).is_some_and(|o| !matches!(o, Control(_)))
+                {
+                    return Err(Error::invalid(format!(
+                        "Step {root:?} is a {kind} block and binds no value. Reference child step {child:?} directly, for example {child}.data"
+                    )));
+                }
+                return Err(Error::invalid(format!(
+                    "Step {root:?} is a {kind} block and binds no value. Reference a call, let, for_each, or loop item binding instead"
+                )));
+            }
             parts.iter().fold(start.clone(), Origin::select)
         }
         Expr::Literal(Value::String(s)) => Literal(s.as_str().into()),
@@ -313,7 +326,7 @@ impl Verifier<'_> {
                 }
                 origin(cond, env)?;
                 origin(output, env)?;
-                (0, Origin::Untrusted)
+                (0, Origin::Control("exit_if"))
             }
             Step::If {
                 cond,
@@ -326,7 +339,7 @@ impl Verifier<'_> {
                 let a = self.block(then, env, depth + 1, parallel)?;
                 let b = self.block(otherwise, &mut other, depth + 1, parallel)?;
                 env.extend(other);
-                (a.max(b), Origin::Untrusted)
+                (a.max(b), Origin::Control("if"))
             }
             Step::ForEach {
                 over,
@@ -368,7 +381,7 @@ impl Verifier<'_> {
                     );
                     env.extend(local);
                 }
-                (sum, Origin::Untrusted)
+                (sum, Origin::Control("parallel"))
             }
         })
     }

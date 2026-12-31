@@ -891,6 +891,41 @@ fn rejected(f: &Fixture, p: &Value, code: &str) -> String {
 }
 
 #[test]
+fn control_step_references_fail_before_the_first_write() {
+    let f = Fixture::new();
+    f.file("a", "hello");
+    let mut p = plan(
+        json!([
+            sentinel(),
+            {"op":"parallel","id":"p","steps":[call("h","hash",json!({"path":"a"}))]},
+            {"op":"if","id":"branch","cond":true,"then":[call("short","read",json!({"path":"a"}))]},
+            {"op":"exit_if","id":"stop","cond":false,"output":null}
+        ]),
+        Value::Null,
+    );
+    p["needs"] = json!(["read", "write"]);
+    for (reference, hint) in [
+        (
+            "p.h",
+            r#"Reference child step "h" directly, for example h.data"#,
+        ),
+        (
+            "branch.short",
+            r#"Reference child step "short" directly, for example short.data"#,
+        ),
+        ("p", r#"Step "p" is a parallel block and binds no value"#),
+        (
+            "stop",
+            r#"Step "stop" is a exit_if block and binds no value"#,
+        ),
+    ] {
+        p["output"] = json!({"$ref":reference});
+        let message = rejected(&f, &p, "invalid_argument");
+        assert!(message.contains(hint), "{reference}: {message}");
+    }
+}
+
+#[test]
 fn every_path_alternative_is_checked_before_the_first_write() {
     let f = Fixture::new();
     f.file("a.txt", "A");

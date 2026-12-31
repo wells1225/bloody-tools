@@ -77,6 +77,8 @@ Each step has an `op` and a unique `id`. Use 1 to 64 ASCII letters, digits, or u
 | `parallel` | Supply 1 to 16 independent children in `steps`. Only `read` and `blood` calls are allowed. No `exit_if` or sibling references. Use child bindings after the block. At most two read workers run concurrently. Blood calls run serially. |
 | `exit_if` | When boolean `cond` is true, return this step's `output` immediately. |
 
+The IDs of `parallel`, `if`, and `exit_if` steps bind no values, so reference child steps directly by their own IDs.
+
 ### Expressions
 
 Scalars are literals. Arrays and objects evaluate their members. A key starting with `$` denotes an operator and must be the only key. Pass one operand directly, as in `{"$trim":" text "}`. Pass multiple operands in an array, as in `{"$eq":[1,2]}`.
