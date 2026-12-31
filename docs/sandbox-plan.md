@@ -221,6 +221,13 @@ on, the browser timed out and the loopback server received no requests. In a
 manual crash check, stopping Brisk while a synthetic browser slept also ended
 that browser. Its scratch files remained on disk.
 
+A separate test build delayed the cleanup worker by 600 ms and checked for
+the child's marker before attempting deletion. A scratch conflict and a
+simulated deletion error both left no marker or test profile. The control
+wrote its marker only after cleanup. This checks how Brisk handles the
+error. It does not establish that Windows will remove a profile if the
+operating system itself refuses deletion.
+
 ## How to measure the overhead
 
 The [benchmark](../examples/bench_sandbox.rs) measures paired calls with the
@@ -301,7 +308,8 @@ session went from 61.8 to 50.8 ms. For four pages it went from 143.3 to 101.4 ms
 #### Cost of isolation
 
 The sandboxed tool can start faster than the ordinary tool because it skips
-console setup. To isolate that effect, the [matched console runs](results/sandbox-windows-matched.jsonl) used temporary
+console setup. To isolate that effect, the
+[matched console runs](results/sandbox-windows-matched.jsonl) used temporary
 copies of both builds with `DETACHED_PROCESS` in place of `CREATE_NO_WINDOW`
 in `src/child.rs` and, where present, `src/sandbox/windows.rs`. Only the
 benchmark copies changed. Both modes ran without a console.
@@ -318,14 +326,20 @@ median within each set, then take the middle difference in milliseconds.
 | RPC, inline browser | 7.871 | 6.966 | 11.5% |
 | RPC, scraper fixture | 6.876 | 5.863 | 14.7% |
 
-Computing the reduction within each matched set first gives a median saving
-of 0.759 ms for the browser and 1.004 ms for the fixture. The saving was
-positive in every set. The added cost did not halve again. The browser p95
-with isolation enabled reached 50.840 ms in one of the five matched runs.
+The added cost did not halve again. Computing the reduction within each
+matched set first gives a median saving of 0.759 ms for the browser (0.061
+to 1.345 ms) and 1.004 ms for the fixture (0.579 to 1.431 ms). The median
+changes in the controls were −0.089 and +0.052 ms respectively.
 
-In a separate trace of the previous launcher, deleting the profile alone
-took 2.610 ms for the browser and 3.776 ms for the fixture at the median
-across 61 calls after five warmups. Tool code must wait for deletion.
+At p95, the median change in added time across sets was **+0.297 ms** for
+the browser and **−1.750 ms** for the fixture. The browser p95 with isolation
+enabled reached 50.840 ms in one of the five matched runs.
+
+In a [separate trace](results/sandbox-windows-profile-deletion.jsonl) of
+the previous launcher, the median time to delete the profile was 2.610 ms
+for the browser and 3.776 ms for the fixture. The trace timed
+`profile.delete()` across 61 calls after five warmups. Tool code must wait
+for deletion.
 Keep the flag off by default. These results still exceed the provisional
 targets of 2 ms added at the median and 5 ms at p95.
 
