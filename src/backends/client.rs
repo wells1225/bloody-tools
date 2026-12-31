@@ -83,6 +83,7 @@ pub(super) const INHERITED: &[&str] = &[
 ];
 
 pub(super) enum Request {
+    Warm,
     Probe,
     List,
     Call(String, Map<String, Value>),
@@ -112,10 +113,10 @@ struct Job {
     reply: SyncSender<Result<Value>>,
 }
 
-struct Process(Mutex<Option<Managed>>);
+pub(super) struct Process(Mutex<Option<Managed>>);
 
 impl Process {
-    fn finish(&self, grace: Duration) {
+    pub(super) fn finish(&self, grace: Duration) {
         let Ok(mut guard) = self.0.lock() else { return };
         let Some(mut child) = guard.take() else {
             return;
@@ -175,9 +176,33 @@ impl Client {
         previous: Option<Self>,
         overlay: &Overlay,
     ) -> Result<Self> {
+        Self::spawn(server, root, previous, overlay, None)
+    }
+
+    pub(super) fn start_speculative(
+        server: Arc<Server>,
+        root: &Path,
+        warm_idle: Duration,
+    ) -> Result<Self> {
+        Self::spawn(server, root, None, &Overlay::new(), Some(warm_idle))
+    }
+
+    pub(super) fn process(&self) -> Arc<Process> {
+        Arc::clone(&self.process)
+    }
+
+    fn spawn(
+        server: Arc<Server>,
+        root: &Path,
+        previous: Option<Self>,
+        overlay: &Overlay,
+        warm_idle: Option<Duration>,
+    ) -> Result<Self> {
         #[cfg(windows)]
-        let keep_console =
-            server.node_bundle_sha256.is_some() && !server.tools.is_empty() && server.idle_ms > 0;
+        let keep_console = warm_idle.is_none()
+            && server.node_bundle_sha256.is_some()
+            && !server.tools.is_empty()
+            && server.idle_ms > 0;
         #[cfg(windows)]
         let inherited = previous
             .as_ref()
@@ -258,14 +283,24 @@ impl Client {
                 let mut peer = Peer::new(input, output, server);
                 #[cfg(windows)]
                 let mut timed_out = false;
+                let mut grace = exit_grace;
                 let mut job = rx.recv();
                 while let Ok(work) = job {
+                    let warming = matches!(work.request, Request::Warm);
                     let response = peer.execute(work.request);
                     let failed = response.is_err();
+                    if warming && failed {
+                        grace = Duration::ZERO;
+                    }
                     if work.reply.send(response).is_err() || failed || idle.is_zero() {
                         break;
                     }
-                    match rx.recv_timeout(idle) {
+                    let wait = if warming {
+                        warm_idle.unwrap_or(idle)
+                    } else {
+                        idle
+                    };
+                    match rx.recv_timeout(wait) {
                         Ok(work) => job = Ok(work),
                         #[cfg(windows)]
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -277,7 +312,7 @@ impl Client {
                 }
                 drop(rx);
                 drop(peer);
-                owned.finish(exit_grace);
+                owned.finish(grace);
                 #[cfg(windows)]
                 drop(console);
                 #[cfg(windows)]

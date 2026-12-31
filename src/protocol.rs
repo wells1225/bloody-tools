@@ -1,3 +1,4 @@
+use crate::backends::prewarm::{EventKey, Signal};
 use crate::catalog::{self, Access, Args, TOOLS};
 use crate::workspace::{Line, limited, line};
 use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, discovery::Index, execute};
@@ -42,7 +43,14 @@ fn invoke(ws: &Workspace, mut v: Value) -> Result<Value> {
             .map(crate::backends::as_rpc);
     }
     let t = catalog::lookup(name)?;
-    execute(ws, t, &args).map(|r| r.wire())
+    run_native(ws, t, &args)
+}
+
+fn run_native(ws: &Workspace, t: &catalog::Tool, args: &Args) -> Result<Value> {
+    let reply = execute(ws, t, args)?;
+    ws.backends
+        .record(|| Signal::ToolExecuted(EventKey::Native(t.name.into())));
+    Ok(reply.wire())
 }
 
 fn rpc(ws: &Workspace, mut value: Value) -> Value {
@@ -130,6 +138,9 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
             ws.backends.describe(name)
         };
         if let Some(t) = backend {
+            if let Some((alias, _)) = name.split_once("__") {
+                ws.backends.record(|| Signal::ExactHelp(alias.to_owned()));
+            }
             return Ok(t);
         }
         let t = catalog::lookup(name.strip_prefix("bloody_tools_").unwrap_or(name))?;
@@ -156,12 +167,13 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         .discovery
         .get_or_init(|| Index::new(&ws.backends, |t| ws.check(t).is_ok(), false));
     let query = a.text("query").trim();
-    let rows = index.search(query);
-    Ok(if query.is_empty() {
-        tool_list(rows)
-    } else {
-        crate::discovery::matches_json(rows)
-    })
+    if query.is_empty() {
+        return Ok(tool_list(index.search(query)));
+    }
+    let scored = index.search_scored(query);
+    ws.backends.record(|| Signal::QueryHelp(scored.clone()));
+    let rows = scored.into_iter().map(|hit| hit.row).collect();
+    Ok(crate::discovery::matches_json(rows))
 }
 
 fn tool_list(items: Vec<Value>) -> Value {
@@ -193,7 +205,7 @@ fn mcp_tool(ws: &Workspace, full: bool, name: &str, args: Args) -> Result<Value>
             "Use bloody_tools_run for workspace reads",
         ));
     }
-    execute(ws, t, &args).map(|r| r.wire())
+    run_native(ws, t, &args)
 }
 
 fn fail(id: Value, code: i32, message: &str) -> Value {
@@ -589,7 +601,10 @@ pub(crate) fn serve(
             Err(e) => Some(e.wire()),
         };
         if let Some(v) = response {
-            send(w, v, mcp)?
+            send(w, v, mcp)?;
+            if let Some(signal) = ws.backends.take_signal() {
+                ws.backends.maybe_prewarm(&ws.root, signal);
+            }
         }
     }
     Ok(0)
