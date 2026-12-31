@@ -69,7 +69,7 @@ fn reply(store: &mut Store, req: Value) -> Option<Value> {
                 .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
                 .unwrap_or("2025-11-25");
             json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                 "serverInfo":{"name":"brisk-recall","version":env!("CARGO_PKG_VERSION")}})
+                 "serverInfo":{"name":"bloody-tools-recall","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
@@ -104,10 +104,10 @@ fn main() -> Result<()> {
                 legacy = Some(PathBuf::from(args.next().ok_or("Missing legacy path")?))
             }
             Some("--version") if db.is_none() && legacy.is_none() && args.len() == 0 => {
-                println!("brisk-recall {}", env!("CARGO_PKG_VERSION"));
+                println!("bloody-tools-recall {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            _ => return Err("Usage: brisk-recall --db PATH [--legacy JSONL]".into()),
+            _ => return Err("Usage: bloody-tools-recall --db PATH [--legacy JSONL]".into()),
         }
     }
     let mut store = Store::open(

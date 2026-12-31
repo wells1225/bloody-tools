@@ -1,5 +1,5 @@
 // Test 5: Private memory (waiting and after 5,000 calls), startup time, and latency per call
-// on an empty file and on a synthetic 5 MB file, comparing brisk-memory vs official (plain node & npx).
+// on an empty file and on a synthetic 5 MB file, comparing bloody-tools-memory vs official (plain node & npx).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,9 +13,9 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
-assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-memory binary: ${binPath}`);
 const nodeBinDir = path.dirname(process.execPath);
 const npxCandidates = [
   path.join(nodeBinDir, "node_modules", "npm", "bin", "npx-cli.js"),
@@ -108,7 +108,7 @@ function startServer(cmd, args, filePath) {
   };
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-perf-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-perf-"));
 
 try {
   // 1. Start time (median of 3) & idle private memory (waiting 10s) for blood, official-node, and optional official-npx

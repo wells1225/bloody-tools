@@ -110,7 +110,7 @@ fn workspace_and_errors() {
             .lines()
             .any(|line| line.contains(root) && line.contains("--root"))
     );
-    let (listing, error) = output.split_once("brisk: denied:").unwrap();
+    let (listing, error) = output.split_once("bloody-tools: denied:").unwrap();
     assert!(listing.contains("demo"));
     assert!(error.contains("--root PROJECT"));
 }
@@ -204,7 +204,7 @@ fn noninteractive_choices() {
         sandbox.path("claude/.claude.json"),
         json!({"mcpServers":{
             "away":{"url":"https://example.invalid"},
-            "brisk":{"command":"brisk","args":["mcp"]},
+            "bloody-tools":{"command":"bloody-tools","args":["mcp"]},
             "everything":{"command":exe,"args":["--peer"]},
             "memory":{"command":exe,"args":["--peer","memory"]}
         }})
@@ -266,8 +266,8 @@ fn setup_and_use() {
             "prefix":{"command":exe,"args":["ghp_SENTINEL-prefix"]},
             "credentials":{"command":exe,"args":["https://user:SENTINEL-arg@host"]},
             "variable":{"command":exe,"args":["${VAR}"]},
-            "recursive":{"command":env!("CARGO_BIN_EXE_brisk")},
-            "bad":{"command":exe,"args":["--bad"],"env":{"BRISK_MISSING_TEST":"SENTINEL-missing"}},
+            "recursive":{"command":env!("CARGO_BIN_EXE_bloody-tools")},
+            "bad":{"command":exe,"args":["--bad"],"env":{"BLOODY_TOOLS_MISSING_TEST":"SENTINEL-missing"}},
         },
         "projects":{
             project.to_str().unwrap():{"mcpServers":{"My tools":{"command":exe,"args":["--peer","project"]}}},
@@ -348,7 +348,7 @@ bearer_token_env_var = "NOT_FOR_STDIO"
         row(&inspected, "bad")["reason"]
             .as_str()
             .unwrap()
-            .contains("BRISK_MISSING_TEST")
+            .contains("BLOODY_TOOLS_MISSING_TEST")
     );
     assert_eq!(
         row(&inspected, "extra")["tools"].as_array().unwrap().len(),
@@ -383,13 +383,15 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let written = &result["written"];
     assert_eq!(written["indexed"], 2);
     assert_eq!(written["pass_env"], json!(["A", "B", "DEMO_NAME"]));
-    let env = &written["claude"]["mcpServers"]["brisk"]["env"];
+    let env = &written["claude"]["mcpServers"]["bloody-tools"]["env"];
     assert_eq!(env.as_object().unwrap().len(), 3);
     for name in ["A", "B", "DEMO_NAME"] {
         assert_eq!(env[name], "<copy from the original entry>");
     }
     let advice = written["codex"].as_str().unwrap();
-    assert!(advice.contains("where Codex runs") && advice.contains("[mcp_servers.brisk.env]"));
+    assert!(
+        advice.contains("where Codex runs") && advice.contains("[mcp_servers.bloody-tools.env]")
+    );
     assert!(
         written["steps"][2]
             .as_str()
@@ -398,12 +400,15 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     );
     let snippet: toml::Table = toml::from_str(written["codex"].as_str().unwrap()).unwrap();
     assert_eq!(
-        snippet["mcp_servers"]["brisk"]["args"][0].as_str(),
+        snippet["mcp_servers"]["bloody-tools"]["args"][0].as_str(),
         Some("--root")
     );
     let catalog = written["catalog"].as_str().unwrap();
     assert!(Path::new(catalog).is_absolute());
-    assert_eq!(written["claude"]["mcpServers"]["brisk"]["args"][3], catalog);
+    assert_eq!(
+        written["claude"]["mcpServers"]["bloody-tools"]["args"][3],
+        catalog
+    );
     let mut original_files = Vec::new();
     for key in ["catalog", "manifest"] {
         let path = written[key].as_str().unwrap();
@@ -441,7 +446,7 @@ bearer_token_env_var = "NOT_FOR_STDIO"
     let human = sandbox.run(&[&["setup"][..], &args].concat(), "");
     assert!(human.status.success());
     let output = String::from_utf8(human.stdout).unwrap();
-    assert!(!output.contains("\"mcpServers\"") && !output.contains("[mcp_servers.brisk]"));
+    assert!(!output.contains("\"mcpServers\"") && !output.contains("[mcp_servers.bloody-tools]"));
     assert!(output.contains("DEMO_NAME=REPLACE_ME"));
     assert!(
         output.find("private copy").unwrap()
@@ -480,8 +485,8 @@ fn keyed_servers() {
         let mut servers = json!({"everything":{"command":exe,"args":["--peer"]}});
         if claude {
             servers["keyed"] = json!({"command":exe,"args":["--peer"],
-                "env":{"DEMO_API_KEY":"SENTINEL-original","HOME":null,"BRISK_MISSING_TEST":null}});
-            servers["brisk"] = json!({"env":{"OLD_CLAUDE":"SENTINEL-old"}});
+                "env":{"DEMO_API_KEY":"SENTINEL-original","HOME":null,"BLOODY_TOOLS_MISSING_TEST":null}});
+            servers["bloody-tools"] = json!({"env":{"OLD_CLAUDE":"SENTINEL-old"}});
         }
         fs::write(
             sandbox.path("claude/.claude.json"),
@@ -496,9 +501,9 @@ fn keyed_servers() {
 [mcp_servers.keyed]
 command = {}
 args = ["--peer"]
-env_vars = ["HOME", "BRISK_MISSING_TEST"]
+env_vars = ["HOME", "BLOODY_TOOLS_MISSING_TEST"]
 env = {{ DEMO_API_KEY = "SENTINEL-original" }}
-[mcp_servers.brisk.env]
+[mcp_servers.bloody-tools.env]
 OLD_CODEX = "SENTINEL-old"
 "#,
                     json!(exe)
@@ -520,7 +525,7 @@ OLD_CODEX = "SENTINEL-old"
             assert!(output.contains(command.split_once(" -- ").unwrap().0));
             assert!(
                 command.contains(&format!(
-                    "brisk {flag} 'BRISK_MISSING_TEST=REPLACE_ME' {flag} 'DEMO_API_KEY=REPLACE_ME'"
+                    "bloody-tools {flag} 'BLOODY_TOOLS_MISSING_TEST=REPLACE_ME' {flag} 'DEMO_API_KEY=REPLACE_ME'"
                 )),
                 "{command}"
             );
@@ -553,7 +558,7 @@ fn setup_points_to_switch() {
     let output = sandbox.run(&["setup"], "");
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(text.matches("brisk switch").count(), 1, "{text}");
+    assert_eq!(text.matches("bloody-tools switch").count(), 1, "{text}");
     for dir in ["claude", "codex"] {
         assert_eq!(fs::read_dir(sandbox.path(dir)).unwrap().count(), 0);
     }
@@ -602,7 +607,8 @@ fn migration_commands() {
         let mut current = config.clone();
         let mut toml = codex_peer.clone();
         if has_claude {
-            current["mcpServers"]["brisk"] = standalone["claude"]["mcpServers"]["brisk"].clone();
+            current["mcpServers"]["bloody-tools"] =
+                standalone["claude"]["mcpServers"]["bloody-tools"].clone();
         }
         if has_codex {
             toml.push_str(standalone["codex"].as_str().unwrap());
@@ -613,26 +619,26 @@ fn migration_commands() {
         assert!(!again.contains("launch itself"));
         assert_eq!(
             again.contains(
-                "claude mcp remove --scope user brisk\nclaude mcp add --scope user brisk"
+                "claude mcp remove --scope user bloody-tools\nclaude mcp add --scope user bloody-tools"
             ),
             has_claude
         );
         assert_eq!(
-            again.contains("codex mcp remove brisk\ncodex mcp add brisk"),
+            again.contains("codex mcp remove bloody-tools\ncodex mcp add bloody-tools"),
             has_codex
         );
         assert_eq!(fs::read_to_string(&claude).unwrap(), current.to_string());
         assert_eq!(fs::read_to_string(&codex).unwrap(), toml);
     }
     let mut local = config.clone();
-    local["projects"][project.to_str().unwrap()]["mcpServers"]["brisk"] =
-        standalone["claude"]["mcpServers"]["brisk"].clone();
+    local["projects"][project.to_str().unwrap()]["mcpServers"]["bloody-tools"] =
+        standalone["claude"]["mcpServers"]["bloody-tools"].clone();
     fs::write(&claude, local.to_string()).unwrap();
     let again = human(&pick);
-    assert!(
-        again.contains("claude mcp remove --scope local brisk\nclaude mcp add --scope local brisk")
-    );
-    assert!(!again.contains("--scope user brisk"));
+    assert!(again.contains(
+        "claude mcp remove --scope local bloody-tools\nclaude mcp add --scope local bloody-tools"
+    ));
+    assert!(!again.contains("--scope user bloody-tools"));
 
     fs::write(
         project.join(".mcp.json"),
@@ -726,7 +732,7 @@ fn cli_only() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","method":"tools/list","id":2}
 {"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"setup","arguments":{}}}
-{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"brisk_run","arguments":{"tool":"setup"}}}
+{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"bloody_tools_run","arguments":{"tool":"setup"}}}
 "#;
     let out = sandbox.run(&["mcp", "--full"], input);
     let rows: Vec<Value> = String::from_utf8(out.stdout)
@@ -782,7 +788,7 @@ fn launchers() {
             .unwrap()
     };
     assert!(
-        result["written"]["claude"]["mcpServers"]["brisk"]
+        result["written"]["claude"]["mcpServers"]["bloody-tools"]
             .get("env")
             .is_none()
     );
@@ -829,20 +835,20 @@ fn standalone_connection() {
     assert!(report["written"].is_null());
     let entries = &report["standalone"];
     assert_eq!(
-        entries["claude"]["mcpServers"]["brisk"]["args"],
+        entries["claude"]["mcpServers"]["bloody-tools"]["args"],
         json!(["--root", report["root"], "mcp"])
     );
     assert!(
         entries["claude_command"]
             .as_str()
             .unwrap()
-            .starts_with("claude mcp add --scope user brisk -- ")
+            .starts_with("claude mcp add --scope user bloody-tools -- ")
     );
     assert!(
         entries["codex_command"]
             .as_str()
             .unwrap()
-            .starts_with("codex mcp add brisk -- ")
+            .starts_with("codex mcp add bloody-tools -- ")
     );
     let folder = sandbox.path("data tools");
     fs::create_dir(&folder).unwrap();
@@ -857,7 +863,7 @@ fn standalone_connection() {
     ]);
     let entries = &report["standalone"];
     assert_eq!(
-        entries["claude"]["mcpServers"]["brisk"]["args"],
+        entries["claude"]["mcpServers"]["bloody-tools"]["args"],
         json!([
             "--root",
             report["root"],
@@ -879,8 +885,8 @@ const BLOOD_STUBS: &[&str] = &[
     "bsort",
     "bjq",
     "bfzf",
-    "brisk-yaml",
-    "brisk-markdown",
+    "bloody-tools-yaml",
+    "bloody-tools-markdown",
     "blood-browser",
 ];
 
@@ -1032,7 +1038,7 @@ fn main() {
         }
     } else {
         println!(
-            "SKIPPED: bundled setup tests (missing brisk-memory/brisk-thinking/brisk-time in target/; build them or set BRISK_OWN_TOOLS_DIR)"
+            "SKIPPED: bundled setup tests (missing bloody-tools-memory/bloody-tools-thinking/bloody-tools-time in target/; build them or set BLOODY_TOOLS_OWN_TOOLS_DIR)"
         );
     }
 }
@@ -1041,11 +1047,11 @@ fn main() {
 
 fn built_own_tool(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
-    if let Some(dir) = env::var_os("BRISK_OWN_TOOLS_DIR") {
+    if let Some(dir) = env::var_os("BLOODY_TOOLS_OWN_TOOLS_DIR") {
         let p = PathBuf::from(&dir).join(&file);
         assert!(
             p.is_file(),
-            "BRISK_OWN_TOOLS_DIR={} is missing required binary {}",
+            "BLOODY_TOOLS_OWN_TOOLS_DIR={} is missing required binary {}",
             Path::new(&dir).display(),
             file
         );
@@ -1066,7 +1072,7 @@ fn csv_default_hint_goes_to_stderr() {
     fs::write(blood.join("fake_bcsv_mode"), "").unwrap();
     fs::write(sandbox.path("work/data.csv"), "a,b\n1,2\n").unwrap();
 
-    // Default `brisk csv FILE` (no --action, no --json): stdout MUST be pure JSON, hint on stderr.
+    // Default `bloody-tools csv FILE` (no --action, no --json): stdout MUST be pure JSON, hint on stderr.
     let out = sandbox
         .command()
         .args(["--blood", blood.to_str().unwrap(), "csv", "data.csv"])
@@ -1235,29 +1241,29 @@ fn wait_no_children(parent_pid: u32, label: &str) {
 
 struct BundledSandbox {
     sandbox: Sandbox,
-    brisk_exe: PathBuf,
+    bloody_tools_exe: PathBuf,
     blood_dir: PathBuf,
 }
 
 impl BundledSandbox {
-    /// Create a sandbox with a copied `brisk` executable and `<install>/blood/` beside it,
-    /// populated with the real `brisk-memory`, `brisk-thinking`, and `brisk-time` binaries.
+    /// Create a sandbox with a copied `bloody-tools` executable and `<install>/blood/` beside it,
+    /// populated with the real `bloody-tools-memory`, `bloody-tools-thinking`, and `bloody-tools-time` binaries.
     fn new() -> Option<Self> {
-        let mem = built_own_tool("brisk-memory")?;
-        let thk = built_own_tool("brisk-thinking")?;
-        let tim = built_own_tool("brisk-time")?;
+        let mem = built_own_tool("bloody-tools-memory")?;
+        let thk = built_own_tool("bloody-tools-thinking")?;
+        let tim = built_own_tool("bloody-tools-time")?;
         let sandbox = Sandbox::new();
         let install = sandbox.path("install");
         let blood = install.join("blood");
         fs::create_dir_all(&blood).unwrap();
-        let src_brisk =
-            env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());
-        let brisk_exe = install.join(format!("brisk{}", env::consts::EXE_SUFFIX));
-        fs::copy(src_brisk, &brisk_exe).unwrap();
+        let src_bloody_tools = env::var_os("BLOODY_TOOLS_TEST_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_bloody-tools").into());
+        let bloody_tools_exe = install.join(format!("bloody-tools{}", env::consts::EXE_SUFFIX));
+        fs::copy(src_bloody_tools, &bloody_tools_exe).unwrap();
         for (name, src) in [
-            ("brisk-memory", mem),
-            ("brisk-thinking", thk),
-            ("brisk-time", tim),
+            ("bloody-tools-memory", mem),
+            ("bloody-tools-thinking", thk),
+            ("bloody-tools-time", tim),
         ] {
             fs::copy(
                 src,
@@ -1267,7 +1273,7 @@ impl BundledSandbox {
         }
         Some(Self {
             sandbox,
-            brisk_exe,
+            bloody_tools_exe,
             blood_dir: blood,
         })
     }
@@ -1277,7 +1283,7 @@ impl BundledSandbox {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.brisk_exe);
+        let mut cmd = Command::new(&self.bloody_tools_exe);
         cmd.current_dir(self.sandbox.0.path())
             .env("HOME", self.sandbox.0.path())
             .env("USERPROFILE", self.sandbox.0.path())
@@ -1360,7 +1366,7 @@ impl BundledSandbox {
         self.sandbox
             .0
             .path()
-            .join("brisk-memory")
+            .join("bloody-tools-memory")
             .join("memory.jsonl")
     }
 
@@ -1378,14 +1384,16 @@ impl BundledSandbox {
 
 fn bundled_listing_and_collisions() {
     let Some(bs) = BundledSandbox::new() else {
-        panic!("Built brisk-memory/brisk-thinking/brisk-time binaries not found in target/");
+        panic!(
+            "Built bloody-tools-memory/bloody-tools-thinking/bloody-tools-time binaries not found in target/"
+        );
     };
     // B1: No client servers -> all 3 bundled rows appear in table order
     let text = String::from_utf8(bs.run_with_env(&["setup"], &[], "").stdout).unwrap();
-    assert!(text.contains("Brisk works without other servers."));
-    assert!(text.contains("1. Memory (included with Brisk, no Node needed)"));
-    assert!(text.contains("2. Sequential Thinking (included with Brisk, no Node needed)"));
-    assert!(text.contains("3. Time (included with Brisk, no Python needed)"));
+    assert!(text.contains("Bloody Tools works without other servers."));
+    assert!(text.contains("1. Memory (included with Bloody Tools, no Node needed)"));
+    assert!(text.contains("2. Sequential Thinking (included with Bloody Tools, no Node needed)"));
+    assert!(text.contains("3. Time (included with Bloody Tools, no Python needed)"));
 
     let report = bs.setup_json(&[], &[]);
     let aliases: Vec<&str> = report["servers"]
@@ -1396,9 +1404,12 @@ fn bundled_listing_and_collisions() {
         .collect();
     assert_eq!(aliases, vec!["memory", "sequential-thinking", "time"]);
 
-    // B1: --inspect memory works directly in JSON and creates NOTHING in brisk-memory/
+    // B1: --inspect memory works directly in JSON and creates NOTHING in bloody-tools-memory/
     let inspected = bs.setup_json(&["--inspect", "memory"], &[]);
-    assert_eq!(row(&inspected, "memory")["server_name"], "brisk-memory");
+    assert_eq!(
+        row(&inspected, "memory")["server_name"],
+        "bloody-tools-memory"
+    );
     assert!(!bs.default_memory_path().parent().unwrap().exists());
 
     // B1 collision: an unrelated server named "memory" takes alias "memory", so bundled gets "memory-2"
@@ -1486,7 +1497,7 @@ fn bundled_official_switching_and_secret_safety() {
     let extra_stays = bs.setup_json(&["--inspect", "custom-mem", "--own-tools"], &[]);
     assert_eq!(row(&extra_stays, "custom-mem")["server_name"], "test-peer");
 
-    // With --own-tools: switches notes -> brisk-memory and think -> brisk-thinking, preserves aliases & pass_env,
+    // With --own-tools: switches notes -> bloody-tools-memory and think -> bloody-tools-thinking, preserves aliases & pass_env,
     // and NEVER leaks MEMORY_FILE_PATH or NEIGHBOR_API_KEY values into stdout, stderr, manifest, or catalog!
     let secret_mem_path = bs.path("SENTINEL-secret-notes.jsonl");
     let extra_env = [
@@ -1508,8 +1519,11 @@ fn bundled_official_switching_and_secret_safety() {
     );
     assert!(out.status.success(), "{out:?}");
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(row(&report, "notes")["server_name"], "brisk-memory");
-    assert_eq!(row(&report, "think")["server_name"], "brisk-thinking");
+    assert_eq!(row(&report, "notes")["server_name"], "bloody-tools-memory");
+    assert_eq!(
+        row(&report, "think")["server_name"],
+        "bloody-tools-thinking"
+    );
     assert_eq!(
         row(&report, "notes")["notes"],
         "Memory notes: from MEMORY_FILE_PATH"
@@ -1531,7 +1545,7 @@ fn bundled_official_switching_and_secret_safety() {
 
     let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
     let notes_entry = &manifest["servers"]["notes"];
-    assert_eq!(notes_entry["server_name"], "brisk-memory");
+    assert_eq!(notes_entry["server_name"], "bloody-tools-memory");
     assert_eq!(notes_entry["args"], json!([])); // MEMORY_FILE_PATH supplied -> no --file
     assert_eq!(notes_entry["timeout_ms"], 70000);
     assert_eq!(
@@ -1539,7 +1553,7 @@ fn bundled_official_switching_and_secret_safety() {
         json!(["MEMORY_FILE_PATH", "NEIGHBOR_API_KEY"])
     );
     let think_entry = &manifest["servers"]["think"];
-    assert_eq!(think_entry["server_name"], "brisk-thinking");
+    assert_eq!(think_entry["server_name"], "bloody-tools-thinking");
     assert_eq!(
         think_entry["pass_env"],
         json!(["DISABLE_THOUGHT_LOGGING", "MAX_THOUGHT_HISTORY"])
@@ -1562,7 +1576,7 @@ fn bundled_time_local_timezone() {
     )
     .unwrap();
 
-    // Good --local-timezone switches to brisk-time with flag passed unchanged, and answers in America/New_York
+    // Good --local-timezone switches to bloody-tools-time with flag passed unchanged, and answers in America/New_York
     let picked = bs.setup_json(
         &[
             "--own-tools",
@@ -1573,8 +1587,11 @@ fn bundled_time_local_timezone() {
         ],
         &[],
     );
-    assert_eq!(row(&picked, "good-tz")["server_name"], "brisk-time");
-    assert_eq!(row(&picked, "plain-time")["server_name"], "brisk-time");
+    assert_eq!(row(&picked, "good-tz")["server_name"], "bloody-tools-time");
+    assert_eq!(
+        row(&picked, "plain-time")["server_name"],
+        "bloody-tools-time"
+    );
     let manifest: Value =
         serde_json::from_slice(&fs::read(picked["written"]["manifest"].as_str().unwrap()).unwrap())
             .unwrap();
@@ -1622,7 +1639,7 @@ fn bundled_time_local_timezone() {
         .unwrap();
     assert!(!tz.is_empty(), "empty timezone: {v_sys}");
 
-    // Bad --local-timezone: brisk-time cannot start -> says so with reason and keeps official server
+    // Bad --local-timezone: bloody-tools-time cannot start -> says so with reason and keeps official server
     let bad = bs.setup_json(&["--own-tools", "--inspect", "bad-tz"], &[]);
     assert_eq!(row(&bad, "bad-tz")["server_name"], "test-peer");
     assert!(
@@ -1758,7 +1775,7 @@ fn bundled_memory_notes_and_rollback() {
     fs::create_dir_all(&dist2).unwrap();
     let j1 = dist1.join("memory.jsonl");
     let j2 = dist2.join("memory.jsonl");
-    let sample_note = "{\"type\":\"entity\",\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[\"likes brisk\"]}\n";
+    let sample_note = "{\"type\":\"entity\",\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[\"likes bloody-tools\"]}\n";
     fs::write(&j1, sample_note).unwrap();
     fs::write(&j2, sample_note).unwrap();
     let two_res = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
@@ -1769,7 +1786,7 @@ fn bundled_memory_notes_and_rollback() {
 
     // Case 5: Exactly one memory.jsonl, inspect ONLY -> NOTHING created or copied yet (B7)!
     let insp = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
-    assert_eq!(row(&insp, "mem")["server_name"], "brisk-memory");
+    assert_eq!(row(&insp, "mem")["server_name"], "bloody-tools-memory");
     assert!(!bs.default_memory_path().exists());
     assert!(!bs.default_memory_path().parent().unwrap().exists());
 
@@ -1869,11 +1886,11 @@ fn bundled_memory_notes_and_rollback() {
     );
     assert_eq!(
         row(&two_entries, "mem-claude")["server_name"],
-        "brisk-memory"
+        "bloody-tools-memory"
     );
     assert_eq!(
         row(&two_entries, "mem-codex")["server_name"],
-        "brisk-memory"
+        "bloody-tools-memory"
     );
     assert_eq!(
         fs::read_to_string(bs.default_memory_path()).unwrap(),
@@ -1891,13 +1908,13 @@ fn bundled_memory_notes_and_rollback() {
     )
     .unwrap();
 
-    // Case 7: --pick succeeds -> copies memory.jsonl to default outside Brisk, original untouched,
+    // Case 7: --pick succeeds -> copies memory.jsonl to default outside Bloody Tools, original untouched,
     // and reading through the catalog returns the copied notes!
     let picked = bs.setup_json(
         &["--own-tools", "--pick", "mem=read_graph,create_entities"],
         &[],
     );
-    assert_eq!(row(&picked, "mem")["server_name"], "brisk-memory");
+    assert_eq!(row(&picked, "mem")["server_name"], "bloody-tools-memory");
     assert_eq!(
         fs::read_to_string(bs.default_memory_path()).unwrap(),
         sample_note
@@ -1915,7 +1932,7 @@ fn bundled_memory_notes_and_rollback() {
     // Case 8a (Finding #9): Default and cached memory.jsonl both exist and are IDENTICAL ->
     // reuses default file without copying!
     let identical = bs.setup_json(&["--own-tools", "--inspect", "mem"], &[]);
-    assert_eq!(row(&identical, "mem")["server_name"], "brisk-memory");
+    assert_eq!(row(&identical, "mem")["server_name"], "bloody-tools-memory");
     assert!(
         identical["notices"].to_string().contains("already match"),
         "{identical}"
@@ -1974,7 +1991,7 @@ fn bundled_memory_notes_and_rollback() {
     let skipped_disabled = bs.setup_json(&["--inspect", "memory"], &[]);
     assert_eq!(
         row(&skipped_disabled, "memory")["server_name"],
-        "brisk-memory"
+        "bloody-tools-memory"
     );
     let skipped_disabled_notices = skipped_disabled["notices"].to_string();
     assert!(
@@ -2009,7 +2026,7 @@ fn bundled_memory_notes_and_rollback() {
     );
     assert_eq!(
         row(&skipped_missing, "memory")["server_name"],
-        "brisk-memory"
+        "bloody-tools-memory"
     );
     let skipped_missing_notices = skipped_missing["notices"].to_string();
     assert!(
@@ -2143,7 +2160,7 @@ fn bundled_real_e2e_and_all_tools() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let brisk_pid = child.id();
+    let bloody_tools_pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut rpc = |req: Value, wait_reply: bool| -> Option<Value> {
@@ -2163,7 +2180,7 @@ fn bundled_real_e2e_and_all_tools() {
         true,
     )
     .unwrap();
-    assert!(init["result"]["serverInfo"]["name"] == "brisk");
+    assert!(init["result"]["serverInfo"]["name"] == "bloody-tools");
     rpc(
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         false,
@@ -2176,14 +2193,14 @@ fn bundled_real_e2e_and_all_tools() {
     .unwrap();
     let listed = listed["result"]["tools"].as_array().unwrap();
     for expected in [
-        "brisk_csv",
-        "brisk_toml",
-        "brisk_sort",
-        "brisk_array",
-        "brisk_fuzzy",
-        "brisk_yaml",
-        "brisk_markdown",
-        "brisk_browse",
+        "bloody_tools_csv",
+        "bloody_tools_toml",
+        "bloody_tools_sort",
+        "bloody_tools_array",
+        "bloody_tools_fuzzy",
+        "bloody_tools_yaml",
+        "bloody_tools_markdown",
+        "bloody_tools_browse",
         "memory__read_graph",
         "sequential-thinking__sequentialthinking",
         "time__get_current_time",
@@ -2194,11 +2211,11 @@ fn bundled_real_e2e_and_all_tools() {
         );
     }
     assert!(
-        child_processes(brisk_pid).is_empty(),
+        child_processes(bloody_tools_pid).is_empty(),
         "tools/list must not start any specialist"
     );
 
-    // 1. Time: call -> ONLY brisk-time runs -> idle close -> call again -> new PID!
+    // 1. Time: call -> ONLY bloody-tools-time runs -> idle close -> call again -> new PID!
     assert!(!bs.default_memory_path().exists());
     let t1 = rpc(
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
@@ -2208,11 +2225,15 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(t1["result"]["isError"], true, "{t1}");
-    let kids_t1 = child_processes(brisk_pid);
-    assert_eq!(kids_t1.len(), 1, "expected only brisk-time: {kids_t1:?}");
-    assert_eq!(kids_t1[0].1, "brisk-time");
+    let kids_t1 = child_processes(bloody_tools_pid);
+    assert_eq!(
+        kids_t1.len(),
+        1,
+        "expected only bloody-tools-time: {kids_t1:?}"
+    );
+    assert_eq!(kids_t1[0].1, "bloody-tools-time");
     let time_pid1 = kids_t1[0].0;
-    wait_no_children(brisk_pid, "brisk-time idle 1");
+    wait_no_children(bloody_tools_pid, "bloody-tools-time idle 1");
     let t2 = rpc(
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
             "name":"time__get_current_time","arguments":{"timezone":"UTC"}
@@ -2221,13 +2242,17 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(t2["result"]["isError"], true, "{t2}");
-    let kids_t2 = child_processes(brisk_pid);
-    assert_eq!(kids_t2.len(), 1, "expected only brisk-time: {kids_t2:?}");
-    assert_eq!(kids_t2[0].1, "brisk-time");
-    assert_ne!(kids_t2[0].0, time_pid1, "brisk-time did not restart");
-    wait_no_children(brisk_pid, "brisk-time idle 2");
+    let kids_t2 = child_processes(bloody_tools_pid);
+    assert_eq!(
+        kids_t2.len(),
+        1,
+        "expected only bloody-tools-time: {kids_t2:?}"
+    );
+    assert_eq!(kids_t2[0].1, "bloody-tools-time");
+    assert_ne!(kids_t2[0].0, time_pid1, "bloody-tools-time did not restart");
+    wait_no_children(bloody_tools_pid, "bloody-tools-time idle 2");
 
-    // 2. Thinking: call -> ONLY brisk-thinking runs -> idle close -> call again -> new PID & fresh history!
+    // 2. Thinking: call -> ONLY bloody-tools-thinking runs -> idle close -> call again -> new PID & fresh history!
     let th1 = rpc(
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
             "name":"sequential-thinking__sequentialthinking",
@@ -2237,15 +2262,15 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(th1["result"]["isError"], true, "{th1}");
-    let kids_th1 = child_processes(brisk_pid);
+    let kids_th1 = child_processes(bloody_tools_pid);
     assert_eq!(
         kids_th1.len(),
         1,
-        "expected only brisk-thinking: {kids_th1:?}"
+        "expected only bloody-tools-thinking: {kids_th1:?}"
     );
-    assert_eq!(kids_th1[0].1, "brisk-thinking");
+    assert_eq!(kids_th1[0].1, "bloody-tools-thinking");
     let think_pid1 = kids_th1[0].0;
-    wait_no_children(brisk_pid, "brisk-thinking idle 1");
+    wait_no_children(bloody_tools_pid, "bloody-tools-thinking idle 1");
     let th2 = rpc(
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
             "name":"sequential-thinking__sequentialthinking",
@@ -2259,31 +2284,38 @@ fn bundled_real_e2e_and_all_tools() {
         th2["result"]["structuredContent"]["thoughtHistoryLength"], 1,
         "{th2}"
     );
-    let kids_th2 = child_processes(brisk_pid);
+    let kids_th2 = child_processes(bloody_tools_pid);
     assert_eq!(
         kids_th2.len(),
         1,
-        "expected only brisk-thinking: {kids_th2:?}"
+        "expected only bloody-tools-thinking: {kids_th2:?}"
     );
-    assert_eq!(kids_th2[0].1, "brisk-thinking");
-    assert_ne!(kids_th2[0].0, think_pid1, "brisk-thinking did not restart");
-    wait_no_children(brisk_pid, "brisk-thinking idle 2");
+    assert_eq!(kids_th2[0].1, "bloody-tools-thinking");
+    assert_ne!(
+        kids_th2[0].0, think_pid1,
+        "bloody-tools-thinking did not restart"
+    );
+    wait_no_children(bloody_tools_pid, "bloody-tools-thinking idle 2");
 
-    // 3. Memory: write note -> ONLY brisk-memory runs -> idle close -> read back -> new PID & persisted!
+    // 3. Memory: write note -> ONLY bloody-tools-memory runs -> idle close -> read back -> new PID & persisted!
     let m1 = rpc(
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
             "name":"memory__create_entities",
-            "arguments":{"entities":[{"name":"BriskTest","entityType":"tool","observations":["persisted"]}]}
+            "arguments":{"entities":[{"name":"Bloody Tools Test","entityType":"tool","observations":["persisted"]}]}
         }}),
         true,
     )
     .unwrap();
     assert_ne!(m1["result"]["isError"], true, "{m1}");
-    let kids_m1 = child_processes(brisk_pid);
-    assert_eq!(kids_m1.len(), 1, "expected only brisk-memory: {kids_m1:?}");
-    assert_eq!(kids_m1[0].1, "brisk-memory");
+    let kids_m1 = child_processes(bloody_tools_pid);
+    assert_eq!(
+        kids_m1.len(),
+        1,
+        "expected only bloody-tools-memory: {kids_m1:?}"
+    );
+    assert_eq!(kids_m1[0].1, "bloody-tools-memory");
     let mem_pid1 = kids_m1[0].0;
-    wait_no_children(brisk_pid, "brisk-memory idle 1");
+    wait_no_children(bloody_tools_pid, "bloody-tools-memory idle 1");
     let m2 = rpc(
         json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
             "name":"memory__read_graph","arguments":{}
@@ -2292,12 +2324,19 @@ fn bundled_real_e2e_and_all_tools() {
     )
     .unwrap();
     assert_ne!(m2["result"]["isError"], true, "{m2}");
-    assert!(m2.to_string().contains("BriskTest"), "{m2}");
-    let kids_m2 = child_processes(brisk_pid);
-    assert_eq!(kids_m2.len(), 1, "expected only brisk-memory: {kids_m2:?}");
-    assert_eq!(kids_m2[0].1, "brisk-memory");
-    assert_ne!(kids_m2[0].0, mem_pid1, "brisk-memory did not restart");
-    wait_no_children(brisk_pid, "brisk-memory idle 2");
+    assert!(m2.to_string().contains("Bloody Tools Test"), "{m2}");
+    let kids_m2 = child_processes(bloody_tools_pid);
+    assert_eq!(
+        kids_m2.len(),
+        1,
+        "expected only bloody-tools-memory: {kids_m2:?}"
+    );
+    assert_eq!(kids_m2[0].1, "bloody-tools-memory");
+    assert_ne!(
+        kids_m2[0].0, mem_pid1,
+        "bloody-tools-memory did not restart"
+    );
+    wait_no_children(bloody_tools_pid, "bloody-tools-memory idle 2");
 
     assert!(
         !unexpected_log.exists(),
@@ -2319,9 +2358,9 @@ fn bundled_memory_lock_wait() -> bool {
     let Some(bs) = BundledSandbox::new() else {
         return false;
     };
-    let Some(lock_test_bin) = built_own_tool("brisk-memory-lock-test") else {
+    let Some(lock_test_bin) = built_own_tool("bloody-tools-memory-lock-test") else {
         println!(
-            "SKIPPED: bundled memory lock-wait test (missing brisk-memory-lock-test in target/; build it or set BRISK_OWN_TOOLS_DIR)"
+            "SKIPPED: bundled memory lock-wait test (missing bloody-tools-memory-lock-test in target/; build it or set BLOODY_TOOLS_OWN_TOOLS_DIR)"
         );
         return false;
     };

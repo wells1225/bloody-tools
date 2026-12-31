@@ -1,4 +1,4 @@
-// Differential parity test: official @modelcontextprotocol/server-memory 2.2.4 vs brisk-memory.
+// Differential parity test: official @modelcontextprotocol/server-memory 2.2.4 vs bloody-tools-memory.
 // Compares tools/list, resources/list, resources/read, error handling, env limits, ~ expansion,
 // and 320 seeded randomized tool calls across all 9 tools, plus exact saved JSONL comparison.
 import assert from "node:assert/strict";
@@ -13,9 +13,9 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
-assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-memory binary: ${binPath}`);
 
 function startServer(kind, cmd, args, env) {
   const p = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -116,7 +116,7 @@ function deepEqualJson(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-parity-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-parity-"));
 let matches = 0;
 let differences = 0;
 const diffLog = [];
@@ -168,8 +168,8 @@ try {
       p.on("close", (code) => resolve({ code, stdout: stdout.trim() }));
     });
     record(
-      "startup: --version reports brisk-memory 0.1.0",
-      verRes.code === 0 && verRes.stdout.startsWith("brisk-memory 0.1.0") && verRes.stdout.includes("2.2.4"),
+      "startup: --version reports bloody-tools-memory 0.1.0",
+      verRes.code === 0 && verRes.stdout.startsWith("bloody-tools-memory 0.1.0") && verRes.stdout.includes("2.2.4"),
       `code=${verRes.code} stdout=${verRes.stdout}`
     );
 
@@ -344,8 +344,8 @@ try {
   const initBld = await bld.init();
   record("initialize: protocolVersion", initOff.result.protocolVersion === initBld.result.protocolVersion, `${initOff.result.protocolVersion} vs ${initBld.result.protocolVersion}`);
   record(
-    "initialize: serverInfo reports brisk-memory 0.1.0",
-    deepEqualJson(initBld.result.serverInfo, { name: "brisk-memory", version: "0.1.0" }),
+    "initialize: serverInfo reports bloody-tools-memory 0.1.0",
+    deepEqualJson(initBld.result.serverInfo, { name: "bloody-tools-memory", version: "0.1.0" }),
     JSON.stringify(initBld.result.serverInfo)
   );
   record(

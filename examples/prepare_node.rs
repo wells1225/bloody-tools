@@ -19,14 +19,16 @@ fn stage(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         return Err(io::Error::other("Review non-TypeScript files under src/"));
     }
     let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-    if text.contains("__dirname") || text.contains("__filename") || text.contains("briskModuleUrl")
+    if text.contains("__dirname")
+        || text.contains("__filename")
+        || text.contains("bloodyToolsModuleUrl")
     {
         return Err(io::Error::other("Review new module path dependencies"));
     }
     let module = if name == "src/cli.ts" {
-        "briskModuleUrl()".to_owned()
+        "bloodyToolsModuleUrl()".to_owned()
     } else {
-        format!("briskModuleUrl({})", serde_json::to_string(name)?)
+        format!("bloodyToolsModuleUrl({})", serde_json::to_string(name)?)
     };
     let text = text.replace("import.meta.url", &module);
     if text.contains("import.meta") {
@@ -36,7 +38,9 @@ fn stage(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn build(bun: &Path, root: &Path, output: &Path, package: &str) -> Result<String> {
-    let sandbox = tempfile::Builder::new().prefix("brisk-build-").tempdir()?;
+    let sandbox = tempfile::Builder::new()
+        .prefix("bloody-tools-build-")
+        .tempdir()?;
     let hash = packed::snapshot(root, |name, bytes| stage(sandbox.path(), name, bytes))?;
     let pkg: Value = serde_json::from_slice(&fs::read(sandbox.path().join("package.json"))?)?;
     if pkg["name"] != package {
@@ -54,7 +58,7 @@ fn build(bun: &Path, root: &Path, output: &Path, package: &str) -> Result<String
         .env_clear()
         .args(["build", "--no-install", "--no-env-file", "./src/cli.ts",
                "--target=node", "--format=cjs", "--env=disable",
-               r#"--banner="use strict"; const briskModuleUrl = (name = __filename) => require("node:url").pathToFileURL(name).href;"#])
+               r#"--banner="use strict"; const bloodyToolsModuleUrl = (name = __filename) => require("node:url").pathToFileURL(name).href;"#])
         .arg("--outfile")
         .arg(output);
     for key in [
@@ -133,7 +137,7 @@ fn prepare(source: &Path, bun: &Path, dest: &Path) -> Result<()> {
     }
     let path = dest.join("servers.json");
     fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
-    println!("Review {} and run brisk index", path.display());
+    println!("Review {} and run bloody-tools index", path.display());
     Ok(())
 }
 
@@ -150,8 +154,8 @@ fn module_paths_are_kept_or_rejected_before_bundling() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     for (name, expected) in [
-        ("src/cli.ts", "briskModuleUrl()"),
-        ("src/lib/a.ts", r#"briskModuleUrl("src/lib/a.ts")"#),
+        ("src/cli.ts", "bloodyToolsModuleUrl()"),
+        ("src/lib/a.ts", r#"bloodyToolsModuleUrl("src/lib/a.ts")"#),
     ] {
         stage(root, name, b"import.meta.url").unwrap();
         assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
@@ -165,7 +169,7 @@ fn module_paths_are_kept_or_rejected_before_bundling() {
         "__dirname",
         "__filename",
         "import.meta.resolve",
-        "briskModuleUrl",
+        "bloodyToolsModuleUrl",
     ] {
         assert!(stage(root, "src/changed.ts", expr.as_bytes()).is_err());
     }

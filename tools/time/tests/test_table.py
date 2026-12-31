@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Big table parity test for brisk-time against mcp_server_time.server.TimeServer.
+"""Big table parity test for bloody-tools-time against mcp_server_time.server.TimeServer.
 
 Checks all 598 IANA timezones across transitions (1900..2100, -1s/0s/+1s),
 boundary years (1, 1883, 1970, 2037, 2038, 2100, 9999), negative-DST and
@@ -7,7 +7,7 @@ historical edge zones (Dublin/Eire, Casablanca, El_Aaiun, Windhoek, Vilnius 1998
 Pyongyang 2018, WWII 1941-1942 zones), sub-second precision, ambiguous fall-back
 times, skipped spring-forward times, and year-range errors.
 
-Runs >= 100,000 live convert_time JSON-RPC calls against brisk-time over stdio.
+Runs >= 100,000 live convert_time JSON-RPC calls against bloody-tools-time over stdio.
 """
 
 from __future__ import annotations
@@ -33,10 +33,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_server_time.server import TimeServer
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
-BRISK_TIME_BIN = pathlib.Path(
+BLOODY_TOOLS_TIME_BIN = pathlib.Path(
     os.environ.get(
-        "BRISK_TIME_BIN",
-        str(REPO_ROOT / "target" / ("brisk-time.exe" if os.name == "nt" else "brisk-time")),
+        "BLOODY_TOOLS_TIME_BIN",
+        str(REPO_ROOT / "target" / ("bloody-tools-time.exe" if os.name == "nt" else "bloody-tools-time")),
     )
 )
 
@@ -240,8 +240,8 @@ def _eval_chunk(chunk: list[tuple[str, str, str, str]]) -> list[tuple[bool, str]
 
 
 def main() -> int:
-    if not BRISK_TIME_BIN.exists():
-        print(f"FAIL: binary not found: {BRISK_TIME_BIN}", file=sys.stderr)
+    if not BLOODY_TOOLS_TIME_BIN.exists():
+        print(f"FAIL: binary not found: {BLOODY_TOOLS_TIME_BIN}", file=sys.stderr)
         return 1
 
     t0 = time.perf_counter()
@@ -249,7 +249,7 @@ def main() -> int:
     t_build = time.perf_counter() - t0
     print(f"Prepared {len(cases):,} convert_time cases across 598 zones in {t_build:.2f}s")
 
-    # Compute unmodified official TimeServer answers using at most 2 workers while brisk-time runs.
+    # Compute unmodified official TimeServer answers using at most 2 workers while bloody-tools-time runs.
     mid = len(cases) // 2
     t_run0 = time.perf_counter()
     with concurrent.futures.ProcessPoolExecutor(max_workers=2) as pool:
@@ -257,7 +257,7 @@ def main() -> int:
         f2 = pool.submit(_eval_chunk, cases[mid:])
 
         proc = subprocess.Popen(
-            [str(BRISK_TIME_BIN), "--local-timezone", "UTC"],
+            [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -333,14 +333,14 @@ def main() -> int:
         for idx in range(1, len(cases) + 1):
             raw_line = proc.stdout.readline()
             if not raw_line:
-                print(f"FAIL: EOF from brisk-time at case {idx}/{len(cases)}", file=sys.stderr)
+                print(f"FAIL: EOF from bloody-tools-time at case {idx}/{len(cases)}", file=sys.stderr)
                 return 1
             got_lines.append(raw_line)
 
         wt.join(timeout=10)
         stderr_bytes = proc.stderr.read()
         rc = proc.wait(timeout=10)
-        t_brisk = time.perf_counter() - t_run0
+        t_bloody_tools = time.perf_counter() - t_run0
 
         expected_all = f1.result() + f2.result()
 
@@ -348,7 +348,7 @@ def main() -> int:
         print(f"FAIL: writer thread raised: {write_err[0]}", file=sys.stderr)
         return 1
     if rc != 0:
-        print(f"FAIL: brisk-time exited {rc}, stderr={stderr_bytes!r}", file=sys.stderr)
+        print(f"FAIL: bloody-tools-time exited {rc}, stderr={stderr_bytes!r}", file=sys.stderr)
         return 1
     if stderr_bytes:
         print(f"FAIL: unexpected stderr on healthy piped run: {stderr_bytes!r}", file=sys.stderr)
@@ -375,7 +375,7 @@ def main() -> int:
             # Known CPython zoneinfo t_last boundary bug on America/Godthab & America/Nuuk
             # during 2023-10-28 23:00:00..23:59:59: CPython fails to round-trip its own
             # fromutc output (2023-10-29T01:00:01Z -> 2023-10-28T23:00:01-02:00) and
-            # falsely reports the real wall hour as skipped; brisk-time converts it cleanly.
+            # falsely reports the real wall hour as skipped; bloody-tools-time converts it cleanly.
             if (
                 src in ("America/Godthab", "America/Nuuk")
                 and d_str == "2023-10-28"
@@ -420,7 +420,7 @@ def main() -> int:
         f"TABLE PARITY: {matched:,}/{len(cases):,} exact match "
         f"+ {known_cpython_bug} known CPython zoneinfo t_last bug (America/Godthab 2023-10-28 23:xx) "
         f"(ok={ok_count:,}, ambiguous={ambig_count:,}, expected_errors={err_count:,}, "
-        f"unexpected_mismatches={mismatches}) in {elapsed:.2f}s (brisk-time 106k calls: {t_brisk:.2f}s)"
+        f"unexpected_mismatches={mismatches}) in {elapsed:.2f}s (bloody-tools-time 106k calls: {t_bloody_tools:.2f}s)"
     )
     return 0 if mismatches == 0 and (matched + known_cpython_bug) == len(cases) else 1
 

@@ -26,14 +26,18 @@ impl Sandbox {
         self.0.path().join(name)
     }
 
-    /// Brisk's output folder when no `--out` is given.
+    /// Bloody Tools' output folder when no `--out` is given.
     pub fn out(&self) -> PathBuf {
-        self.path(if cfg!(windows) { "Brisk" } else { "brisk" })
+        self.path(if cfg!(windows) {
+            "Bloody Tools"
+        } else {
+            "bloody-tools"
+        })
     }
 
     pub fn command(&self) -> Command {
-        let bin =
-            env::var_os("BRISK_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_brisk").into());
+        let bin = env::var_os("BLOODY_TOOLS_TEST_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_bloody-tools").into());
         let mut command = Command::new(bin);
         command
             .current_dir(self.0.path())
@@ -45,7 +49,7 @@ impl Sandbox {
             .env("CODEX_HOME", self.path("codex"))
             .env("PATH", self.path("bin"))
             .env("DEMO_API_KEY", "SENTINEL-other")
-            .env_remove("BRISK_MISSING_TEST")
+            .env_remove("BLOODY_TOOLS_MISSING_TEST")
             .args(["--root", "work"]);
         command
     }

@@ -1,7 +1,7 @@
 /// Knowledge graph persistence, exact raw-byte preservation of untouched records and unreadable
 /// lines (including invalid UTF-8 and lone surrogate escapes), atomic safe saving, limits, and
 /// all nine graph operations.
-namespace brisk_memory
+namespace bloody_tools_memory
 
 pub struct GraphError {
     message: str,

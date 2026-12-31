@@ -1,6 +1,6 @@
 /// Embedded IANA timezone lookup, POSIX TZ footer evaluation, calendar arithmetic,
 /// is_dst matching mcp-server-time 2026.12.25, and JSON request/response helpers.
-namespace brisk_time
+namespace bloody_tools_time
 
 pub const MIN_VALID_SEC: i64 = -62_135_596_800i64   // 0001-01-01T00:00:00
 pub const MAX_VALID_SEC: i64 = 253_402_300_799i64   // 9999-12-31T23:59:59

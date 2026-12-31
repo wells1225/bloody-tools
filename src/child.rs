@@ -43,7 +43,7 @@ impl Managed {
             let mut stdin = child.child.stdin.take().unwrap();
             let (tx, rx) = mpsc::sync_channel(1);
             std::thread::Builder::new()
-                .name("brisk-input".into())
+                .name("bloody-tools-input".into())
                 .spawn(move || {
                     let result = stdin.write_all(&input);
                     drop(stdin);
@@ -55,7 +55,7 @@ impl Managed {
         };
         let (send, recv) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("brisk-output".into())
+            .name("bloody-tools-output".into())
             .spawn(move || {
                 let mut buf = vec![];
                 let result = out

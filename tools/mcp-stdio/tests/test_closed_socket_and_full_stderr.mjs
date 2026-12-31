@@ -1,4 +1,4 @@
-// Shared stdio transport tests for all three Brisk Blood MCP tools (Memory, Thinking, Time):
+// Shared stdio transport tests for all three Bloody Tools Blood MCP tools (Memory, Thinking, Time):
 // 1. Full unread stderr (Item 2 & Point 11):
 //    - Healthy & runtime-warning cases (memory healthy, memory 8 unreadable lines, thinking healthy,
 //      thinking MAX_THOUGHT_HISTORY=bad, time healthy): initialize + 20 tool calls + EOF -> 21/21 answered,
@@ -27,17 +27,17 @@ function argValue(flag) {
 const isWin = process.platform === "win32";
 const isMac = process.platform === "darwin";
 const suffix = isWin ? ".exe" : "-linux-generic";
-const memBin = path.resolve(argValue("--memory-bin") ?? process.env.BRISK_MEMORY_BIN ?? `target/brisk-memory${suffix}`);
-const thinkBin = path.resolve(argValue("--thinking-bin") ?? process.env.BRISK_THINKING_BIN ?? `target/brisk-thinking${suffix}`);
-const timeBin = path.resolve(argValue("--time-bin") ?? process.env.BRISK_TIME_BIN ?? `target/brisk-time${suffix}`);
+const memBin = path.resolve(argValue("--memory-bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? `target/bloody-tools-memory${suffix}`);
+const thinkBin = path.resolve(argValue("--thinking-bin") ?? process.env.BLOODY_TOOLS_THINKING_BIN ?? `target/bloody-tools-thinking${suffix}`);
+const timeBin = path.resolve(argValue("--time-bin") ?? process.env.BLOODY_TOOLS_TIME_BIN ?? `target/bloody-tools-time${suffix}`);
 const midRoundsArg = argValue("--mid-rounds");
 const midRounds = midRoundsArg !== undefined ? Number(midRoundsArg) : (isMac ? 1000 : 100);
 assert(Number.isInteger(midRounds) && midRounds > 0, `Invalid --mid-rounds value: ${midRoundsArg}`);
 
 for (const [label, p] of [
-  ["brisk-memory", memBin],
-  ["brisk-thinking", thinkBin],
-  ["brisk-time", timeBin],
+  ["bloody-tools-memory", memBin],
+  ["bloody-tools-thinking", thinkBin],
+  ["bloody-tools-time", timeBin],
 ]) {
   assert(fs.existsSync(p), `Missing ${label} binary: ${p}`);
 }
@@ -463,7 +463,7 @@ async function runPool(total, fn) {
   return { failed, firstErr };
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-shared-loop-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-shared-loop-"));
 const t0 = performance.now();
 
 try {
@@ -512,9 +512,9 @@ try {
   );
 
   const programs = [
-    ["brisk-memory", memBin, ["--file", memCleanFile], "memory"],
-    ["brisk-thinking", thinkBin, [], "thinking"],
-    ["brisk-time", timeBin, ["--local-timezone", "UTC"], "time"],
+    ["bloody-tools-memory", memBin, ["--file", memCleanFile], "memory"],
+    ["bloody-tools-thinking", thinkBin, [], "thinking"],
+    ["bloody-tools-time", timeBin, ["--local-timezone", "UTC"], "time"],
   ];
 
   // 2. Stuck-writing closed stdout (Item 5): catches old programs (13c97f5, 9bd4e7b) on Linux (exit 1).

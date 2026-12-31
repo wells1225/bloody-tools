@@ -1,5 +1,5 @@
 // Standalone proof of tools/memory/lock.blood against @modelcontextprotocol/server-memory 2.2.4 withFileLock.
-// Uses the separate brisk-memory-lock-test binary and verifies the shipped brisk-memory binary has no --lock-test flag.
+// Uses the separate bloody-tools-memory-lock-test binary and verifies the shipped bloody-tools-memory binary has no --lock-test flag.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -14,8 +14,8 @@ function argValue(flag) {
   return undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_LOCK_TEST_BIN ?? "target/brisk-memory-lock-test.exe");
-const shippedBinPath = path.resolve(argValue("--shipped") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_LOCK_TEST_BIN ?? "target/bloody-tools-memory-lock-test.exe");
+const shippedBinPath = path.resolve(argValue("--shipped") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
 assert(fs.existsSync(binPath), `Missing lock-test binary: ${binPath}`);
 
@@ -23,7 +23,7 @@ const official = await import(pathToFileURL(officialPath).href);
 const { withFileLock } = official;
 assert.equal(typeof withFileLock, "function", "Official index.js must export withFileLock");
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-lock-test-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-lock-test-"));
 
 function runProc(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
@@ -115,7 +115,7 @@ if (mode === "hold") {
 );
 
 try {
-  // Test 0: Shipped brisk-memory binary does NOT contain --lock-test
+  // Test 0: Shipped bloody-tools-memory binary does NOT contain --lock-test
   if (fs.existsSync(shippedBinPath)) {
     const sub = fs.mkdtempSync(path.join(tmpDir, "t0-shipped-"));
     const lockPath = path.join(sub, "should-not-exist.lock");
@@ -125,7 +125,7 @@ try {
     assert.notEqual(res.code, 0, "Shipped binary unexpectedly succeeded with --lock-test");
     assert(!fs.existsSync(lockPath), "Shipped binary created a lock file via --lock-test!");
     assertCleanDir(sub);
-    console.log("PASS 0: Shipped brisk-memory binary excludes lock-test harness");
+    console.log("PASS 0: Shipped bloody-tools-memory binary excludes lock-test harness");
   }
 
   // Test 1: Lock mtime refresh on this OS

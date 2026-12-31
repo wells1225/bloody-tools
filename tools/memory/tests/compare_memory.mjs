@@ -7,7 +7,7 @@ import path from "node:path";
 
 const binaries = process.argv.slice(2);
 assert.equal(binaries.length, 2, "Pass the baseline and candidate executable paths");
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-recall-"));
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-recall-"));
 const body = "Synthetic observation text for performance measurement across five megabytes. ".repeat(5);
 const count = 10910;
 const records = Array.from({ length: count }, (_, i) => ({

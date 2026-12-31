@@ -1,6 +1,6 @@
-# Brisk
+# Bloody Tools
 
-Brisk is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
+Bloody Tools is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
 
 - Define native command names, parameters, session capabilities, and handlers in `src/catalog.rs`.
 - Keep argument validation and execution shared across `src/cli.rs` and `src/protocol.rs`.
@@ -8,7 +8,7 @@ Brisk is a synchronous Rust CLI, JSON-lines worker, and stdio MCP server.
 - Treat a backend catalog as trusted launch configuration. Keep registration explicit.
 - Keep one specialist live by default. A catalog may raise the limit with `max_live`. Never retry a call that may have reached a backend.
 - Keep machine-specific profiles, audit records, and binaries under ignored paths.
-- `src/backends/setup/switch/` moves servers into Brisk: carry a server over exactly, or leave it and say why.
+- `src/backends/setup/switch/` moves servers into Bloody Tools: carry a server over exactly, or leave it and say why.
 
 ## Checks
 

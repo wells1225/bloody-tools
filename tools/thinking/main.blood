@@ -1,12 +1,12 @@
-/// Entrypoint, MCP catalog, stdio framing, and CLI handling for brisk-thinking.
+/// Entrypoint, MCP catalog, stdio framing, and CLI handling for bloody-tools-thinking.
 /// Single-threaded, no locks, no files, no signal handling, no thought-box stderr logging.
-namespace brisk_thinking
+namespace bloody_tools_thinking
 
-pub const SERVER_NAME: str = "brisk-thinking"
+pub const SERVER_NAME: str = "bloody-tools-thinking"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2.2.2"
 
-priv const USAGE: str = "Usage: brisk-thinking [--transport stdio] [--version]"
+priv const USAGE: str = "Usage: bloody-tools-thinking [--transport stdio] [--version]"
 
 priv const TOOL_DESCRIPTION: str = "A detailed tool for dynamic and reflective problem-solving through thoughts.\nEach thought can build on, question, or revise previous insights as understanding deepens.\n\nWhen to use this tool:\n- Breaking down complex problems into steps\n- Planning and design with room for revision\n- Analysis that might need course correction\n- Problems where the full scope might not be clear initially\n- Tasks that need to maintain context over multiple steps\n- Situations where irrelevant information needs to be filtered out\n\nYou should:\n1. Estimate totalThoughts up front and adjust it up or down as you go; thoughtNumber may exceed it\n2. Question or revise earlier thoughts (isRevision with revisesThought), or branch (branchFromThought with branchId)\n3. Express uncertainty, and ignore information irrelevant to the current step\n4. Generate a solution hypothesis, verify it against the earlier steps, and repeat until satisfied\n5. Set nextThoughtNeeded to false only when truly done and a satisfactory answer is reached"
 
@@ -70,7 +70,7 @@ priv fn validate_transport(val: str) -> Option<str> {
     if val == "stdio" {
         .None
     } else if val == "streamable-http" {
-        .Some("HTTP transport (streamable-http) is not supported by brisk-thinking; use stdio.")
+        .Some("HTTP transport (streamable-http) is not supported by bloody-tools-thinking; use stdio.")
     } else if val.trim().is_empty() {
         .Some("--transport needs a value: stdio. ${USAGE}")
     } else {
@@ -123,11 +123,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
     let args = std.os.args()
     match parse_cli_args(args.view_of()) {
         .Version => {
-            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-sequential-thinking ${COMPAT_OFFICIAL_VERSION})")
+            bloody_tools_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-sequential-thinking ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            return brisk_mcp_stdio.fail_stderr(message, 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run => {}
     }
@@ -142,13 +142,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
         Option.Some(build_catalog()?)
     } catch {
         mcp.Error { message, .. } => {
-            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {
         return 1u8
     }
-    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, move startup_warns) else {
+    let .Some(lp) = bloody_tools_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, move startup_warns) else {
         return 1u8
     }
 

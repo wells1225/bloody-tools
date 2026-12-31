@@ -1,6 +1,6 @@
 # Local memory performance on Windows
 
-December 30, 2026. Synthetic MCP calls on a Ryzen 7 9800X3D, Windows x64, Node 24.20.0, Blood 0.0.23 with generic CPU release settings and Rust 1.100.1 release builds. Other work was running on this PC. The baseline is Brisk commit `632fb0b`. The intervening documentation commit did not change the memory server.
+December 30, 2026. Synthetic MCP calls on a Ryzen 7 9800X3D, Windows x64, Node 24.20.0, Blood 0.0.23 with generic CPU release settings and Rust 1.100.1 release builds. Other work was running on this PC. The baseline is Bloody Tools commit `632fb0b`. The intervening documentation commit did not change the memory server.
 
 ## Existing Blood tools
 
@@ -56,12 +56,12 @@ The median native write took 2.16 ms (2.08–2.18). P95 reached 19.15 ms over 40
 
 ## Reproduce
 
-Build both Blood versions with the same compiler and options from [the build guide](build.md). Keep each binary under its own path. Build [Brisk Recall](https://github.com/wells1225/brisk/blob/v0.7.0/tools/recall/README.md) separately. From the repository root, run the following commands with absolute paths to the executables.
+Build both Blood versions with the same compiler and options from [the build guide](build.md). Keep each binary under its own path. Build [Bloody Tools Recall](https://github.com/wells1225/bloody-tools/blob/v0.7.0/tools/recall/README.md) separately. From the repository root, run the following commands with absolute paths to the executables.
 
 ```sh
 node tools/memory/tests/test_snapshot.mjs CANDIDATE
 node tools/memory/tests/compare_memory.mjs BASELINE CANDIDATE
-node tools/recall/measure.mjs CANDIDATE BRISK_RECALL
+node tools/recall/measure.mjs CANDIDATE BLOODY_TOOLS_RECALL
 ```
 
 The measurement scripts emit JSON with run order and individual samples. Pipe either benchmark's JSON to `node tools/recall/report.mjs` to calculate the run medians, ranges and pooled p95. A failed request or assertion stops the run. All three measurement and test scripts create synthetic inputs in temporary directories.

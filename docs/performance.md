@@ -1,6 +1,6 @@
-# Brisk performance
+# Bloody Tools performance
 
-## Brisk 0.4.0 on Windows
+## Bloody Tools 0.4.0 on Windows
 
 Set [`max_live`](backends.md#lifecycle-and-trust-boundaries) to 2 if you switch often between Gateway and Warden. After both servers started, switching took about as long as calling the same server again. Grouped calls showed little difference.
 
@@ -16,13 +16,13 @@ These medians come from 16 matched pairs per workload on Windows 11. Both limits
 | Processes created | 13 | 6 |
 | Shutdown after EOF | 5.44 ms | 6.21 ms |
 
-The memory, process and shutdown rows use the alternating workload. Job commit after the last reply rose from 28.31 to 56.53 MiB. After 5.6 idle seconds, only Brisk remained in all 10 extra pairs. Median commit was 1,054 KiB at both limits.
+The memory, process and shutdown rows use the alternating workload. Job commit after the last reply rose from 28.31 to 56.53 MiB. After 5.6 idle seconds, only Bloody Tools remained in all 10 extra pairs. Median commit was 1,054 KiB at both limits.
 
 With two seconds between calls, repeat switches fell from 46.55 to 2.23 ms across six pairs of four calls. With eight seconds between calls, both limits needed cold starts. The five-second idle timers had expired. Medians were 52.4 and 51.0 ms across five pairs.
 
 ### One JSON lookup
 
-On Windows 11 x64 with a Ryzen 7 9800X3D and 32 GiB of RAM, reading `/build/name` from a small JSON file took a median **5.24 ms** with Brisk and **29.07 ms** with Node 24.20.0. Each program ran once before 45 checked trials that included startup, output and exit. A running `brisk rpc` session returned the same field in a median **165 µs** across 4,500 checked requests.
+On Windows 11 x64 with a Ryzen 7 9800X3D and 32 GiB of RAM, reading `/build/name` from a small JSON file took a median **5.24 ms** with Bloody Tools and **29.07 ms** with Node 24.20.0. Each program ran once before 45 checked trials that included startup, output and exit. A running `bloody-tools rpc` session returned the same field in a median **165 µs** across 4,500 checked requests.
 
 ## Two servers launched with `npx`
 
@@ -30,18 +30,18 @@ On a Windows 11 x64 PC with a Ryzen 7 9800X3D and 32 GiB of RAM, [setup](setup.m
 
 ### Idle memory on 0.5.0
 
-Three sets of direct connections and three Brisk sessions ran side by side, each using the same two tools. After listing tools, nothing called them again. Each sample included the whole process tree. Figures are medians of the three sets, with the range in brackets.
+Three sets of direct connections and three Bloody Tools sessions ran side by side, each using the same two tools. After listing tools, nothing called them again. Each sample included the whole process tree. Figures are medians of the three sets, with the range in brackets.
 
-| Time after listing | Two direct servers, eight processes | Brisk and its console host |
+| Time after listing | Two direct servers, eight processes | Bloody Tools and its console host |
 | --- | ---: | ---: |
 | 3 seconds | 332.1 MiB [331.2, 332.7] | 2.17 MiB [2.16, 2.19] |
 | 60 seconds | 259.6 MiB [259.6, 261.7] | 2.04 MiB [2.04, 2.05] |
 
-Direct servers release some memory after starting, so the one-minute figure describes servers left idle. Brisk listed the selected tools without starting either server. To save that memory, the client must stop launching the original servers separately.
+Direct servers release some memory after starting, so the one-minute figure describes servers left idle. Bloody Tools listed the selected tools without starting either server. To save that memory, the client must stop launching the original servers separately.
 
 ### Switching and memory on 0.4.0
 
-The results below were measured on 0.4.0. On that version, five alternating pairs sampled three seconds after listing tools gave 332.0 MiB for the direct connections and 2,172 KiB for Brisk and its console host.
+The results below were measured on 0.4.0. On that version, five alternating pairs sampled three seconds after listing tools gave 332.0 MiB for the direct connections and 2,172 KiB for Bloody Tools and its console host.
 
 Setup set `max_live` to 2. Both servers stayed open after their first calls. Changing only that setting to 1 saved memory but required a fresh launch on every switch.
 
@@ -52,11 +52,11 @@ Setup set `max_live` to 2. Both servers stayed open after their first calls. Cha
 | Repeat switch, full range | 744.05 to 959.54 ms | 0.35 to 1.01 ms |
 | Private memory after work, full range | 151.3 to 182.7 MiB | 333.0 to 334.4 MiB |
 
-Four matched pairs rotated the profile order and starting server. Each session checked eight replies. Calls three through eight gave 24 repeat switches per setting. Memory includes Brisk, server processes and console hosts three seconds after the last call. With one server open, the total depended on which server ran last.
+Four matched pairs rotated the profile order and starting server. Each session checked eight replies. Calls three through eight gave 24 repeat switches per setting. Memory includes Bloody Tools, server processes and console hosts three seconds after the last call. With one server open, the total depended on which server ran last.
 
 In a separate session with both servers open, ten immediate repeats of the same tool took a median 0.52 ms. After 64 seconds without a request, both servers had closed. Their next calls took 971 ms and 915 ms. Closing the session left no helpers running.
 
-## Brisk 0.3.0 results
+## Bloody Tools 0.3.0 results
 
 **Use the [prepared Gateway and Warden profile](prepare.md) for faster switching.** With the browser and all four data tools available, median switch time fell from **89.51 to 49.85 ms** on the Windows test PC. That is **44.3% less time**. Median peak memory committed by the Windows job fell **23.5%**, from 37.34 to 28.56 MiB. The add-ons were enabled for these measurements. Their separate execution costs appear below.
 
@@ -66,7 +66,7 @@ Each run starts the process or processes, initializes MCP, lists tools, and veri
 
 | Profile | One switch | Ten alternating calls | Ten grouped calls | Peak job commit, MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Brisk 0.2.0 | 89.51 | 905.27 [850.51, 987.41] | 204.43 | 37.34 |
+| Bloody Tools 0.2.0 | 89.51 | 905.27 [850.51, 987.41] | 204.43 | 37.34 |
 | 0.3.0 executable, 0.2.0 catalog | 88.13 | 902.31 [858.97, 966.78] | — | 37.13 |
 | 0.3.0 prepared | 49.20 | 519.80 [490.52, 549.63] | 135.78 | 28.57 |
 | 0.3.0 prepared with both add-ons | 49.85 | 524.19 [480.55, 688.98] | 136.16 | 28.56 |
@@ -74,7 +74,7 @@ Each run starts the process or processes, initializes MCP, lists tools, and veri
 
 The prepared profile cut total alternating time by at least 30% in all 24 paired comparisons with 0.2.0, with and without the add-ons. With both add-ons, the median was 42.1% lower in the matched run and 32.3% below the [earlier 774.32 ms measurement](performance-0.2.0.md). Nineteen of the 24 runs with both add-ons beat the fixed 542.02 ms target. Individual calls vary with system load.
 
-If your client can group requests, the prepared profile finished the grouped workload fastest. The direct connections won on constant alternation because they keep both Node processes alive. Brisk 0.3.0 kept at most one active specialist. The binary-only control shows how much the saved launch configuration matters.
+If your client can group requests, the prepared profile finished the grouped workload fastest. The direct connections won on constant alternation because they keep both Node processes alive. Bloody Tools 0.3.0 kept at most one active specialist. The binary-only control shows how much the saved launch configuration matters.
 
 ### What changed
 
@@ -90,7 +90,7 @@ Each direction has 108 measured calls per profile. The pooled 95th percentile us
 
 | Profile | To Gateway, ms | To Warden, ms | Pooled p95, ms |
 | --- | ---: | ---: | ---: |
-| Brisk 0.2.0 | 85.96 | 92.67 | 106.35 |
+| Bloody Tools 0.2.0 | 85.96 | 92.67 | 106.35 |
 | 0.3.0 executable, 0.2.0 catalog | 84.69 | 91.27 | 107.55 |
 | 0.3.0 prepared | 50.72 | 47.29 | 58.07 |
 | 0.3.0 prepared with both add-ons | 51.12 | 47.40 | 62.18 |
@@ -104,23 +104,23 @@ These are process-tree private bytes at specific moments. The peak column above 
 
 | Profile | Discovery, KiB | Gateway active, MiB | Warden active, MiB | After idle, KiB |
 | --- | ---: | ---: | ---: | ---: |
-| Brisk 0.2.0 | 1,184 | 35.38 | 37.43 | 1,052 |
+| Bloody Tools 0.2.0 | 1,184 | 35.38 | 37.43 | 1,052 |
 | 0.3.0 prepared | 1,000 | 29.39 | 28.55 | 970 |
 | 0.3.0 prepared with both add-ons | 1,092 | 29.41 | 28.67 | 960 |
 | Both direct servers open | 94,940 | 93.84 | 93.76 | — |
 
-The 0.3.0 catalog keeps small immutable objects in compact arrays of fields. A separate set of 96 fresh listings per Brisk profile started zero specialists. Median discovery through the client took 14.63 ms for 0.2.0, 14.68 ms for prepared 0.3.0 and 15.42 ms with both add-ons advertised. The direct discovery figure uses the ten resource runs. Active and idle figures use ten runs per profile, with idle sampled after 5.6 seconds. Brisk had no Node process at discovery or after idle. Direct sessions kept both servers active and were closed after the active samples.
+The 0.3.0 catalog keeps small immutable objects in compact arrays of fields. A separate set of 96 fresh listings per Bloody Tools profile started zero specialists. Median discovery through the client took 14.63 ms for 0.2.0, 14.68 ms for prepared 0.3.0 and 15.42 ms with both add-ons advertised. The direct discovery figure uses the ten resource runs. Active and idle figures use ten runs per profile, with idle sampled after 5.6 seconds. Bloody Tools had no Node process at discovery or after idle. Direct sessions kept both servers active and were closed after the active samples.
 
 With both add-ons, active working sets fell from 76.04 to 69.67 MiB for Gateway and 77.55 to 68.61 MiB for Warden. Median idle working set was effectively unchanged at 5,426 KiB versus 5,428 KiB. The largest alternating peak job commit seen with both add-ons was 28.74 MiB, below the smallest observed 0.2.0 peak of 36.69 MiB.
 
-Idle private allocations varied. The ten 0.2.0 samples ranged from 1,020 to 1,064 KiB. Prepared 0.3.0 ranged from 928 to 1,036 KiB, or 936 to 1,280 KiB with both add-ons. Nine of the ten all-tools samples were at or below 976 KiB. The 1,280 KiB sample had only Brisk running and a 5,432 KiB working set. The lower median and switching peak do not guarantee a smaller idle allocation in every process.
+Idle private allocations varied. The ten 0.2.0 samples ranged from 1,020 to 1,064 KiB. Prepared 0.3.0 ranged from 928 to 1,036 KiB, or 936 to 1,280 KiB with both add-ons. Nine of the ten all-tools samples were at or below 976 KiB. The 1,280 KiB sample had only Bloody Tools running and a 5,432 KiB working set. The lower median and switching peak do not guarantee a smaller idle allocation in every process.
 
 A follow-up checked 12 more matched pairs at both 5.6 and 8 seconds after the last call. All specialists had exited in every sample. Median private allocation fell from 1,066 to 970 KiB. Two of the twelve all-tools sessions reached 1,276 and 1,284 KiB, above the older profile's 1,124 KiB high. Both had a working set of 5,432 KiB. Median working set was 5,428 KiB with all tools and 5,434 KiB with 0.2.0. The [raw follow-up samples](results/switches-0.3.0.json) distinguish private committed memory from resident pages.
 
 ## Test conditions
 
 - Windows 11 x64, Ryzen 7 9800X3D, 32 GiB RAM. Measurements use synthetic repositories. No desktop action or change to an actual repository was requested.
-- Both Brisk profiles use Node 26.14.0 for both specialists, five seconds of idle retention and separate compilation caches. Direct connections use the configured commands, Node 26.14.0 for Gateway and Node 24.20.0 for Warden.
+- Both Bloody Tools profiles use Node 26.14.0 for both specialists, five seconds of idle retention and separate compilation caches. Direct connections use the configured commands, Node 26.14.0 for Gateway and Node 24.20.0 for Warden.
 - The live requests are Gateway `tool_search` for `screen recording` with a limit of three, and `warden_list_learnings` for a synthetic workspace. The harness checked fields and direct-response hashes on every call. It compared all 18 specialist methods and 22 cached Gateway actions across catalogs.
 - The main comparison checked 2,720 responses across alternating, grouped, empty-cache and resource runs. Profile order rotated, starting servers were balanced and each session ran on its own. Background CPU load and file caches varied. Switch timing starts with the request write and ends at the complete reply. Workflow timing includes validation of the tenth response and excludes final shutdown.
 - [Summary with digests, ranges and sample counts](results/switches-0.3.0.json) · [All 136 alternating trials](results/switch-trials-0.3.0.csv) · [Prior results](performance-0.2.0.md)
@@ -138,9 +138,9 @@ The [guest measurements](results/linux-guests-0.3.0.json) cover this emulated wo
 
 ## Optional Blood tools
 
-The four [data tools](blood.md) run a native process per call. The small-file comparison used 32 trials per tool per route, alternating whether direct or MCP ran first. A direct run includes opening the input and waiting for the executable to exit. An MCP run uses an initialized Brisk process and includes validation, input piping, utility startup, cleanup and the response.
+The four [data tools](blood.md) run a native process per call. The small-file comparison used 32 trials per tool per route, alternating whether direct or MCP ran first. A direct run includes opening the input and waiting for the executable to exit. An MCP run uses an initialized Bloody Tools process and includes validation, input piping, utility startup, cleanup and the response.
 
-| Task | Program | Direct, ms | Brisk MCP, ms |
+| Task | Program | Direct, ms | Bloody Tools MCP, ms |
 | --- | --- | ---: | ---: |
 | Statistics on three CSV rows | bcsv | 14.33 | 14.45 |
 | Read one TOML port | btoml | 14.10 | 14.55 |
@@ -155,19 +155,19 @@ The [browser](browser.md) has the largest optional memory cost. In a session wit
 
 ## Native tools and MCP
 
-Each Brisk 0.3.0 CLI case had one first run followed by 45 checked trials. Timings include process startup, response and exit. Peak working set is the median of the individual process peaks and includes shared pages. These standalone tests omit the outer job counters used in the specialist comparison.
+Each Bloody Tools 0.3.0 CLI case had one first run followed by 45 checked trials. Timings include process startup, response and exit. Peak working set is the median of the individual process peaks and includes shared pages. These standalone tests omit the outer job counters used in the specialist comparison.
 
 | Operation | Median, ms | Peak working set, KiB |
 | --- | ---: | ---: |
-| Brisk version | 4.91 | 4,684 |
-| Brisk JSON field | 5.39 | 5,048 |
+| Bloody Tools version | 4.91 | 4,684 |
+| Bloody Tools JSON field | 5.39 | 5,048 |
 | Node 26 JSON field | 31.36 | 51,360 |
-| Brisk search, last line of 64 MiB | 18.97 | 5,044 |
+| Bloody Tools search, last line of 64 MiB | 18.97 | 5,044 |
 | GNU grep, same literal and file | 60.28 | 8,044 |
-| Brisk read, last line of 64 MiB | 15.78 | 4,992 |
-| Brisk JSON Lines filter and count | 92.08 | 5,044 |
+| Bloody Tools read, last line of 64 MiB | 15.78 | 4,992 |
+| Bloody Tools JSON Lines filter and count | 92.08 | 5,044 |
 
-The Windows reference used the local GNU grep from Git for Windows and Node's built-in JSON parser. These are equivalent lookup tasks. Output formatting and runtime initialization differ. A persistent Brisk JSON-lines worker returned a JSON field in a median 82.3 µs over 4,500 requests.
+The Windows reference used the local GNU grep from Git for Windows and Node's built-in JSON parser. These are equivalent lookup tasks. Output formatting and runtime initialization differ. A persistent Bloody Tools JSON-lines worker returned a JSON field in a median 82.3 µs over 4,500 requests.
 
 | MCP configuration | Tools | Through listing, ms | Through first JSON call, ms | Repeated JSON call, µs |
 | --- | ---: | ---: | ---: | ---: |
@@ -187,21 +187,21 @@ Build the source-only timing example. Supply the old executable and its indexed 
 ```sh
 cargo build --release --locked -j 2 --example switches
 ./target/release/examples/switches \
-  /opt/brisk-02/brisk /etc/brisk/old.json \
-  /opt/brisk-03/brisk /var/lib/brisk/profile-03/catalog.json 24
+  /opt/bloody-tools-02/bloody-tools /etc/bloody-tools/old.json \
+  /opt/bloody-tools-03/bloody-tools /var/lib/bloody-tools/profile-03/catalog.json 24
 ```
 
-On Windows use `.\target\release\examples\switches.exe` with the same arguments. Choose 4 to 128 pairs in multiples of four. The benchmark rotates the starting server and profile. Keep all three pipes for the Windows hidden console path. Run under an external timeout if a faulty Brisk executable could stall. The tool is for timing. Use Windows job counters or Linux cgroups separately to measure the whole process tree.
+On Windows use `.\target\release\examples\switches.exe` with the same arguments. Choose 4 to 128 pairs in multiples of four. The benchmark rotates the starting server and profile. Keep all three pipes for the Windows hidden console path. Run under an external timeout if a faulty Bloody Tools executable could stall. The tool is for timing. Use Windows job counters or Linux cgroups separately to measure the whole process tree.
 
 The independent 24-pair Windows run checked 480 replies. The per-switch median fell from 88.05 to 49.37 ms, and ten calls fell from 889.52 to 512.67 ms. Use the ten-call total as well as the pooled switch median when the two servers have different startup costs.
 
 ### Native operations
 
-From the [source package](build.md), set `BRISK_MEASURE_CATALOG` to an absolute catalog path for the indexed MCP modes. Append absolute paths to Node and GNU grep, in that order, to include reference cases.
+From the [source package](build.md), set `BLOODY_TOOLS_MEASURE_CATALOG` to an absolute catalog path for the indexed MCP modes. Append absolute paths to Node and GNU grep, in that order, to include reference cases.
 
 ```sh
-cargo build --release --locked -j 2 --bin brisk --example measure
-./target/release/examples/measure ./target/release/brisk 45
+cargo build --release --locked -j 2 --bin bloody-tools --example measure
+./target/release/examples/measure ./target/release/bloody-tools 45
 ```
 
-On Windows use `.\target\release\examples\measure.exe .\target\release\brisk.exe 45`. Set `BRISK_COMPARE_BIN` to alternate between two builds of the same version. That mode skips the MCP matrix.
+On Windows use `.\target\release\examples\measure.exe .\target\release\bloody-tools.exe 45`. Set `BLOODY_TOOLS_COMPARE_BIN` to alternate between two builds of the same version. That mode skips the MCP matrix.

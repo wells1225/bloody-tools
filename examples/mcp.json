@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "brisk": {
-      "command": "/opt/brisk/brisk",
+    "bloody-tools": {
+      "command": "/opt/bloody-tools/bloody-tools",
       "args": [
         "mcp",
         "--root",

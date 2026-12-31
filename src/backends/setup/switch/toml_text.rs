@@ -590,7 +590,7 @@ fn check_safety(original: &str, new: &str, edit: &Edit<'_>) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn brisk(text: &str) -> Hidden {
+    fn bloody_tools(text: &str) -> Hidden {
         Hidden::new(text.to_string())
     }
 
@@ -637,15 +637,15 @@ args = ["--flag"]
 [mcp_servers.three]
 command = "three-bin"
 
-[mcp_servers.brisk]
-command = "brisk-bin"
+[mcp_servers.bloody-tools]
+command = "bloody-tools-bin"
 "#;
-        let put = brisk("command = \"brisk-bin\"\n");
+        let put = bloody_tools("command = \"bloody-tools-bin\"\n");
         let edited = edit(
             before,
             &Edit {
                 remove: vec!["two"],
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -676,13 +676,13 @@ command = "brisk-bin"
     #[test]
     fn inline_servers() {
         let before = "mcp_servers = { a = { command = \"a\" }, b = { command = \"b\" }, c = { command = \"c\" } }\n";
-        let after = "mcp_servers = { a = { command = \"a\" }, c = { command = \"c\" }, brisk = { command = \"x\" } }\n";
-        let put = brisk("command = \"x\"\n");
+        let after = "mcp_servers = { a = { command = \"a\" }, c = { command = \"c\" }, bloody-tools = { command = \"x\" } }\n";
+        let put = bloody_tools("command = \"x\"\n");
         let edited = edit(
             before,
             &Edit {
                 remove: vec!["b"],
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -690,12 +690,12 @@ command = "brisk-bin"
 
         let before =
             "[mcp_servers]\na = { command = \"a\" }\nb = { command = \"b\" }\n\n[other]\nx = 1\n";
-        let after = "[mcp_servers]\nb = { command = \"b\" }\n\n[mcp_servers.brisk]\ncommand = \"x\"\n\n[other]\nx = 1\n";
+        let after = "[mcp_servers]\nb = { command = \"b\" }\n\n[mcp_servers.bloody-tools]\ncommand = \"x\"\n\n[other]\nx = 1\n";
         let edited = edit(
             before,
             &Edit {
                 remove: vec!["a"],
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -726,7 +726,7 @@ command = "brisk-bin"
             .map(|(name, _)| name)
             .collect();
         assert_eq!(names, vec!["my server", "a.b"]);
-        let put = brisk("command = \"changed\"\n");
+        let put = bloody_tools("command = \"changed\"\n");
         let after = "[mcp_servers.\"my server\"]\ncommand = \"changed\"\n\n[mcp_servers.\"a.b\"]\ncommand = \"dot\"\n";
         let edited = edit(
             before,
@@ -745,7 +745,7 @@ command = "brisk-bin"
             before,
             &Edit {
                 remove: Vec::new(),
-                put: vec![("new server", &brisk("command = \"new\"\n"))],
+                put: vec![("new server", &bloody_tools("command = \"new\"\n"))],
             },
         )
         .unwrap();
@@ -756,7 +756,8 @@ command = "brisk-bin"
     fn replace_in_place() {
         let before = "model = \"m\"\n\n[mcp_servers.a]\ncommand = \"old\"\nargs = [\"1\"]\n\n# about b\n[mcp_servers.b]\ncommand = \"b\"\n\n[mcp_servers.c]\ncommand = \"c\"\n";
         let after = "model = \"m\"\n\n[mcp_servers.a]\ncommand = \"new\"\nargs = [\"2\"]\n\n[mcp_servers.a.env]\nK = \"SENTINEL-new\"\n\n# about b\n[mcp_servers.b]\ncommand = \"b\"\n\n[mcp_servers.c]\ncommand = \"c\"\n";
-        let put = brisk("command = \"new\"\nargs = [\"2\"]\n\n[env]\nK = \"SENTINEL-new\"\n");
+        let put =
+            bloody_tools("command = \"new\"\nargs = [\"2\"]\n\n[env]\nK = \"SENTINEL-new\"\n");
         let edited = edit(
             before,
             &Edit {
@@ -770,37 +771,37 @@ command = "brisk-bin"
 
     #[test]
     fn adds_the_first_server() {
-        let put = brisk("command = \"brisk\"\n");
+        let put = bloody_tools("command = \"bloody-tools\"\n");
         let before = "model = \"m\"\n\n[other]\nx = 1\n";
-        let after = "model = \"m\"\n\n[other]\nx = 1\n\n[mcp_servers.brisk]\ncommand = \"brisk\"\n";
+        let after = "model = \"m\"\n\n[other]\nx = 1\n\n[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\n";
         let edited = edit(
             before,
             &Edit {
                 remove: Vec::new(),
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
         assert_eq!(edited, after);
 
-        let after = "[mcp_servers.brisk]\ncommand = \"brisk\"\n";
+        let after = "[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\n";
         let edited = edit(
             "",
             &Edit {
                 remove: Vec::new(),
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
         assert_eq!(edited, after);
 
         let before = "# only a comment\n# another\n";
-        let after = "# only a comment\n# another\n\n[mcp_servers.brisk]\ncommand = \"brisk\"\n";
+        let after = "# only a comment\n# another\n\n[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\n";
         let edited = edit(
             before,
             &Edit {
                 remove: Vec::new(),
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -810,13 +811,13 @@ command = "brisk-bin"
     #[test]
     fn keeps_windows_line_endings() {
         let before = "[mcp_servers.a]\r\ncommand = \"a\"\r\n";
-        let after = "[mcp_servers.brisk]\r\ncommand = \"brisk\"\r\n";
-        let put = brisk("command = \"brisk\"\n");
+        let after = "[mcp_servers.bloody-tools]\r\ncommand = \"bloody-tools\"\r\n";
+        let put = bloody_tools("command = \"bloody-tools\"\n");
         let edited = edit(
             before,
             &Edit {
                 remove: vec!["a"],
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -829,7 +830,7 @@ command = "brisk-bin"
         }
 
         let mixed = "model = \"m\"\r\n[mcp_servers.a]\ncommand = \"a\"\n";
-        let after = "model = \"m\"\r\n[mcp_servers.a]\r\ncommand = \"brisk\"\r\n";
+        let after = "model = \"m\"\r\n[mcp_servers.a]\r\ncommand = \"bloody-tools\"\r\n";
         let edited = edit(
             mixed,
             &Edit {
@@ -844,8 +845,8 @@ command = "brisk-bin"
     #[test]
     fn keeps_a_byte_order_mark() {
         let before = "\u{feff}# top\n[mcp_servers.a]\ncommand = \"a\"\n";
-        let after = "\u{feff}# top\n[mcp_servers.a]\ncommand = \"brisk\"\n";
-        let put = brisk("command = \"brisk\"\n");
+        let after = "\u{feff}# top\n[mcp_servers.a]\ncommand = \"bloody-tools\"\n";
+        let put = bloody_tools("command = \"bloody-tools\"\n");
         let listed = entries(before).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, "a");
@@ -892,10 +893,10 @@ command = "brisk-bin"
     fn broken_files_are_errors() {
         assert!(entries("mcp_servers = 5\n").err().is_some());
         assert!(entries("mcp_servers.a = 5\n").err().is_some());
-        let put = brisk("command = \"brisk\"\n");
+        let put = bloody_tools("command = \"bloody-tools\"\n");
         let add = Edit {
             remove: Vec::new(),
-            put: vec![("brisk", &put)],
+            put: vec![("bloody-tools", &put)],
         };
         assert!(edit("mcp_servers = 5\n", &add).err().is_some());
         assert!(edit("mcp_servers.a = 5\n", &add).err().is_some());
@@ -930,49 +931,49 @@ command = "brisk-bin"
         let listed = entries(before).unwrap();
         let a_text = &listed.iter().find(|(name, _)| name == "a").unwrap().1;
         let b_text = &listed.iter().find(|(name, _)| name == "b").unwrap().1;
-        let brisk = brisk("command = \"brisk\"\n");
+        let bloody_tools = bloody_tools("command = \"bloody-tools\"\n");
         let first = edit(
             before,
             &Edit {
                 remove: vec!["a", "b"],
-                put: vec![("brisk", &brisk)],
+                put: vec![("bloody-tools", &bloody_tools)],
             },
         )
         .unwrap();
         let after_first = entries(&first).unwrap();
         assert_eq!(after_first.len(), 1);
-        let brisk_text = &after_first[0].1;
-        assert_eq!(after_first[0].0, "brisk");
+        let bloody_tools_text = &after_first[0].1;
+        assert_eq!(after_first[0].0, "bloody-tools");
         let second = edit(
             &first,
             &Edit {
-                remove: vec!["brisk"],
+                remove: vec!["bloody-tools"],
                 put: vec![("a", a_text), ("b", b_text)],
             },
         )
         .unwrap();
         let restored: toml::Table = toml::from_str(&second).unwrap();
         assert_eq!(restored, original);
-        let _ = brisk_text;
+        let _ = bloody_tools_text;
     }
 
     #[test]
     fn there_and_back_with_windows_line_endings() {
         let before = "model = \"m\"\r\n\r\n[mcp_servers.a]\r\ncommand = \"a\"\r\nargs = [\r\n  \"--x\",\r\n]\r\n\r\n[mcp_servers.a.env]\r\nK = \"SENTINEL-a\"\r\n\r\n[z]\r\ny = 1\r\n";
         let listed = entries(before).unwrap();
-        let ours = brisk("command = \"brisk\"\n");
+        let ours = bloody_tools("command = \"bloody-tools\"\n");
         let there = edit(
             before,
             &Edit {
                 remove: vec!["a"],
-                put: vec![("brisk", &ours)],
+                put: vec![("bloody-tools", &ours)],
             },
         )
         .unwrap();
         let back = edit(
             &there,
             &Edit {
-                remove: vec!["brisk"],
+                remove: vec!["bloody-tools"],
                 put: vec![("a", &listed[0].1)],
             },
         )
@@ -1033,7 +1034,7 @@ command = "brisk-bin"
 
         let before = "[mcp_servers]\na = { command = \"old\" } # keep\n";
         let after = "[mcp_servers]\na = { command = \"new\" } # keep\n";
-        let put = brisk("command = \"new\"\n");
+        let put = bloody_tools("command = \"new\"\n");
         let edited = edit(
             before,
             &Edit {
@@ -1074,12 +1075,12 @@ command = "brisk-bin"
     #[test]
     fn dotted_key_with_subtable_edits_cleanly() {
         let before = "[mcp_servers]\na.command = \"a\"\n\n[mcp_servers.a.env]\nK = \"SENTINEL-a\"\n\n[mcp_servers.b]\ncommand = \"b\"\n";
-        let put = brisk("command = \"brisk\"\n");
+        let put = bloody_tools("command = \"bloody-tools\"\n");
         let edited = edit(
             before,
             &Edit {
                 remove: vec!["a"],
-                put: vec![("brisk", &put)],
+                put: vec![("bloody-tools", &put)],
             },
         )
         .unwrap();
@@ -1088,7 +1089,7 @@ command = "brisk-bin"
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names, vec!["b", "brisk"]);
+        assert_eq!(names, vec!["b", "bloody-tools"]);
         assert!(!edited.contains("SENTINEL-a"));
     }
 }

@@ -9,7 +9,11 @@ pub(super) fn peer(name: &str) {
     for name in ["HOME", "TEMP", "USERPROFILE"] {
         assert!(same_file::is_same_file(env::var_os(name).unwrap(), &cwd).unwrap());
     }
-    for key in ["PATH", "NODE_COMPILE_CACHE", "BRISK_PRIVATE_MARKER_TEST"] {
+    for key in [
+        "PATH",
+        "NODE_COMPILE_CACHE",
+        "BLOODY_TOOLS_PRIVATE_MARKER_TEST",
+    ] {
         assert!(env::var_os(key).is_none());
     }
     fs::write("scratch", "example").unwrap();
@@ -50,7 +54,7 @@ fn data_peer(name: &str, args: &[&str], input: &str) {
                 _ => panic!(),
             }
         }
-        "brisk-yaml" => {
+        "bloody-tools-yaml" => {
             assert_eq!(input, "server: demo\n");
             match args {
                 [] => println!(
@@ -64,7 +68,7 @@ fn data_peer(name: &str, args: &[&str], input: &str) {
                 _ => panic!(),
             }
         }
-        "brisk-markdown" => {
+        "bloody-tools-markdown" => {
             assert_eq!(input, "# --help\r\nbody");
             let mut row = json!({"index":0,"level":1,"title":"--help","line":1,"end_line":2});
             match args {
@@ -140,7 +144,7 @@ fn data_peer(name: &str, args: &[&str], input: &str) {
 pub(super) fn data_tools() {
     let f = Fixture::new();
     let dir = f.0.path().to_str().unwrap();
-    for name in ["bcsv", "bfzf", "brisk-yaml", "brisk-markdown"] {
+    for name in ["bcsv", "bfzf", "bloody-tools-yaml", "bloody-tools-markdown"] {
         let exe =
             f.0.path()
                 .join(format!("{name}{}", env::consts::EXE_SUFFIX));

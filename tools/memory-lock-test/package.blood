@@ -1,9 +1,9 @@
 Package {
-    name: "brisk_memory_lock_test"
+    name: "bloody_tools_memory_lock_test"
     version: "0.1.0"
-    entry: "brisk_memory_lock_test.main"
+    entry: "bloody_tools_memory_lock_test.main"
     deps: [
-        Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
-        Dep { name: "brisk_memory", source: .Path { path: "../memory" }, caps: [.Stdio, .Clock, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "bloody_tools_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
+        Dep { name: "bloody_tools_memory", source: .Path { path: "../memory" }, caps: [.Stdio, .Clock, .Process, .Scheduler], allow_ffi: true }
     ]
 }

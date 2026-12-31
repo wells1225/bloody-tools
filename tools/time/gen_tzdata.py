@@ -333,7 +333,7 @@ def main() -> int:
     lines.append(
         f"//          PyPI tzlocal {tzlocal_pkg_ver} windows_tz.win_tz (sha256 {wintz_sha256})"
     )
-    lines.append("namespace brisk_time")
+    lines.append("namespace bloody_tools_time")
     lines.append("")
     lines.append(f'pub const TZDATA_PKG_VERSION: str = {blood_str_literal(tzdata_pkg_ver)}')
     lines.append(f'pub const TZDATA_IANA_VERSION: str = {blood_str_literal(iana_ver)}')

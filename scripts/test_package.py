@@ -37,7 +37,7 @@ def make_public_dir(public: Path, systems: tuple[str, ...]) -> None:
     for system in systems:
         ext = ".exe" if system == "windows-x64" else ""
         suffix = system + (".zip" if ext else ".tar.gz")
-        a1 = public / f"brisk-0.4.0-{suffix}"
+        a1 = public / f"bloody-tools-0.4.0-{suffix}"
         sums.append(
             f"{make_archive(a1, {'THIRD-PARTY.txt': b'tp', 'licenses/rust-std.html.gz': b'gz'})}  {a1.name}\n"
         )
@@ -70,7 +70,7 @@ def main() -> int:
     systems = ("windows-x64", "linux-x86_64", "macos-arm64")
     packages = tomllib.loads((pkg.ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     versions = {item["name"]: item["version"] for item in packages}
-    with tempfile.TemporaryDirectory(prefix="brisk_pkg_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_pkg_test_") as tmp:
         td = Path(tmp)
         public = td / "public"
         make_public_dir(public, systems)
@@ -86,7 +86,7 @@ def main() -> int:
                 p.write_bytes(f"built-{prog}-{system}".encode())
                 own_sums.append(f"{pkg.digest(p)}  {system}/{p.name}\n")
             # Deliberately plant forbidden tools in the same input folder to verify exclusion by name!
-            for forbidden in ("brisk-memory-lock-test", "brisk-git"):
+            for forbidden in ("bloody-tools-memory-lock-test", "bloody-tools-git"):
                 fp = sdir / (forbidden + ext)
                 fp.write_bytes(f"forbidden-{forbidden}-{system}".encode())
                 own_sums.append(f"{pkg.digest(fp)}  {system}/{fp.name}\n")
@@ -98,8 +98,8 @@ def main() -> int:
             suffix = system + (".zip" if ext else ".tar.gz")
             files = pkg.upstream(public, suffix, ext)
             files.update(pkg.own_tools(own_dir, system, ext))
-            files["brisk" + ext] = b"brisk-core"
-            out = td / f"brisk-test-{suffix}"
+            files["bloody-tools" + ext] = b"bloody-tools-core"
+            out = td / f"bloody-tools-test-{suffix}"
             pkg.write_archive(out, files, ext)
 
             archived = pkg.read_archive(out)
@@ -107,12 +107,12 @@ def main() -> int:
             for crate in ("errno", "equivalent", "hashbrown", "indexmap", "toml_edit", "toml_writer"):
                 assert f"{crate} {versions[crate]}" in notices, f"missing {crate} notice on {system}"
             assert archived["licenses/rust-std.html.gz"] == b"gz"
-            for name in ("bfzf", "brisk-yaml", "brisk-markdown"):
+            for name in ("bfzf", "bloody-tools-yaml", "bloody-tools-markdown"):
                 assert archived[f"blood/{name}{ext}"] == f"built-{name}-{system}".encode()
                 assert b"Anomaly" in archived[f"blood/upstream/{name}/NOTICES.txt"]
             assert b"Copyright (c) 2026 Anomaly" in archived["blood/upstream/bfzf/LICENSE"]
-            assert archived["blood/upstream/brisk-yaml/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
-            assert archived["blood/upstream/brisk-markdown/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
+            assert archived["blood/upstream/bloody-tools-yaml/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
+            assert archived["blood/upstream/bloody-tools-markdown/LICENSE"] == (pkg.ROOT / "LICENSE").read_bytes()
             # Every own tool is packaged with LICENSE, NOTICES.txt, and listed in blood/SHA256SUMS
             blood_sums = pkg.parse_checksums(
                 Path(td / f"sums_{system}")
@@ -126,14 +126,14 @@ def main() -> int:
                 assert f"blood/upstream/{prog}/NOTICES.txt" in archived
                 assert blood_sums.get(prog + ext) == hashlib.sha256(archived[member]).hexdigest()
             # Time notices must carry IANA public domain, tzlocal MIT, and Unicode CLDR
-            time_notices = archived["blood/upstream/brisk-time/NOTICES.txt"].decode("utf-8")
+            time_notices = archived["blood/upstream/bloody-tools-time/NOTICES.txt"].decode("utf-8")
             for req in ("IANA Time Zone Database", "Public domain", "tzlocal", "Unicode CLDR"):
-                assert req in time_notices, f"missing {req!r} in brisk-time NOTICES.txt"
+                assert req in time_notices, f"missing {req!r} in bloody-tools-time NOTICES.txt"
 
-            # Explicitly test by name that lock-test and brisk-git are NEVER packaged!
+            # Explicitly test by name that lock-test and bloody-tools-git are NEVER packaged!
             for member in archived:
-                assert "brisk-memory-lock-test" not in member.lower(), f"lock test leaked: {member}"
-                assert "brisk-git" not in member.lower(), f"brisk-git leaked: {member}"
+                assert "bloody-tools-memory-lock-test" not in member.lower(), f"lock test leaked: {member}"
+                assert "bloody-tools-git" not in member.lower(), f"bloody-tools-git leaked: {member}"
 
             # Verify execute bit (0o755) on all bundled executables in Linux & macOS tar.gz archives
             if not ext:
@@ -141,11 +141,11 @@ def main() -> int:
                     modes = {m.name: m.mode for m in tf.getmembers()}
                 for prog, _ in pkg.OWN_TOOLS:
                     assert modes[f"blood/{prog}"] == 0o755, f"missing +x on blood/{prog} in {system}"
-                assert modes["brisk"] == 0o755
+                assert modes["bloody-tools"] == 0o755
                 assert modes["blood/SHA256SUMS"] == 0o644
 
         # 2. Verify tampered checksum is rejected
-        for name in ("brisk-memory", "bfzf", "brisk-yaml", "brisk-markdown"):
+        for name in ("bloody-tools-memory", "bfzf", "bloody-tools-yaml", "bloody-tools-markdown"):
             binary = own_dir / "windows-x64" / f"{name}.exe"
             original = binary.read_bytes()
             binary.write_bytes(b"tampered")
@@ -156,8 +156,8 @@ def main() -> int:
                 assert "checksum" in str(exc).lower() and binary.name in str(exc)
             binary.write_bytes(original)
 
-        # 3. Verify assert_no_forbidden explicitly blocks brisk-memory-lock-test and brisk-git
-        for forbidden in ("blood/brisk-memory-lock-test", "blood/brisk-git.exe"):
+        # 3. Verify assert_no_forbidden explicitly blocks bloody-tools-memory-lock-test and bloody-tools-git
+        for forbidden in ("blood/bloody-tools-memory-lock-test", "blood/bloody-tools-git.exe"):
             try:
                 pkg.assert_no_forbidden({forbidden: b"x"})
                 raise AssertionError(f"Expected forbidden refusal for {forbidden}")

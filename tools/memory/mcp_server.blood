@@ -1,8 +1,8 @@
 /// MCP tool catalog, strict input validation, exact response formatting, lone-surrogate
-/// inbound repair, and stdio serving for brisk-memory.
-namespace brisk_memory
+/// inbound repair, and stdio serving for bloody-tools-memory.
+namespace bloody_tools_memory
 
-pub const SERVER_NAME: str = "brisk-memory"
+pub const SERVER_NAME: str = "bloody-tools-memory"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2.2.4"
 
@@ -837,7 +837,7 @@ priv fn take_store_warnings(mut store: GraphStore) -> Vec<str> {
     out
 }
 
-priv fn handle_read_resource(mut store: GraphStore, mut lp: brisk_mcp_stdio.StdioLoop, request: mcp.Resource.Read) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
+priv fn handle_read_resource(mut store: GraphStore, mut lp: bloody_tools_mcp_stdio.StdioLoop, request: mcp.Resource.Read) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Proc } {
     if request.uri != RESOURCE_URI {
         let err = jsonrpc.RpcError {
             code: -32002i32,
@@ -876,14 +876,14 @@ priv fn serve_mcp_loop(mut store: GraphStore, move stop: StopState) -> u8 needs 
     } catch {
         mcp.Error { message, .. } => {
             stop_state_release(move stop)
-            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {
         stop_state_release(move stop)
         return 1u8
     }
-    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
+    let .Some(lp) = bloody_tools_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
         stop_state_release(move stop)
         return 1u8
     }
@@ -954,7 +954,7 @@ pub fn serve_mcp(move store: GraphStore) -> u8 needs { std.sys.Stdio, std.sys.Fs
             let shared = std.sync.Shared.new_atomic<u64>(STOP_STATE_IDLE)
             let server_cell = std.sync.Shared.share(shared)
             let arg = ServerThreadArg { store: move store, state: move server_cell }
-            let opts = std.sys.Thread.Options { name: .Some("brisk-srv"), stack_bytes: .None }
+            let opts = std.sys.Thread.Options { name: .Some("bloody-tools-srv"), stack_bytes: .None }
             match std.sys.Thread.spawn(move arg, opts, { move a =>
                 let ServerThreadArg { store: st, state: sc } = move a
                 let code = serve_mcp_loop(mut st, stop_state_from_shared(move sc))

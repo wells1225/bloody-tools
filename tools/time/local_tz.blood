@@ -4,7 +4,7 @@
 /// Linux /etc/timezone reconciled with /etc/localtime (resolved path first, link second) ->
 /// macOS /etc/localtime (resolved path first, link second) -> UTC.
 /// Never fails startup due to a host setting.
-namespace brisk_time
+namespace bloody_tools_time
 
 @target(os: "windows")
 pub shareable extern service WinTz {

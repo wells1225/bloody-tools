@@ -604,11 +604,11 @@ mod tests {
     #[test]
     fn removes_and_adds_only_the_named_entries() {
         let before = "{\n  \"numStartups\": 12345678901234567890,\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": { \"command\" : \"b\" }\n  },\n  \"z\": 1\n}\n";
-        let after = "{\n  \"numStartups\": 12345678901234567890,\n  \"mcpServers\": {\n    \"two\": { \"command\" : \"b\" },\n    \"brisk\": {\"command\":\"x\"}\n  },\n  \"z\": 1\n}\n";
-        let brisk = hidden("{\"command\":\"x\"}");
+        let after = "{\n  \"numStartups\": 12345678901234567890,\n  \"mcpServers\": {\n    \"two\": { \"command\" : \"b\" },\n    \"bloody-tools\": {\"command\":\"x\"}\n  },\n  \"z\": 1\n}\n";
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
@@ -622,11 +622,12 @@ mod tests {
     #[test]
     fn keeps_mixed_whitespace_between_untouched_entries() {
         let before = "{\"mcpServers\":{\"old\":{}, \"a\":{} ,\r\n\t\"b\" : { },\t\"c\":{}}}";
-        let after = "{\"mcpServers\":{\"a\":{} ,\r\n\t\"b\" : { },\t\"c\":{}, \"brisk\":{}}}";
-        let brisk = hidden("{}");
+        let after =
+            "{\"mcpServers\":{\"a\":{} ,\r\n\t\"b\" : { },\t\"c\":{}, \"bloody-tools\":{}}}";
+        let bloody_tools = hidden("{}");
         let change = Edit {
             remove: vec!["old"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         assert_eq!(edit(before, &At::Top, &change).unwrap(), after);
     }
@@ -634,17 +635,17 @@ mod tests {
     #[test]
     fn keeps_indents() {
         let before = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"one\": {\"command\":\"a\"},\n        \"two\": {\"command\":\"b\"}\n    },\n    \"z\": 2\n}\n";
-        let after = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"two\": {\"command\":\"b\"},\n        \"brisk\": {\"command\":\"x\"}\n    },\n    \"z\": 2\n}\n";
-        let brisk = hidden("{\"command\":\"x\"}");
+        let after = "{\n    \"a\": 1,\n    \"mcpServers\": {\n        \"two\": {\"command\":\"b\"},\n        \"bloody-tools\": {\"command\":\"x\"}\n    },\n    \"z\": 2\n}\n";
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
 
         let before = "{\n\t\"a\": 1,\n\t\"mcpServers\": {\n\t\t\"one\": {\"command\":\"a\"},\n\t\t\"two\": {\"command\":\"b\"}\n\t},\n\t\"z\": 2\n}\n";
-        let after = "{\n\t\"a\": 1,\n\t\"mcpServers\": {\n\t\t\"two\": {\"command\":\"b\"},\n\t\t\"brisk\": {\"command\":\"x\"}\n\t},\n\t\"z\": 2\n}\n";
+        let after = "{\n\t\"a\": 1,\n\t\"mcpServers\": {\n\t\t\"two\": {\"command\":\"b\"},\n\t\t\"bloody-tools\": {\"command\":\"x\"}\n\t},\n\t\"z\": 2\n}\n";
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
     }
@@ -652,11 +653,11 @@ mod tests {
     #[test]
     fn keeps_one_line_files() {
         let before = "{\"numStartups\":12345678901234567890,\"mcpServers\":{\"one\":{\"command\":\"a\"},\"two\":{ \"command\" : \"b\" }},\"z\":1}\n";
-        let after = "{\"numStartups\":12345678901234567890,\"mcpServers\":{\"two\":{ \"command\" : \"b\" },\"brisk\":{\"command\":\"x\"}},\"z\":1}\n";
-        let brisk = hidden("{\"command\":\"x\"}");
+        let after = "{\"numStartups\":12345678901234567890,\"mcpServers\":{\"two\":{ \"command\" : \"b\" },\"bloody-tools\":{\"command\":\"x\"}},\"z\":1}\n";
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
@@ -666,11 +667,11 @@ mod tests {
     #[test]
     fn keeps_windows_line_endings() {
         let before = "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"one\": {\"command\":\"a\"},\r\n    \"two\": {\"command\":\"b\"}\r\n  },\r\n  \"z\": 2\r\n}\r\n";
-        let after = "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"two\": {\"command\":\"b\"},\r\n    \"brisk\": {\"command\":\"x\"}\r\n  },\r\n  \"z\": 2\r\n}\r\n";
-        let brisk = hidden("{\"command\":\"x\"}");
+        let after = "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"two\": {\"command\":\"b\"},\r\n    \"bloody-tools\": {\"command\":\"x\"}\r\n  },\r\n  \"z\": 2\r\n}\r\n";
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
@@ -680,13 +681,13 @@ mod tests {
     #[test]
     fn keeps_a_byte_order_mark() {
         let body_before = "{\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  }\n}\n";
-        let body_after = "{\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let body_after = "{\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"bloody-tools\": {\"command\":\"x\"}\n  }\n}\n";
         let before = format!("\u{feff}{body_before}");
         let after = format!("\u{feff}{body_after}");
-        let brisk = hidden("{\"command\":\"x\"}");
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(&before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
@@ -712,7 +713,7 @@ mod tests {
 
     #[test]
     fn empty_block_and_missing_block() {
-        let brisk = hidden("{\"command\":\"x\"}");
+        let bloody_tools = hidden("{\"command\":\"x\"}");
 
         let before = "{\n  \"a\": 1,\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  },\n  \"z\": 2\n}\n";
         let after = "{\n  \"a\": 1,\n  \"mcpServers\": {},\n  \"z\": 2\n}\n";
@@ -724,17 +725,16 @@ mod tests {
         assert_eq!(result, after);
 
         let before = "{\n  \"a\": 1,\n  \"mcpServers\": {}\n}\n";
-        let after =
-            "{\n  \"a\": 1,\n  \"mcpServers\": {\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let after = "{\n  \"a\": 1,\n  \"mcpServers\": {\n    \"bloody-tools\": {\"command\":\"x\"}\n  }\n}\n";
         let change = Edit {
             remove: vec![],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
 
         let before = "{\n  \"a\": 1,\n  \"z\": 2\n}\n";
-        let after = "{\n  \"a\": 1,\n  \"z\": 2,\n  \"mcpServers\": {\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let after = "{\n  \"a\": 1,\n  \"z\": 2,\n  \"mcpServers\": {\n    \"bloody-tools\": {\"command\":\"x\"}\n  }\n}\n";
         assert!(
             entries(before, &At::Top)
                 .unwrap_or_else(|err| panic!("{err}"))
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(result, after);
 
         let before = "{}";
-        let after = "{\"mcpServers\":{\"brisk\":{\"command\":\"x\"}}}";
+        let after = "{\"mcpServers\":{\"bloody-tools\":{\"command\":\"x\"}}}";
         assert!(
             entries(before, &At::Top)
                 .unwrap_or_else(|err| panic!("{err}"))
@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(result, after);
 
         let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"allowedTools\": []\n    }\n  },\n  \"z\": 2\n}\n";
-        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"allowedTools\": [],\n      \"mcpServers\": {\n        \"brisk\": {\"command\":\"x\"}\n      }\n    }\n  },\n  \"z\": 2\n}\n";
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"allowedTools\": [],\n      \"mcpServers\": {\n        \"bloody-tools\": {\"command\":\"x\"}\n      }\n    }\n  },\n  \"z\": 2\n}\n";
         let at = At::Project("C:\\work");
         assert!(
             entries(before, &at)
@@ -765,12 +765,12 @@ mod tests {
         assert_eq!(result, after);
 
         let before = "{\"a\":1}\n";
-        let after = "{\"a\":1,\"mcpServers\":{\"brisk\":{\"command\":\"x\"}}}\n";
+        let after = "{\"a\":1,\"mcpServers\":{\"bloody-tools\":{\"command\":\"x\"}}}\n";
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
 
         let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {}\n  }\n}\n";
-        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"brisk\": {\"command\":\"x\"}\n      }\n    }\n  }\n}\n";
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"bloody-tools\": {\"command\":\"x\"}\n      }\n    }\n  }\n}\n";
         let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
     }
@@ -778,18 +778,18 @@ mod tests {
     #[test]
     fn edits_the_right_project() {
         let before = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p1one\"},\n        \"two\": {\"command\":\"p1two\"}\n      }\n    },\n    \"C:\\\\other\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p2one\"},\n        \"two\": {\"command\":\"p2two\"}\n      }\n    }\n  },\n  \"mcpServers\": {\n    \"one\": {\"command\":\"topone\"},\n    \"two\": {\"command\":\"toptwo\"}\n  },\n  \"z\": 1\n}\n";
-        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"two\": {\"command\":\"p1two\"},\n        \"brisk\": {\"command\":\"p1x\"}\n      }\n    },\n    \"C:\\\\other\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p2one\"},\n        \"two\": {\"command\":\"p2two\"}\n      }\n    }\n  },\n  \"mcpServers\": {\n    \"one\": {\"command\":\"topone\"},\n    \"two\": {\"command\":\"toptwo\"}\n  },\n  \"z\": 1\n}\n";
-        let brisk = hidden("{\"command\":\"p1x\"}");
+        let after = "{\n  \"projects\": {\n    \"C:\\\\work\": {\n      \"mcpServers\": {\n        \"two\": {\"command\":\"p1two\"},\n        \"bloody-tools\": {\"command\":\"p1x\"}\n      }\n    },\n    \"C:\\\\other\": {\n      \"mcpServers\": {\n        \"one\": {\"command\":\"p2one\"},\n        \"two\": {\"command\":\"p2two\"}\n      }\n    }\n  },\n  \"mcpServers\": {\n    \"one\": {\"command\":\"topone\"},\n    \"two\": {\"command\":\"toptwo\"}\n  },\n  \"z\": 1\n}\n";
+        let bloody_tools = hidden("{\"command\":\"p1x\"}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let at = At::Project("C:\\work");
         let result = edit(before, &at, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
         let listed = entries(&result, &at).unwrap_or_else(|err| panic!("{err}"));
         let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, vec!["two", "brisk"]);
+        assert_eq!(names, vec!["two", "bloody-tools"]);
         let other =
             entries(&result, &At::Project("C:\\other")).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(other[0].1.expose(), "{\"command\":\"p2one\"}");
@@ -802,11 +802,11 @@ mod tests {
     #[test]
     fn a_value_that_mentions_mcp_servers_is_left_alone() {
         let before = "{\n  \"note\": \"mcpServers is just text here\",\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\",\"args\":[\"--server\",\"mcpServers\"]},\n    \"two\": {\"command\":\"b\"}\n  },\n  \"deep\": {\"mcpServers\": {\"inside\": 1}}\n}\n";
-        let after = "{\n  \"note\": \"mcpServers is just text here\",\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"brisk\": {\"command\":\"x\",\"args\":[\"mcpServers\"]}\n  },\n  \"deep\": {\"mcpServers\": {\"inside\": 1}}\n}\n";
-        let brisk = hidden("{\"command\":\"x\",\"args\":[\"mcpServers\"]}");
+        let after = "{\n  \"note\": \"mcpServers is just text here\",\n  \"mcpServers\": {\n    \"two\": {\"command\":\"b\"},\n    \"bloody-tools\": {\"command\":\"x\",\"args\":[\"mcpServers\"]}\n  },\n  \"deep\": {\"mcpServers\": {\"inside\": 1}}\n}\n";
+        let bloody_tools = hidden("{\"command\":\"x\",\"args\":[\"mcpServers\"]}");
         let change = Edit {
             remove: vec!["one"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let result = edit(before, &At::Top, &change).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(result, after);
@@ -847,10 +847,10 @@ mod tests {
 
     #[test]
     fn broken_files_are_errors() {
-        let brisk = hidden("{\"command\":\"x\"}");
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let change = Edit {
             remove: vec![],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         assert!(entries("", &At::Top).err().is_some());
         assert!(edit("", &At::Top, &change).err().is_some());
@@ -894,22 +894,22 @@ mod tests {
     #[test]
     fn there_and_back() {
         let before = "{\n  \"mcpServers\": {\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"},\n    \"three\": {\"command\":\"c\"}\n  }\n}\n";
-        let after_one = "{\n  \"mcpServers\": {\n    \"three\": {\"command\":\"c\"},\n    \"brisk\": {\"command\":\"x\"}\n  }\n}\n";
+        let after_one = "{\n  \"mcpServers\": {\n    \"three\": {\"command\":\"c\"},\n    \"bloody-tools\": {\"command\":\"x\"}\n  }\n}\n";
         let after_two = "{\n  \"mcpServers\": {\n    \"three\": {\"command\":\"c\"},\n    \"one\": {\"command\":\"a\"},\n    \"two\": {\"command\":\"b\"}\n  }\n}\n";
         let one = hidden("{\"command\":\"a\"}");
         let two = hidden("{\"command\":\"b\"}");
-        let brisk = hidden("{\"command\":\"x\"}");
+        let bloody_tools = hidden("{\"command\":\"x\"}");
         let there = Edit {
             remove: vec!["one", "two"],
-            put: vec![("brisk", &brisk)],
+            put: vec![("bloody-tools", &bloody_tools)],
         };
         let middle = edit(before, &At::Top, &there).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(middle, after_one);
         let listed = entries(&middle, &At::Top).unwrap_or_else(|err| panic!("{err}"));
         let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, vec!["three", "brisk"]);
+        assert_eq!(names, vec!["three", "bloody-tools"]);
         let back = Edit {
-            remove: vec!["brisk"],
+            remove: vec!["bloody-tools"],
             put: vec![("one", &one), ("two", &two)],
         };
         let result = edit(&middle, &At::Top, &back).unwrap_or_else(|err| panic!("{err}"));

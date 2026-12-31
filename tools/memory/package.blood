@@ -1,11 +1,11 @@
 Package {
-    name: "brisk_memory"
+    name: "bloody_tools_memory"
     version: "0.1.0"
-    entry: "brisk_memory.main"
+    entry: "bloody_tools_memory.main"
     deps: [
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
-        Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
+        Dep { name: "bloody_tools_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
     ]
     ffi: Ffi {
         symbols: [

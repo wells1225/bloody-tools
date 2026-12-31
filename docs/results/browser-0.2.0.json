@@ -16,7 +16,7 @@
     "working_kib": 5184,
     "rows": [
       {
-        "image": "brisk.exe",
+        "image": "bloody-tools.exe",
         "private_kib": 1208,
         "working_kib": 5184,
         "peak_working_kib": 5272
@@ -29,7 +29,7 @@
     "working_kib": 22160,
     "rows": [
       {
-        "image": "brisk.exe",
+        "image": "bloody-tools.exe",
         "private_kib": 1260,
         "working_kib": 5604,
         "peak_working_kib": 5608
@@ -54,7 +54,7 @@
     "working_kib": 5804,
     "rows": [
       {
-        "image": "brisk.exe",
+        "image": "bloody-tools.exe",
         "private_kib": 1412,
         "working_kib": 5804,
         "peak_working_kib": 5820

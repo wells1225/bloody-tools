@@ -10,31 +10,31 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
-       brisk help [TOOL]                  Show parameters and examples
-       brisk tools [QUERY]                Search names, descriptions or equivalents such as rg, jq, tail
-       brisk call                         Read one JSON request from stdin
-       brisk rpc                          Read one JSON request per line
-       brisk mcp [--full]                 Start an MCP session on stdio
-       brisk setup [--from FILE]          Print connection commands and optionally choose servers
-       brisk setup --inspect NAME         Show tools on a trusted server
-       brisk setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
-       brisk switch                       Move tool servers from Claude Code and Codex into Brisk
-       brisk switch --undo                Put them back
-       brisk index MANIFEST CATALOG       Save approved backend schemas to a new file
-       brisk --catalog FILE tools         List native and indexed backend tools
-       brisk --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
-       brisk browse URL                   Render a trusted page with Blood Browser
-       brisk --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
-       brisk --browser FILE browse URL    Use a specific absolute browser path
-       brisk --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
-       brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
+const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
+       bloody-tools help [TOOL]                  Show parameters and examples
+       bloody-tools tools [QUERY]                Search names, descriptions or equivalents such as rg, jq, tail
+       bloody-tools call                         Read one JSON request from stdin
+       bloody-tools rpc                          Read one JSON request per line
+       bloody-tools mcp [--full]                 Start an MCP session on stdio
+       bloody-tools setup [--from FILE]          Print connection commands and optionally choose servers
+       bloody-tools setup --inspect NAME         Show tools on a trusted server
+       bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
+       bloody-tools switch                       Move tool servers from Claude Code and Codex into Bloody Tools
+       bloody-tools switch --undo                Put them back
+       bloody-tools index MANIFEST CATALOG       Save approved backend schemas to a new file
+       bloody-tools --catalog FILE tools         List native and indexed backend tools
+       bloody-tools --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
+       bloody-tools browse URL                   Render a trusted page with Blood Browser
+       bloody-tools --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
+       bloody-tools --browser FILE browse URL    Use a specific absolute browser path
+       bloody-tools --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
+       bloody-tools --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).
 Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
 Sessions reject catalogs and external programs inside the workspace unless --trust-workspace-programs is set without --allow-write.
 Send {\"tool\":\"help\"} to call or rpc for enabled tools and {\"tool\":\"help\",\"args\":{\"name\":\"read\"}} for a schema.
-Run brisk help grep or brisk help read for examples.";
+Run bloody-tools help grep or bloody-tools help read for examples.";
 
 #[derive(Default)]
 struct Options {
@@ -146,7 +146,7 @@ fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
             let key = key.replace('-', "_");
             let field = tool.field(&key).ok_or_else(|| {
                 Error::invalid(format!(
-                    "Unknown option --{flag:.80}. Run brisk help {}",
+                    "Unknown option --{flag:.80}. Run bloody-tools help {}",
                     tool.name
                 ))
             })?;
@@ -174,7 +174,7 @@ fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
             }
             if positional >= tool.positional {
                 return Err(Error::invalid(format!(
-                    "Unexpected argument. Run brisk help {}",
+                    "Unexpected argument. Run bloody-tools help {}",
                     tool.name
                 )));
             }
@@ -203,9 +203,9 @@ fn bind(tool: &Tool, words: &[String]) -> Result<Args> {
 
 fn example(tool: &Tool) -> String {
     let mut out = if tool.access == Access::Firecrawl {
-        format!("brisk --firecrawl FILE {}", tool.name)
+        format!("bloody-tools --firecrawl FILE {}", tool.name)
     } else {
-        format!("brisk {}", tool.name)
+        format!("bloody-tools {}", tool.name)
     };
     let args = tool.example();
     for (index, field) in tool.fields.iter().enumerate() {
@@ -285,12 +285,15 @@ fn help(
             writeln!(w, "{result}")?;
         } else {
             if query.is_empty() {
-                writeln!(w, "brisk {VERSION}\n{GUIDE}\n")?;
+                writeln!(w, "bloody-tools {VERSION}\n{GUIDE}\n")?;
             } else {
                 writeln!(w, "Closest matches")?;
             }
             if rows.is_empty() {
-                writeln!(w, "No matching tools. Run brisk tools to list all tools.")?;
+                writeln!(
+                    w,
+                    "No matching tools. Run bloody-tools tools to list all tools."
+                )?;
             }
             for row in rows {
                 let width = if row.get("usage").is_some() { 10 } else { 28 };
@@ -345,13 +348,13 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
         "scrape" => {
             let status = &v["metadata"]["statusCode"];
             if v["blocked"] == true {
-                eprintln!("brisk: the site blocked the request (HTTP {status})");
+                eprintln!("bloody-tools: the site blocked the request (HTTP {status})");
             } else {
                 if status.as_u64().is_some_and(|code| code >= 400) {
-                    eprintln!("brisk: the site returned HTTP {status}");
+                    eprintln!("bloody-tools: the site returned HTTP {status}");
                 }
                 if let Some(warning) = v["warning"].as_str() {
-                    eprintln!("brisk: scrape warning: {warning:?}");
+                    eprintln!("bloody-tools: scrape warning: {warning:?}");
                 }
             }
             write!(w, "{}", v["markdown"].as_str().unwrap())?;
@@ -422,19 +425,19 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
     }
     if r.truncated {
         if let Some(skip) = r.next {
-            eprintln!("brisk: truncated. Continue with --skip {skip}")
+            eprintln!("bloody-tools: truncated. Continue with --skip {skip}")
         } else if let Some(n) = r.data["next_offset"].as_u64() {
-            eprintln!("brisk: truncated. Continue with --offset {n}")
+            eprintln!("bloody-tools: truncated. Continue with --offset {n}")
         } else {
-            eprintln!("brisk: output truncated")
+            eprintln!("bloody-tools: output truncated")
         }
     }
     if r.skipped > 0 {
         if name == "top" {
-            eprintln!("brisk: could not inspect {} processes", r.skipped)
+            eprintln!("bloody-tools: could not inspect {} processes", r.skipped)
         } else {
             eprintln!(
-                "brisk: skipped {} inaccessible, binary, oversized, or unsupported entries",
+                "bloody-tools: skipped {} inaccessible, binary, oversized, or unsupported entries",
                 r.skipped
             )
         }
@@ -447,15 +450,15 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let words = o.words.get(1..).unwrap_or_default();
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
-            writeln!(w, "{}", json!({"name":"brisk","version":VERSION}))?
+            writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
         } else {
-            writeln!(w, "brisk {VERSION}")?
+            writeln!(w, "bloody-tools {VERSION}")?
         }
         return Ok(0);
     }
     if matches!(name, "switch" | "setup") && !o.help && o.firecrawl.is_some() {
         return Err(Error::invalid(format!(
-            "brisk {name} does not use --firecrawl"
+            "bloody-tools {name} does not use --firecrawl"
         )));
     }
     if name == "switch" && !o.help {
@@ -476,7 +479,9 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             (o.trust_workspace_programs, "--trust-workspace-programs"),
         ];
         if let Some((_, flag)) = unsupported.iter().find(|(set, _)| *set) {
-            return Err(Error::invalid(format!("brisk switch does not use {flag}")));
+            return Err(Error::invalid(format!(
+                "bloody-tools switch does not use {flag}"
+            )));
         }
     }
     let backends = Backends::load(o.catalog.as_deref())?;
@@ -542,7 +547,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if name == "setup" {
         if o.catalog.is_some() {
-            return Err(Error::invalid("brisk setup does not use --catalog"));
+            return Err(Error::invalid("bloody-tools setup does not use --catalog"));
         }
         let connection = backends::setup::Connection {
             root: o.root.as_ref().map(|_| ws.root.as_path()),
@@ -553,7 +558,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {
-            return Err(Error::invalid("Use brisk index MANIFEST CATALOG"));
+            return Err(Error::invalid("Use bloody-tools index MANIFEST CATALOG"));
         }
         let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root)?;
         if o.json {
@@ -600,7 +605,13 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
         }
-        return protocol::serve(name, &ws, o.full, io::stdin().lock(), w);
+        return protocol::serve(
+            name,
+            &ws,
+            &protocol::BloodyTools { full: o.full },
+            io::stdin().lock(),
+            w,
+        );
     }
     let tool = catalog::lookup(name)?;
     let args = bind(tool, words)?;
@@ -630,7 +641,7 @@ pub fn main() -> ExitCode {
             let command = backends::setup::shell_command()?;
             writeln!(
                 out,
-                "Brisk {VERSION} helps you and your agent search files and work with data.
+                "Bloody Tools {VERSION} helps you and your agent search files and work with data.
 Blood inside. Rust outside.
 
 List files, connect your agent, or see all commands.
@@ -655,7 +666,7 @@ List files, connect your agent, or see all commands.
                 let _ = writeln!(out, "{}", e.wire());
             } else {
                 let _ = out.flush();
-                eprintln!("brisk: {}: {}", e.code, e.message)
+                eprintln!("bloody-tools: {}: {}", e.code, e.message)
             }
             code
         }

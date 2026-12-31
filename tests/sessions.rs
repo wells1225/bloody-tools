@@ -69,7 +69,9 @@ fn global_paths_accept_inline_values_and_reject_ambiguity() {
 fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
     use std::{env, fs, process::Command};
     let f = Fixture::new();
-    let exe = f.0.path().join(format!("brisk{}", env::consts::EXE_SUFFIX));
+    let exe =
+        f.0.path()
+            .join(format!("bloody-tools{}", env::consts::EXE_SUFFIX));
     fs::copy(support::bin(), &exe).unwrap();
     let project = f.0.path().join("project");
     for path in [
@@ -104,7 +106,7 @@ fn bundled_programs_follow_the_binary_and_respect_startup_permissions() {
     assert!(
         String::from_utf8(on_path.stdout)
             .unwrap()
-            .contains("brisk setup")
+            .contains("bloody-tools setup")
     );
     let check = |args: &[&str], tool: &str| {
         let out = run(&[args, &["--json", tool, "missing"]].concat());
@@ -165,7 +167,7 @@ fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
     let call = message(
         2,
         "tools/call",
-        json!({"name":"brisk_browse","arguments":args}),
+        json!({"name":"bloody_tools_browse","arguments":args}),
     );
     let list = message(1, "tools/list", json!({}));
     let disabled = mcp(
@@ -178,7 +180,7 @@ fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "brisk_browse")
+            .any(|t| t["name"] == "bloody_tools_browse")
     );
     assert_eq!(content(&disabled[2])["error"]["code"], "denied");
     let engine = std::env::current_exe().unwrap();
@@ -186,21 +188,24 @@ fn browsing_requires_an_explicit_host_program_and_its_own_mcp_tool() {
     let wrapper = message(
         2,
         "tools/call",
-        json!({"name":"brisk_run","arguments":{"tool":"browse","args":args}}),
+        json!({"name":"bloody_tools_run","arguments":{"tool":"browse","args":args}}),
     );
     let help = message(
         3,
         "tools/call",
-        json!({"name":"brisk_help","arguments":{"name":"browse"}}),
+        json!({"name":"bloody_tools_help","arguments":{"name":"browse"}}),
     );
     let enabled = mcp(&f, &flags, &[list, wrapper, help]);
     let tools = enabled[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 3);
-    let browse = tools.iter().find(|t| t["name"] == "brisk_browse").unwrap();
+    let browse = tools
+        .iter()
+        .find(|t| t["name"] == "bloody_tools_browse")
+        .unwrap();
     assert_eq!(browse["annotations"]["openWorldHint"], true);
     assert_eq!(browse["annotations"]["readOnlyHint"], false);
     assert_eq!(content(&enabled[2])["error"]["code"], "denied");
-    assert_eq!(content(&enabled[3])["via"], "brisk_browse");
+    assert_eq!(content(&enabled[3])["via"], "bloody_tools_browse");
     assert_eq!(content(&enabled[3])["inputSchema"], browse["inputSchema"]);
     let copy = f.0.path().join("page.exe");
     std::fs::copy(&engine, &copy).unwrap();
@@ -269,12 +274,12 @@ fn scrape_requires_its_own_trusted_executable() {
     let call = message(
         2,
         "tools/call",
-        json!({"name":"brisk_scrape","arguments":{"url":url}}),
+        json!({"name":"bloody_tools_scrape","arguments":{"url":url}}),
     );
     let wrapper = message(
         3,
         "tools/call",
-        json!({"name":"brisk_run","arguments":{"tool":"scrape","args":{"url":url}}}),
+        json!({"name":"bloody_tools_run","arguments":{"tool":"scrape","args":{"url":url}}}),
     );
     for full in [false, true] {
         let mut flags = vec!["--browser", path];
@@ -287,13 +292,16 @@ fn scrape_requires_its_own_trusted_executable() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["name"] == "brisk_scrape")
+                .any(|t| t["name"] == "bloody_tools_scrape")
         );
         assert_eq!(content(&disabled[2])["error"]["code"], "denied");
         flags.extend(["--firecrawl", path]);
         let enabled = mcp(&f, &flags, &[list.clone(), wrapper.clone()]);
         let tools = enabled[1]["result"]["tools"].as_array().unwrap();
-        let scrape = tools.iter().find(|t| t["name"] == "brisk_scrape").unwrap();
+        let scrape = tools
+            .iter()
+            .find(|t| t["name"] == "bloody_tools_scrape")
+            .unwrap();
         assert_eq!(scrape["annotations"]["openWorldHint"], true);
         assert_eq!(scrape["annotations"]["readOnlyHint"], false);
         assert_eq!(scrape["inputSchema"]["required"], json!(["url"]));
@@ -377,14 +385,14 @@ fn assert_invalid_pages(tool: &str, flag: &str, extra: &[Value]) {
     }
 }
 #[test]
-#[ignore = "set BRISK_TEST_BROWSER to the absolute path of a trusted Blood Browser executable"]
+#[ignore = "set BLOODY_TOOLS_TEST_BROWSER to the absolute path of a trusted Blood Browser executable"]
 fn real_blood_browser_renders_pages_and_returns_to_native_tools() {
     let f = Fixture::new();
     f.file(
         "examples/events.jsonl",
         include_bytes!("../examples/events.jsonl"),
     );
-    let engine = std::env::var("BRISK_TEST_BROWSER").unwrap();
+    let engine = std::env::var("BLOODY_TOOLS_TEST_BROWSER").unwrap();
     let stream = f.run(
         &["rpc", "--browser", &engine],
         include_bytes!("../examples/page.jsonl"),
@@ -425,7 +433,7 @@ fn real_blood_browser_renders_pages_and_returns_to_native_tools() {
             message(
                 id,
                 "tools/call",
-                json!({"name":"brisk_browse","arguments":{"format":format,"html":page,"timeout_ms":15000}}),
+                json!({"name":"bloody_tools_browse","arguments":{"format":format,"html":page,"timeout_ms":15000}}),
             )
         };
         let result = mcp(&f, &flags, &[call(1, "markdown"), call(2, "screenshot")]);
@@ -459,23 +467,23 @@ fn compact_mcp_matches_cli_and_exposes_two_entry_points() {
             message(
                 2,
                 "tools/call",
-                json!({"name":"brisk_help","arguments":{"name":"grep"}}),
+                json!({"name":"bloody_tools_help","arguments":{"name":"grep"}}),
             ),
             message(
                 3,
                 "tools/call",
-                json!({"name":"brisk_run","arguments":{"tool":"grep","args":{"pattern":"search","path":"sample"}}}),
+                json!({"name":"bloody_tools_run","arguments":{"tool":"grep","args":{"pattern":"search","path":"sample"}}}),
             ),
             message(
                 4,
                 "tools/call",
-                json!({"name":"brisk_run","arguments":{"tool":"write","args":{"path":"nope","content":"oops","apply":true}}}),
+                json!({"name":"bloody_tools_run","arguments":{"tool":"write","args":{"path":"nope","content":"oops","apply":true}}}),
             ),
             message(5, "ping", json!({})),
             message(
                 6,
                 "tools/call",
-                json!({"name":"brisk_write","arguments":{"path":"nope","content":"oops","apply":true}}),
+                json!({"name":"bloody_tools_write","arguments":{"path":"nope","content":"oops","apply":true}}),
             ),
         ],
     );
@@ -488,6 +496,26 @@ fn compact_mcp_matches_cli_and_exposes_two_entry_points() {
             .iter()
             .all(|t| t["annotations"]["readOnlyHint"] == true)
     );
+    let description = |name: &str| {
+        tools.iter().find(|t| t["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
+    };
+    let help = description("bloody_tools_help");
+    assert!(help.contains("query") && help.contains("name"));
+    let run = description("bloody_tools_run");
+    for hint in [
+        "tail=N",
+        "start/end",
+        "diff(left,right)",
+        "equals_json=\"true\"",
+        "count=true",
+        "truncated",
+        "skipped",
+        "data.eof",
+    ] {
+        assert!(run.contains(hint), "missing {hint} in {run}");
+    }
     assert_eq!(
         content(&msgs[2])["inputSchema"]["required"],
         json!(["pattern"])
@@ -498,6 +526,45 @@ fn compact_mcp_matches_cli_and_exposes_two_entry_points() {
     assert_eq!(msgs[6]["result"]["isError"], true);
     assert!(!f.0.path().join("nope").exists());
 }
+
+#[test]
+fn compact_mcp_rejects_misplaced_arguments_and_suggests_corrections() {
+    let f = Fixture::new();
+    f.file("sample", "timeout\n");
+    let cases = [
+        ("find", json!({"pattern":"*.rs"}), "glob"),
+        ("ls", json!({"recursive":true}), "depth"),
+        (
+            "hash",
+            json!({"path":"sample","algorithm":"sha256"}),
+            "SHA-256",
+        ),
+        (
+            "count",
+            json!({"path":"sample","pattern":"timeout"}),
+            "grep",
+        ),
+    ];
+    let requests: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (tool, args, _))| {
+            message(
+                i as i64 + 1,
+                "tools/call",
+                json!({"name":"bloody_tools_run","arguments":{"tool":tool,"args":args}}),
+            )
+        })
+        .collect();
+    let replies = mcp(&f, &[], &requests);
+    assert_eq!(replies.len(), cases.len() + 1);
+    for ((tool, _, hint), reply) in cases.iter().zip(&replies[1..]) {
+        let error = &content(reply)["error"];
+        assert_eq!(error["code"], "invalid_argument", "{tool} {reply}");
+        assert!(error["message"].as_str().unwrap().contains(hint), "{error}");
+    }
+}
+
 #[test]
 fn full_mcp_lists_only_the_enabled_capabilities() {
     let f = Fixture::new();
@@ -510,28 +577,28 @@ fn full_mcp_lists_only_the_enabled_capabilities() {
             message(
                 2,
                 "tools/call",
-                json!({"name":"brisk_read","arguments":{"path":"text","start":0}}),
+                json!({"name":"bloody_tools_read","arguments":{"path":"text","start":0}}),
             ),
             message(
                 3,
                 "tools/call",
-                json!({"name":"brisk_write","arguments":{"path":"new","content":"data","apply":true}}),
+                json!({"name":"bloody_tools_write","arguments":{"path":"new","content":"data","apply":true}}),
             ),
             message(
                 4,
                 "tools/call",
-                json!({"name":"brisk_run","arguments":{"tool":"read"}}),
+                json!({"name":"bloody_tools_run","arguments":{"tool":"read"}}),
             ),
         ],
     );
     let tools = msgs[1]["result"]["tools"].as_array().unwrap();
-    assert!(!tools.iter().any(|t| t["name"] == "brisk_git"
-        || t["name"] == "brisk_health"
-        || t["name"] == "brisk_run"));
+    assert!(!tools.iter().any(|t| t["name"] == "bloody_tools_git"
+        || t["name"] == "bloody_tools_health"
+        || t["name"] == "bloody_tools_run"));
     assert!(
         tools
             .iter()
-            .any(|t| t["name"] == "brisk_write" && t["annotations"]["readOnlyHint"] == false)
+            .any(|t| t["name"] == "bloody_tools_write" && t["annotations"]["readOnlyHint"] == false)
     );
     assert_eq!(content(&msgs[2])["error"]["code"], "invalid_argument");
     assert_eq!(content(&msgs[3])["data"]["applied"], true);
@@ -614,8 +681,42 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
         ("show the last lines of a log", "read"),
         ("sha256", "hash"),
         ("calculate a checkusm", "hash"),
+        (
+            "Calculate the checksum for the installer download bundle",
+            "hash",
+        ),
+        (
+            "Calculate the checkusm for the installer download bundle",
+            "hash",
+        ),
+        ("look for TODO comments across the repository", "grep"),
+        ("list every FIXME left in the source tree", "grep"),
+        ("find TODO in loader.rs", "grep"),
+        ("show every TODO in this project", "grep"),
+        ("find all TODOs in the codebase", "grep"),
+        ("open the latest deploy log for service", "read"),
+        (
+            "Show lines 5 to the end of notes.txt with line numbers",
+            "read",
+        ),
+        ("List records in orders.jsonl where size is large", "jsonl"),
+        ("How many lines are in orders.csv?", "count"),
+        ("How many lines in orders.csv start with ID?", "grep"),
+        ("Show lines 21 through 26 of orders.csv", "read"),
+        ("What is the size of orders.csv in bytes?", "stat"),
+        ("How many bytes is stock.csv?", "stat"),
+        ("List all .csv files under the data folder", "find"),
+        ("Which files are directly inside the data folder?", "ls"),
+        ("Show me the files in this folder", "ls"),
+        ("List all files in this directory", "ls"),
+        ("What are the largest files in this folder?", "du"),
+        ("Find files recursively in this directory", "find"),
+        ("Show file paths ending in .toml", "find"),
+        ("When was this file last changed?", "stat"),
+        ("What changed between part1.txt and part2.txt?", "diff"),
         ("which files are taking up space", "du"),
         ("sort my bookmarks please", "demo__organize"),
+        ("tidy up my saved bookmarks", "demo__organize"),
         ("label", "demo__organize"),
         ("organize", "demo__organize"),
         ("demo__organize", "demo__organize"),
@@ -623,13 +724,22 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
     let mut requests = vec![];
     for (i, (query, _)) in cases
         .iter()
-        .chain(&[("write", ""), ("book a flight to paris", "")])
+        .chain(&[
+            ("write", ""),
+            ("How many minutes pass between 9 AM and 1 PM?", ""),
+            ("tidy up my saved browser bookmarks", "demo__organize"),
+            ("Which shift is implied by day or night?", ""),
+            ("What comments did the reviewer leave on my essay?", ""),
+            ("Plan a mountain trail hike for Saturday morning", ""),
+            ("Add a todo for Friday to call the dentist", ""),
+            ("book a flight to paris", ""),
+        ])
         .enumerate()
     {
         requests.push(message(
             i as i64 + 1,
             "tools/call",
-            json!({"name":"brisk_help","arguments":{"query":query}}),
+            json!({"name":"bloody_tools_help","arguments":{"query":query}}),
         ));
     }
     assert_eq!(
@@ -669,18 +779,24 @@ fn tool_search_ranks_enabled_native_and_connected_tools_together() {
             .iter()
             .all(|row| row["name"] != "write")
     );
-    let empty = replies.last().unwrap();
-    assert_eq!(content(empty)["tools"], json!([]));
-    assert!(
-        empty["result"]["content"][1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("brisk_help")
+    assert_eq!(content(&replies[cases.len() + 2])["tools"], json!([]));
+    assert_eq!(
+        content(&replies[cases.len() + 3])["tools"][0]["name"],
+        "demo__organize"
     );
+    for empty in &replies[cases.len() + 4..] {
+        assert_eq!(content(empty)["tools"], json!([]));
+        assert!(
+            empty["result"]["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("bloody_tools_help")
+        );
+    }
 }
 
 #[test]
-fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
+fn familiar_names_discover_bloody_tools_commands_without_enabling_more_tools() {
     let f = Fixture::new();
     for (q, expected) in [
         ("rg", vec!["grep"]),
@@ -720,23 +836,115 @@ fn familiar_names_discover_brisk_commands_without_enabling_more_tools() {
             message(
                 1,
                 "tools/call",
-                json!({"name":"brisk_help","arguments":{"query":"rg"}}),
+                json!({"name":"bloody_tools_help","arguments":{"query":"rg"}}),
             ),
             message(
                 2,
                 "tools/call",
-                json!({"name":"brisk_help","arguments":{"query":"ps"}}),
+                json!({"name":"bloody_tools_help","arguments":{"query":"ps"}}),
             ),
             message(
                 3,
                 "tools/call",
-                json!({"name":"brisk_run","arguments":{"tool":"rg"}}),
+                json!({"name":"bloody_tools_run","arguments":{"tool":"rg"}}),
             ),
         ],
     );
     assert_eq!(content(&replies[1])["tools"][0]["name"], "grep");
     assert_eq!(content(&replies[2])["tools"], json!([]));
     assert!(replies[3].get("error").is_some());
+}
+
+#[test]
+fn compact_run_help_lists_only_callable_reads_and_their_actual_fields() {
+    let f = Fixture::new();
+    let flags = ["--allow-write", "--allow-system"];
+    let replies = mcp(
+        &f,
+        &flags,
+        &[
+            message(1, "tools/list", json!({})),
+            message(
+                2,
+                "tools/call",
+                json!({"name":"bloody_tools_help","arguments":{"name":"bloody_tools_run"}}),
+            ),
+        ],
+    );
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    let run = tools
+        .iter()
+        .find(|t| t["name"] == "bloody_tools_run")
+        .unwrap();
+    let names = &run["inputSchema"]["properties"]["tool"]["enum"];
+    let guide = content(&replies[2]);
+    let note = guide["note"].as_str().unwrap();
+    assert!(note.contains("Omit numbers with tail or offset"));
+    let commands = guide["commands"].as_array().unwrap();
+    let actual: Vec<_> = commands.iter().map(|c| &c["tool"]).collect();
+    assert_eq!(json!(actual), *names);
+    assert!(!actual.iter().any(|name| **name == "write"));
+    let requests: Vec<_> = commands
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            message(
+                i as i64 + 1,
+                "tools/call",
+                json!({"name":"bloody_tools_help","arguments":{"name":c["tool"]}}),
+            )
+        })
+        .collect();
+    let details = mcp(&f, &flags, &requests);
+    assert_eq!(details.len(), commands.len() + 1);
+    for (c, reply) in commands.iter().zip(&details[1..]) {
+        let detail = content(reply);
+        assert_eq!(c["example"], detail["arguments"]["args"]);
+        let props = detail["inputSchema"]["properties"].as_object().unwrap();
+        let fields = c["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), props.len());
+        assert!(props.keys().all(|k| fields.contains(&json!(k))));
+    }
+    assert!(guide.to_string().len() < 2048);
+}
+
+#[test]
+fn compact_guide_counts_booleans_separately_from_strings() {
+    let f = Fixture::new();
+    let help = mcp(
+        &f,
+        &[],
+        &[message(
+            1,
+            "tools/call",
+            json!({"name":"bloody_tools_help","arguments":{"name":"bloody_tools_run"}}),
+        )],
+    );
+    let guide = content(&help[1]);
+    let jsonl = guide["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["tool"] == "jsonl")
+        .unwrap();
+    let args = &jsonl["count_example"];
+    assert_eq!(args["equals_json"], "true");
+    f.file(
+        "examples/blood.jsonl",
+        include_bytes!("../examples/blood.jsonl"),
+    );
+    let request = message(
+        2,
+        "tools/call",
+        json!({"name":"bloody_tools_run","arguments":{"tool":"jsonl","args":args}}),
+    );
+    let count = || content(&mcp(&f, &[], std::slice::from_ref(&request))[1])["data"].clone();
+    assert_eq!(count(), 1);
+    f.file(
+        "examples/blood.jsonl",
+        "{\"args\":{\"unique\":\"true\"}}\n{\"args\":{\"unique\":false}}\n",
+    );
+    assert_eq!(count(), 0);
 }
 
 #[test]
@@ -777,7 +985,7 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
             message(
                 i as i64 + 1,
                 "tools/call",
-                json!({"name":"brisk_help","arguments":{"name":name}}),
+                json!({"name":"bloody_tools_help","arguments":{"name":name}}),
             )
         })
         .collect();
@@ -790,7 +998,7 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
             &[message(
                 1,
                 "tools/call",
-                json!({"name":"brisk_help","arguments":{"name":"top"}}),
+                json!({"name":"bloody_tools_help","arguments":{"name":"top"}}),
             )],
         );
         assert_eq!(reply[1]["error"]["code"], -32602);
@@ -803,6 +1011,17 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
             let d = content(row);
             assert_eq!(d["tool"], names[i]);
             assert!(d["arguments"].is_object(), "{d}");
+            let args = &d["arguments"]["args"];
+            match names[i] {
+                "read" => {
+                    assert!(args["tail"].is_u64());
+                    assert!(args.get("numbers").is_none());
+                }
+                "ls" => assert!(args["depth"].as_u64().unwrap() > 1),
+                "find" => assert!(args["glob"].is_string()),
+                "grep" => assert_eq!(args["count"], true),
+                _ => {}
+            }
             message(
                 i as i64 + 1,
                 "tools/call",
@@ -816,15 +1035,18 @@ fn native_help_provides_runnable_requests_for_the_current_interface() {
     for (name, row) in names.iter().zip(&results[1..]) {
         let r = content(row);
         assert_eq!(r["ok"], true, "{name} {row}");
-        if matches!(*name, "write" | "edit") {
-            assert_eq!(r["data"]["applied"], false)
+        match *name {
+            "read" => assert!(r["data"]["text"].as_str().unwrap().contains("recovered")),
+            "jsonl" => assert_eq!(r["data"], json!(["queue timeout"])),
+            "write" | "edit" => assert_eq!(r["data"]["applied"], false),
+            _ => {}
         }
     }
     let out = f.run(&["call"], br#"{"tool":"help","args":{"name":"grep"}}"#);
     let d: Value = serde_json::from_slice(&out.stdout).unwrap();
     let r = f.run(&["call"], d["data"]["request"].to_string().as_bytes());
     let reply: Value = serde_json::from_slice(&r.stdout).unwrap();
-    assert_eq!(reply["data"][0]["line"], 2);
+    assert_eq!(reply["data"], 1);
     assert!(!f.0.path().join("draft.txt").exists());
 }
 
@@ -885,7 +1107,7 @@ fn malformed_mcp_does_not_execute_or_contaminate_stdio() {
     let f = Fixture::new();
     let body=br#"broken
 {"jsonrpc":"2.0","id":1,"method":"tools/list"}
-{"jsonrpc":"2.0","method":"tools/call","params":{"name":"brisk_write","arguments":{"path":"x","content":"x","apply":true}}}
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"bloody_tools_write","arguments":{"path":"x","content":"x","apply":true}}}
 {"jsonrpc":"2.0","id":"ok","method":"ping"}
 "#;
     let out = f.run(&["mcp", "--allow-write"], body);
@@ -1188,7 +1410,7 @@ fn session_launch_roots_cover_programs_caches_cwds_and_scripts() {
         let mut server = base();
         server["args"] = json!([device]);
         denied(server);
-        let pipe = r"\\.\pipe\brisk-test";
+        let pipe = r"\\.\pipe\bloody-tools-test";
         let mut server = base();
         server["args"] = json!([pipe]);
         let path = catalog(server);

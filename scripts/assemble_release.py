@@ -23,13 +23,13 @@ INSTALLERS = {"windows-x64": "install.ps1", "linux-x86_64": "install.sh"}
 
 def archive_name(system):
     ext = ".zip" if system == "windows-x64" else ".tar.gz"
-    return f"brisk-{pkg.VERSION}-{system}{ext}"
+    return f"bloody-tools-{pkg.VERSION}-{system}{ext}"
 
 
 def checked_programs(archive, system):
     windows = system == "windows-x64"
     ext = ".exe" if windows else ""
-    programs = {"brisk" + ext, *("blood/" + name + ext for name in pkg.ALL_TOOLS)}
+    programs = {"bloody-tools" + ext, *("blood/" + name + ext for name in pkg.ALL_TOOLS)}
     if windows:
         with zipfile.ZipFile(archive) as z:
             if any(m.is_dir() or stat.S_IFMT(m.external_attr >> 16) not in (0, stat.S_IFREG)
@@ -100,7 +100,7 @@ def receipt(system, digest, allow_unsigned_windows):
 
 
 def check_signatures(programs, installer, fingerprint):
-    with tempfile.TemporaryDirectory(prefix="brisk-check-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody-tools-check-") as tmp:
         stage = Path(tmp)
         for name, data in programs.items():
             path = stage / name
@@ -179,7 +179,7 @@ def main():
         assemble(args.source, args.out, allow_unsigned_windows=args.allow_unsigned_windows)
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
-    print(f"Assembled Brisk {pkg.VERSION} in {args.out}")
+    print(f"Assembled Bloody Tools {pkg.VERSION} in {args.out}")
 
 
 if __name__ == "__main__":

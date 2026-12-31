@@ -1,4 +1,4 @@
-"""Seeded randomized parity suite: brisk-git vs official mcp-server-git 2026.12.25.
+"""Seeded randomized parity suite: bloody-tools-git vs official mcp-server-git 2026.12.25.
 
 Split from `test_parity.py` so each test script runs in under one minute.
 """
@@ -16,7 +16,7 @@ from mcp_client import (
     McpStdioClient,
     git_run,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
     resolve_official_cmd,
 )
 from test_parity import ParityTracker, READ_TOOLS, write_bytes
@@ -25,7 +25,7 @@ from test_parity import ParityTracker, READ_TOOLS, write_bytes
 def run_random_suite(
     td: Path,
     env: dict[str, str],
-    brisk: McpStdioClient,
+    bloody_tools: McpStdioClient,
     official: McpStdioClient,
     tr: ParityTracker,
     budget_s: float = 30.0,
@@ -103,25 +103,25 @@ def run_random_suite(
                 args["contains"] = rng.choice(commits)
             if rng.random() < 0.3:
                 args["not_contains"] = rng.choice(commits)
-        tr.compare(f"rand#{calls}:{tool}", brisk, official, tool, args)
+        tr.compare(f"rand#{calls}:{tool}", bloody_tools, official, tool, args)
         calls += 1
     return calls
 
 
 def main() -> int:
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="brisk_git_rand_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_git_rand_") as tmp:
         td = Path(tmp)
         env = make_isolated_env(td)
-        brisk = McpStdioClient([str(resolve_brisk_git())], env)
+        bloody_tools = McpStdioClient([str(resolve_bloody_tools_git())], env)
         official = McpStdioClient(resolve_official_cmd(), env)
         try:
-            brisk.initialize()
+            bloody_tools.initialize()
             official.initialize()
             tr = ParityTracker(td)
-            calls = run_random_suite(td, env, brisk, official, tr, budget_s=30.0)
+            calls = run_random_suite(td, env, bloody_tools, official, tr, budget_s=30.0)
         finally:
-            brisk.close()
+            bloody_tools.close()
             official.close()
 
         elapsed = time.monotonic() - t0

@@ -69,10 +69,10 @@ impl Trial {
                 "ls", "find", "du", "grep", "read", "stat", "count", "hash", "diff", "json",
                 "jsonl",
             ]
-            .map(|s| format!("brisk_{s}"))
+            .map(|s| format!("bloody_tools_{s}"))
             .into()
         } else {
-            ["brisk_help".into(), "brisk_run".into()].into()
+            ["bloody_tools_help".into(), "bloody_tools_run".into()].into()
         };
         if let Some(path) = &catalog {
             let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -121,9 +121,9 @@ impl Trial {
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
         let args = json!({"path":"fixture.json","pointer":"/build/name"});
         let params = if self.full {
-            json!({"name":"brisk_json","arguments":args})
+            json!({"name":"bloody_tools_json","arguments":args})
         } else {
-            json!({"name":"brisk_run","arguments":{"tool":"json","args":args}})
+            json!({"name":"bloody_tools_run","arguments":{"tool":"json","args":args}})
         };
         let call =
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":params}).to_string();
@@ -144,7 +144,10 @@ impl Trial {
         let total = start.elapsed().as_micros() as u64;
         let idle = resident(&child);
         let parsed = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        assert_eq!(parsed(&hello)["result"]["serverInfo"]["name"], "brisk");
+        assert_eq!(
+            parsed(&hello)["result"]["serverInfo"]["name"],
+            "bloody-tools"
+        );
         let response = parsed(&tools);
         let all = response["result"]["tools"].as_array().unwrap();
         assert_eq!(all.len(), self.expected.len());
@@ -192,8 +195,8 @@ impl Trial {
 }
 
 pub(super) fn measure(exe: &Path, dir: &Path, n: usize) {
-    let catalog =
-        env::var_os("BRISK_MEASURE_CATALOG").map(|s| PathBuf::from(s).canonicalize().unwrap());
+    let catalog = env::var_os("BLOODY_TOOLS_MEASURE_CATALOG")
+        .map(|s| PathBuf::from(s).canonicalize().unwrap());
     let mut modes = vec![Trial::new(None, false), Trial::new(None, true)];
     if catalog.is_some() {
         modes.push(Trial::new(catalog.clone(), false));

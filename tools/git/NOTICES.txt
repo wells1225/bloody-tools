@@ -1,4 +1,4 @@
-Third-party notices for brisk-git
+Third-party notices for bloody-tools-git
 
 1. Blood standard library and first-party packages (jsonrpc, mcp)
    Source: https://github.com/anomalyco/blood (v0.0.23)
@@ -30,7 +30,7 @@ Third-party notices for brisk-git
 
 3. mcp-server-git (version 2026.12.25)
    Source: https://github.com/modelcontextprotocol/servers/tree/main/src/git
-   brisk-git is made for Brisk and implements the read-only MCP tool names,
+   bloody-tools-git is made for Bloody Tools and implements the read-only MCP tool names,
    descriptions, input and output schemas, annotations, flag-injection refusal
    texts, and output formats specified by mcp-server-git 2026.12.25. Tool and
    schema description strings are copied from the upstream server.

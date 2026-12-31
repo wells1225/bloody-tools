@@ -2,14 +2,14 @@
 
 ## 1. First tool: start with Memory in Blood, not Files
 
-**Decision:** Build **Memory** (`@modelcontextprotocol/server-memory` 2.2.4) in Blood first, as `brisk-memory` under `tools/memory/`.
+**Decision:** Build **Memory** (`@modelcontextprotocol/server-memory` 2.2.4) in Blood first, as `bloody-tools-memory` under `tools/memory/`.
 
 ### Why Memory first instead of Files
 
-- Brisk already ships native Rust workspace commands (`ls`, `find`, `du`, `grep`, `read`, `stat`, `count`, `hash`, `diff`, `edit`, `write`) inside `brisk` with zero extra process overhead and tested containment in `src/workspace.rs` and `src/change.rs`.
+- Bloody Tools already ships native Rust workspace commands (`ls`, `find`, `du`, `grep`, `read`, `stat`, `count`, `hash`, `diff`, `edit`, `write`) inside `bloody-tools` with zero extra process overhead and tested containment in `src/workspace.rs` and `src/change.rs`.
 - A drop-in `@modelcontextprotocol/server-filesystem` (18 tools) would duplicate most of that work while pushing a large path-containment surface (multi-root access, symlinks, Windows junctions, alternate data streams, reserved names, TOCTOU swaps) onto pre-alpha Blood `0.0.23`. In the Windows 3-tool benchmark, Rust used less private memory than Blood in every run (`0.7 MiB` vs `2.2 MiB` waiting; official server: `70.6 MiB` plain `node`, `152 MiB` via `npx`). The memory saving comes from removing Node and Python, not from choosing Blood over Rust.
-- **Memory** adds a capability Brisk lacks today, replaces a `114.6 MiB` (`npx`) Node server, and covers 9 tools over one configured JSONL file (`MEMORY_FILE_PATH`).
-- **Data safety is the first requirement:** `brisk-memory` must preserve unreadable lines, unknown record types, extra fields, and exact bytes (never replacing invalid UTF-8); save via exclusive temp file + flush + rename (retrying rename briefly on Windows and preserving permission bits on Linux/macOS while refusing read-only targets); and implement the official `<file>.lock` / `<file>.lock.break` protocol (real PID liveness checks, 30-second staleness) so Blood and official Node processes can safely share one memory file. Prove the lock standalone against the official `withFileLock` before writing tool code.
+- **Memory** adds a capability Bloody Tools lacks today, replaces a `114.6 MiB` (`npx`) Node server, and covers 9 tools over one configured JSONL file (`MEMORY_FILE_PATH`).
+- **Data safety is the first requirement:** `bloody-tools-memory` must preserve unreadable lines, unknown record types, extra fields, and exact bytes (never replacing invalid UTF-8); save via exclusive temp file + flush + rename (retrying rename briefly on Windows and preserving permission bits on Linux/macOS while refusing read-only targets); and implement the official `<file>.lock` / `<file>.lock.break` protocol (real PID liveness checks, 30-second staleness) so Blood and official Node processes can safely share one memory file. Prove the lock standalone against the official `withFileLock` before writing tool code.
 
 ## 2. Building Blood programs for Linux and macOS (Blood 0.0.23)
 

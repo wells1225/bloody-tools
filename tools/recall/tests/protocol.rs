@@ -16,7 +16,7 @@ struct Client {
 
 impl Client {
     fn open(path: &Path, legacy: Option<&Path>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brisk-recall"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bloody-tools-recall"));
         command.arg("--db").arg(path);
         if let Some(file) = legacy {
             command.arg("--legacy").arg(file);
@@ -130,7 +130,7 @@ fn flags_and_paths_are_checked_before_storing_any_notes() {
     let root = tempdir().unwrap();
     let path = root.path().join("db.sqlite");
     let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_brisk-recall"))
+        Command::new(env!("CARGO_BIN_EXE_bloody-tools-recall"))
             .current_dir(root.path())
             .args(args)
             .output()
@@ -167,7 +167,7 @@ fn flags_and_paths_are_checked_before_storing_any_notes() {
 #[test]
 fn disconnected_reader_ends_cleanly() {
     let root = tempdir().unwrap();
-    let mut proc = Command::new(env!("CARGO_BIN_EXE_brisk-recall"))
+    let mut proc = Command::new(env!("CARGO_BIN_EXE_bloody-tools-recall"))
         .arg("--db")
         .arg(root.path().join("pipe.db"))
         .stdin(Stdio::piped())
@@ -329,14 +329,14 @@ fn ranked_shared_updates_keep_sources_and_verified_originals() {
     let mut a = Client::open(&path, None);
     let mut b = Client::open(&path, None);
     let original = "Important context 🎯\n".repeat(500);
-    let mut note = json!({"entity":"Brisk","claim":"Use two workers","source":"decision-1","authority":"rule","slot":"workers","original":original});
+    let mut note = json!({"entity":"Bloody Tools","claim":"Use two workers","source":"decision-1","authority":"rule","slot":"workers","original":original});
     let id = a.tool("remember", note.clone()).unwrap();
     note["claim"] = json!(" use   TWO workers ");
     assert_eq!(b.tool("remember", note.clone()).unwrap(), id);
     let another = json!({"entity":"Build","claim":"Workers are available","source":"log","original":original});
     b.tool("remember", another).unwrap();
     let results = a.tool("recall", json!({"query":"workers"})).unwrap();
-    assert!(results.starts_with(&format!("[{id} rule] Brisk | Use two workers\n")));
+    assert!(results.starts_with(&format!("[{id} rule] Bloody Tools | Use two workers\n")));
     assert!(!results.contains("Important context"));
     let db = Connection::open(&path).unwrap();
     let (n, size): (i64, usize) = db

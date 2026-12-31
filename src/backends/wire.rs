@@ -186,7 +186,7 @@ impl Peer {
             "initialize",
             json!({
                 "protocolVersion":"2025-11-25","capabilities":{},
-                "clientInfo":{"name":"brisk","version":VERSION}
+                "clientInfo":{"name":"bloody-tools","version":VERSION}
             }),
         )
     }
@@ -227,7 +227,7 @@ impl Peer {
         let response = self.initialize()?;
         let name = response["serverInfo"]["name"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 128 && *s != "brisk")
+            .filter(|s| !s.is_empty() && s.len() <= 128 && *s != "bloody-tools")
             .ok_or_else(|| {
                 Error::new(
                     "backend_identity",

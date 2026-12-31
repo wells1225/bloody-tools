@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Edge-case, local timezone detection, and alternating perf/memory benchmark for brisk-time.
+"""Edge-case, local timezone detection, and alternating perf/memory benchmark for bloody-tools-time.
 
 Edge tests:
 1. Healthy piped start writes 0 bytes to stderr; pre-filled unread stderr pipe does not block.
@@ -33,10 +33,10 @@ os.environ["PYTHONTZPATH"] = ""
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "tools" / "mcp-stdio" / "tests"))
 from mem_helper import format_counted_procs, measure_process_tree
-BRISK_TIME_BIN = pathlib.Path(
+BLOODY_TOOLS_TIME_BIN = pathlib.Path(
     os.environ.get(
-        "BRISK_TIME_BIN",
-        str(REPO_ROOT / "target" / ("brisk-time.exe" if os.name == "nt" else "brisk-time")),
+        "BLOODY_TOOLS_TIME_BIN",
+        str(REPO_ROOT / "target" / ("bloody-tools-time.exe" if os.name == "nt" else "bloody-tools-time")),
     )
 )
 
@@ -93,7 +93,7 @@ def run_edge_tests() -> None:
         time.sleep(0.05)
 
         proc = subprocess.Popen(
-            [str(BRISK_TIME_BIN), "--local-timezone", "UTC"],
+            [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=w_fd,
@@ -115,7 +115,7 @@ def run_edge_tests() -> None:
 
     # 2. Unread stderr for 3,000 calls (never blocks, 0 bytes written)
     proc = subprocess.Popen(
-        [str(BRISK_TIME_BIN), "--local-timezone", "UTC"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -154,7 +154,7 @@ def run_edge_tests() -> None:
 
     # 3. Closed stdout while replies are written -> exits cleanly with 0
     proc = subprocess.Popen(
-        [str(BRISK_TIME_BIN), "--local-timezone", "UTC"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -188,7 +188,7 @@ def run_edge_tests() -> None:
 
     # 4. Over-10-MiB message (-32600) + 5. Broken JSON (-32700) + 7. Lone surrogate + continues
     proc = subprocess.Popen(
-        [str(BRISK_TIME_BIN), "--local-timezone", "UTC"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -251,7 +251,7 @@ def run_edge_tests() -> None:
             else:
                 env[k] = v
         p = subprocess.Popen(
-            [str(BRISK_TIME_BIN)],
+            [str(BLOODY_TOOLS_TIME_BIN)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -379,7 +379,7 @@ def measure_5000_calls(cmd: list[str]) -> tuple[float, float, float, float, str]
 
 def run_perf_bench() -> None:
     print("=== Alternating performance & private memory benchmark ===")
-    cmd_ours = [str(BRISK_TIME_BIN), "--local-timezone", "UTC"]
+    cmd_ours = [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "UTC"]
     cmd_off = [sys.executable, "-X", "utf8", "-m", "mcp_server_time", "--local-timezone", "UTC"]
 
     # Alternating ready time (3 rounds each)
@@ -407,8 +407,8 @@ def run_perf_bench() -> None:
 
 
 def main() -> int:
-    if not BRISK_TIME_BIN.exists():
-        print(f"FAIL: binary not found: {BRISK_TIME_BIN}", file=sys.stderr)
+    if not BLOODY_TOOLS_TIME_BIN.exists():
+        print(f"FAIL: binary not found: {BLOODY_TOOLS_TIME_BIN}", file=sys.stderr)
         return 1
     run_edge_tests()
     run_perf_bench()

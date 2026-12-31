@@ -40,13 +40,13 @@ pub(super) struct Entries {
 
 fn default_dir() -> Result<PathBuf> {
     #[cfg(windows)]
-    let dir = env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Brisk"));
+    let dir = env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Bloody Tools"));
     #[cfg(not(windows))]
     let dir = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".config")))
-        .map(|p| p.join("brisk"));
+        .map(|p| p.join("bloody-tools"));
     dir.filter(|p| p.is_absolute())
         .ok_or_else(|| Error::invalid("Choose an output directory with --out"))
 }
@@ -169,11 +169,11 @@ pub(super) fn path_arg(path: &Path) -> Result<&str> {
 
 pub(crate) fn shell_command() -> Result<String> {
     let exe = env::current_exe()?;
-    if let Ok(found) = super::launch::resolve(Path::new("brisk"))
+    if let Ok(found) = super::launch::resolve(Path::new("bloody-tools"))
         && same_file::is_same_file(&found, &exe).unwrap_or(false)
         && !(cfg!(windows) && found.with_extension("ps1").exists())
     {
-        return Ok("brisk".into());
+        return Ok("bloody-tools".into());
     }
     let prefix = if cfg!(windows) { "& " } else { "" };
     Ok(format!("{prefix}{}", quote(path_arg(&exe)?)))
@@ -250,7 +250,7 @@ impl Entries {
         };
         writeln!(
             w,
-            "\n1. Connect Brisk. Paste the commands for your client {where_to}."
+            "\n1. Connect Bloody Tools. Paste the commands for your client {where_to}."
         )?;
         for warning in &self.warnings {
             writeln!(w, "{warning}")?;
@@ -273,7 +273,7 @@ impl Entries {
         let cmd = shell_command()?;
         writeln!(
             w,
-            "\n2. Restart your client and ask your agent to list the files in this project with Brisk.\nFor Cursor or Claude Desktop, run {cmd} setup --json and copy the \"brisk\" object from the standalone.claude JSON block into your client's list of MCP servers."
+            "\n2. Restart your client and ask your agent to list the files in this project with Bloody Tools.\nFor Cursor or Claude Desktop, run {cmd} setup --json and copy the \"bloody-tools\" object from the standalone.claude JSON block into your client's list of MCP servers."
         )?;
         Ok(())
     }
@@ -315,12 +315,13 @@ pub(super) fn entries(
     let mut codex_remove = None;
     let mut warnings = Vec::new();
     if !inventory.connections.is_empty() {
-        warnings
-            .push("Save a private copy of the existing Brisk entry before replacing it.".into());
+        warnings.push(
+            "Save a private copy of the existing Bloody Tools entry before replacing it.".into(),
+        );
     }
     for (scope, previous, old_env) in &inventory.connections {
         let scope = *scope;
-        let remove = removal(scope, "brisk", "");
+        let remove = removal(scope, "bloody-tools", "");
         let client = match scope {
             Scope::Claude(scope) => {
                 claude_scope = scope;
@@ -351,21 +352,22 @@ pub(super) fn entries(
             warnings.push(format!("In {client}, this {replacement}{count}."));
         }
     }
-    let mut claude = json!({"mcpServers":{"brisk":{"command":command,"args":args}}});
+    let mut claude = json!({"mcpServers":{"bloody-tools":{"command":command,"args":args}}});
     let mut codex = format!(
-        "[mcp_servers.brisk]\ncommand = {}\nargs = {}\nenv_vars = {}",
+        "[mcp_servers.bloody-tools]\ncommand = {}\nargs = {}\nenv_vars = {}",
         json!(command),
         json!(args),
         json!(codex_env.keys().collect::<Vec<_>>())
     );
     if !codex_env.is_empty() {
-        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.brisk.env].\n# Remove those names from env_vars.");
+        codex.push_str("\n# env_vars reads variables from the environment where Codex runs.\n# Copy values from original env tables into [mcp_servers.bloody-tools.env].\n# Remove those names from env_vars.");
     }
     let mut claude_flags = String::new();
     let env_names: Vec<String> = claude_env.keys().chain(codex_env.keys()).cloned().collect();
     for (name, explicit) in claude_env {
         if explicit || env::var_os(&name).is_none() {
-            claude["mcpServers"]["brisk"]["env"][&name] = json!("<copy from the original entry>");
+            claude["mcpServers"]["bloody-tools"]["env"][&name] =
+                json!("<copy from the original entry>");
             claude_flags.push_str(&format!(" -e '{name}=REPLACE_ME'"));
         }
     }
@@ -402,7 +404,9 @@ pub(super) fn entries(
         "Paste the JSON entry from --json. claude.cmd cannot safely quote these paths in PowerShell."
             .to_owned()
     } else {
-        format!("{claude_launcher} mcp add --scope {claude_scope} brisk{claude_flags} -- {launch}")
+        format!(
+            "{claude_launcher} mcp add --scope {claude_scope} bloody-tools{claude_flags} -- {launch}"
+        )
     };
     let codex_command = if codex_launcher.ends_with(".cmd")
         && (unsafe_batch || codex_flags.contains("=$"))
@@ -410,7 +414,7 @@ pub(super) fn entries(
         "Paste the TOML entry from --json. codex.cmd cannot safely quote these paths in PowerShell."
             .to_owned()
     } else {
-        format!("{codex_launcher} mcp add brisk{codex_flags} -- {launch}")
+        format!("{codex_launcher} mcp add bloody-tools{codex_flags} -- {launch}")
     };
     Ok(Entries {
         claude_remove,
@@ -493,9 +497,9 @@ pub(super) fn write(
         .collect::<Vec<_>>()
         .join(", ");
     let mut steps = vec![
-        "1. Connect Brisk with the entry above for your client.".into(),
+        "1. Connect Bloody Tools with the entry above for your client.".into(),
         format!(
-            "2. Restart your client and test one tool from each server.\n   \"Use {tools} through Brisk. Ask me for any inputs you need.\""
+            "2. Restart your client and test one tool from each server.\n   \"Use {tools} through Bloody Tools. Ask me for any inputs you need.\""
         ),
     ];
     if !originals.is_empty() {
@@ -541,7 +545,7 @@ mod tests {
         for c in ['&', '|', '<', '>', '%', '^', '"', '!', '(', ')'] {
             assert!(batch_unsafe(&format!("a{c}b")), "{c}");
         }
-        assert!(!batch_unsafe(r"C:\Users\me\brisk.exe"));
+        assert!(!batch_unsafe(r"C:\Users\me\bloody-tools.exe"));
         assert!(!batch_unsafe("America/New_York"));
         assert!(batch_unsafe("line\nbreak"));
     }

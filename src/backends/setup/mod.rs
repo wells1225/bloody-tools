@@ -26,16 +26,16 @@ use std::{
     time::Instant,
 };
 
-const GUIDE: &str = "brisk setup [--root DIR] [--from FILE] [--out DIR] [--allow-browser] [--own-tools] [--json]
-brisk setup --inspect NAME [--inspect NAME ...] [--own-tools]
-brisk setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...] [--own-tools]
+const GUIDE: &str = "bloody-tools setup [--root DIR] [--from FILE] [--out DIR] [--allow-browser] [--own-tools] [--json]
+bloody-tools setup --inspect NAME [--inspect NAME ...] [--own-tools]
+bloody-tools setup --pick NAME=TOOL,TOOL [--pick NAME=TOOL ...] [--own-tools]
 
 Use the server name or its listed alias. Inspecting or picking starts the server.
-Without --root, Brisk follows the client project. Use --root DIR to pin it.
+Without --root, Bloody Tools follows the client project. Use --root DIR to pin it.
 Bundled data tools work by default. --allow-browser enables unaudited browsing for trusted pages only.
---own-tools switches matching official Memory, Sequential Thinking, or Time entries to Brisk's included programs.
+--own-tools switches matching official Memory, Sequential Thinking, or Time entries to Bloody Tools' included programs.
 Use --json to list without prompts. Setup never changes client settings.
-To move your servers into Brisk in one step, run brisk switch.";
+To move your servers into Bloody Tools in one step, run bloody-tools switch.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
     if json {
@@ -183,7 +183,7 @@ fn inspect_launch(
                 .collect();
             if !missing.is_empty() {
                 reason.push_str(&format!(
-                    " Missing environment variables may be the cause. Set {} where Brisk runs.",
+                    " Missing environment variables may be the cause. Set {} where Bloody Tools runs.",
                     missing.join(", ")
                 ));
             }
@@ -202,7 +202,7 @@ struct Prepared {
     local_timezone: Option<String>,
 }
 
-/// Resolve whether a selected candidate runs as Brisk's bundled program (with any deferred
+/// Resolve whether a selected candidate runs as Bloody Tools' bundled program (with any deferred
 /// Memory notes plan) or as its original client launch. Nothing is created or copied here.
 #[allow(clippy::too_many_arguments)]
 fn prepare_candidate(
@@ -220,7 +220,7 @@ fn prepare_candidate(
         return Ok(None);
     };
 
-    // Standalone bundled row (B1): already points to Brisk's included binary.
+    // Standalone bundled row (B1): already points to Bloody Tools' included binary.
     if let Some(tool) = candidate.bundled {
         let Some(exe) = resolve_binary(bundled_dir, tool) else {
             return Ok(None);
@@ -373,7 +373,7 @@ fn prepare_candidate(
                         launch,
                         expected_server_name: Some(tool.server_name),
                         notes_plan: None,
-                        // B5: If brisk-time refuses --local-timezone, fall back to official.
+                        // B5: If bloody-tools-time refuses --local-timezone, fall back to official.
                         fallback_launch: matched
                             .local_timezone
                             .as_ref()
@@ -430,15 +430,15 @@ fn show_list(w: &mut impl Write, inventory: &Inventory, ready: &[&Candidate]) ->
         };
         writeln!(
             w,
-            "Your agent keeps {count} running. Brisk can open each one when needed and close it when idle."
+            "Your agent keeps {count} running. Bloody Tools can open each one when needed and close it when idle."
         )?;
     } else if !ready.is_empty() {
         writeln!(
             w,
-            "Brisk works without other servers. You can also turn on these included tools:"
+            "Bloody Tools works without other servers. You can also turn on these included tools:"
         )?;
     } else {
-        writeln!(w, "Brisk works without other servers.")?;
+        writeln!(w, "Bloody Tools works without other servers.")?;
     }
 
     if !ready.is_empty() {
@@ -547,10 +547,13 @@ pub(crate) fn run(
             )?;
             writeln!(
                 w,
-                "Run project and local commands here. Brisk will use this folder in every project."
+                "Run project and local commands here. Bloody Tools will use this folder in every project."
             )?;
         } else {
-            writeln!(w, "Brisk uses the project where your client starts it.")?;
+            writeln!(
+                w,
+                "Bloody Tools uses the project where your client starts it."
+            )?;
         }
     }
     let mut selected = opts.inspect;
@@ -558,10 +561,10 @@ pub(crate) fn run(
     if list && !json && !ready.is_empty() {
         writeln!(
             w,
-            "Choose only servers you trust. Brisk starts them to list their tools."
+            "Choose only servers you trust. Bloody Tools starts them to list their tools."
         )?;
         if interactive {
-            for n in choose::numbers(w, "Which servers should Brisk handle?", ready.len())? {
+            for n in choose::numbers(w, "Which servers should Bloody Tools handle?", ready.len())? {
                 selected.push(ready[n].alias.clone());
             }
         } else {
@@ -639,12 +642,12 @@ pub(crate) fn run(
                             row["reason"] = json!(error.message);
                             None
                         } else {
-                            // B5: brisk-time could not start with --local-timezone; keep official server and probe it.
+                            // B5: bloody-tools-time could not start with --local-timezone; keep official server and probe it.
                             let tz_name = prep.local_timezone.as_deref().unwrap_or_default();
                             let err_reason =
                                 row["reason"].as_str().unwrap_or("unknown error").to_owned();
                             let msg = format!(
-                                "brisk-time could not start with --local-timezone {tz_name} ({err_reason}); keeping the official server."
+                                "bloody-tools-time could not start with --local-timezone {tz_name} ({err_reason}); keeping the official server."
                             );
                             if !json {
                                 writeln!(w, "{msg}")?;
@@ -681,7 +684,7 @@ pub(crate) fn run(
                 if interactive && !inspection.tools.is_empty() {
                     for i in choose::numbers(
                         w,
-                        "Which tools may your agent use through Brisk?",
+                        "Which tools may your agent use through Bloody Tools?",
                         inspection.tools.len(),
                     )? {
                         inspection
@@ -837,7 +840,7 @@ pub(crate) fn run(
     } else {
         writeln!(
             w,
-            "\nTo move your servers into Brisk in one step, run brisk switch."
+            "\nTo move your servers into Bloody Tools in one step, run bloody-tools switch."
         )?;
     }
     Ok(if failed { 2 } else { 0 })

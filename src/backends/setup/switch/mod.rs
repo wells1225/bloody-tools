@@ -1,4 +1,4 @@
-//! `brisk switch` moves tool servers from client settings into Brisk, and back.
+//! `bloody-tools switch` moves tool servers from client settings into Bloody Tools, and back.
 
 mod build;
 mod guard;
@@ -17,17 +17,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const GUIDE: &str = "brisk switch [--keep NAME] [--only claude|codex] [--out DIR] [--yes] [--json]
-brisk switch --undo [--out DIR]
+const GUIDE: &str = "bloody-tools switch [--keep NAME] [--only claude|codex] [--out DIR] [--yes] [--json]
+bloody-tools switch --undo [--out DIR]
 
-Show which tool servers can move into Brisk and which stay, ask once, then move them.
-With no terminal and no --yes, Brisk shows the plan and changes nothing.
-For Claude Code project servers, run brisk --root DIR switch with the folder Claude Code saved.
+Show which tool servers can move into Bloody Tools and which stay, ask once, then move them.
+With no terminal and no --yes, Bloody Tools shows the plan and changes nothing.
+For Claude Code project servers, run bloody-tools --root DIR switch with the folder Claude Code saved.
 --keep NAME leaves that server alone. Repeat it for more servers.
 --only claude or --only codex handles one client only.
 --yes answers yes without asking, for scripts.
 --json prints the plan and result as JSON.
---out DIR keeps Brisk's lists and the private copy there instead of in Brisk's own folder.
+--out DIR keeps Bloody Tools' lists and the private copy there instead of in Bloody Tools' own folder.
 --undo puts the last switch back. It needs no --yes.";
 
 pub(crate) fn help(json: bool, w: &mut impl Write) -> Result<u8> {
@@ -264,8 +264,8 @@ fn add_change(
             .filter(|server| moved.iter().any(|moved| moved.name == server.name))
             .map(|server| (server.name, server.raw))
             .collect(),
-        brisk_before: place.brisk.map(|previous| previous.raw),
-        brisk_after: entry,
+        bloody_tools_before: place.bloody_tools.map(|previous| previous.raw),
+        bloody_tools_after: entry,
     };
     match changes.iter_mut().find(|change| change.file == place.file) {
         Some(change) => change.slots.push(slot),
@@ -361,7 +361,7 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     let selection = places::load(root, &out, opts.only, &opts.keep);
     let places = selection.places;
     let project_hint = selection.project_servers_elsewhere.then_some(
-        "Claude Code saved project servers elsewhere. Run brisk --root DIR switch with the project folder. In Git, try the main checkout.",
+        "Claude Code saved project servers elsewhere. Run bloody-tools --root DIR switch with the project folder. In Git, try the main checkout.",
     );
     if let Some(name) = opts.keep.iter().find(|name| {
         !places
@@ -403,9 +403,9 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     }
     let count: usize = rows.iter().map(|row| row.moves.len()).sum();
     let question: String = match count {
-        1 => "Move this server into Brisk? Brisk starts it in this folder, with its keys,".into(),
+        1 => "Move this server into Bloody Tools? Bloody Tools starts it in this folder, with its keys,".into(),
         _ => format!(
-            "Move these {count} servers into Brisk? Brisk starts each one in this folder, with its keys,"
+            "Move these {count} servers into Bloody Tools? Bloody Tools starts each one in this folder, with its keys,"
         ),
     };
     let question =
@@ -483,7 +483,7 @@ pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write)
     }
     writeln!(w)?;
     for row in &rows {
-        row.print(w, "Moved into Brisk")?;
+        row.print(w, "Moved into Bloody Tools")?;
     }
     let Some(applied) = applied else {
         writeln!(w, "Nothing was changed.")?;

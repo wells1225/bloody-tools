@@ -1,6 +1,6 @@
-/// Unit tests for the folder limit and for the hiding of credentials in brisk-git.
+/// Unit tests for the folder limit and for the hiding of credentials in bloody-tools-git.
 /// Both redaction tables are those of mcp-server-git 2026.12.25 (see NOTICES.txt).
-namespace brisk_git
+namespace bloody_tools_git
 
 priv struct Case {
     given: str,

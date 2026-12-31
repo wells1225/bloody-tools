@@ -1,4 +1,4 @@
-"""Sustained real-call load benchmark: 1,000 real calls (brisk-git) and 200 real calls (official).
+"""Sustained real-call load benchmark: 1,000 real calls (bloody-tools-git) and 200 real calls (official).
 
 Run ALONE (no other heavy build or test work running).
 Exercises all 8 read-only tools in rotation and records whole-process-tree private memory
@@ -17,7 +17,7 @@ from mcp_client import (
     McpStdioClient,
     extract_tool_outcome,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
     resolve_official_cmd,
 )
 from test_perf import (
@@ -54,23 +54,23 @@ def run_real_load(label: str, client: McpStdioClient, repo: Path, count: int) ->
 
 def main() -> int:
     t0 = time.monotonic()
-    brisk_argv = [str(resolve_brisk_git())]
+    bloody_tools_argv = [str(resolve_bloody_tools_git())]
     official_argv = resolve_official_cmd()
 
-    with tempfile.TemporaryDirectory(prefix="brisk_git_load_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_git_load_") as tmp:
         td = Path(tmp)
         env = make_isolated_env(td)
         repo = build_small_repo(td, env)
 
-        brisk = McpStdioClient(brisk_argv, env)
+        bloody_tools = McpStdioClient(bloody_tools_argv, env)
         official = McpStdioClient(official_argv, env)
         try:
-            brisk.initialize()
+            bloody_tools.initialize()
             official.initialize()
-            run_real_load("brisk", brisk, repo, 1000)
+            run_real_load("bloody-tools", bloody_tools, repo, 1000)
             run_real_load("official", official, repo, 200)
         finally:
-            brisk.close()
+            bloody_tools.close()
             official.close()
 
     print(f"LOAD summary: done elapsed={time.monotonic() - t0:.1f}s")

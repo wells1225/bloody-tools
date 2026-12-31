@@ -1,4 +1,4 @@
-Third-party notices for brisk-thinking
+Third-party notices for bloody-tools-thinking
 
 1. Blood standard library and first-party packages (jsonrpc, mcp)
    Source: https://github.com/anomalyco/blood (v0.0.23)
@@ -30,7 +30,7 @@ Third-party notices for brisk-thinking
 
 3. @modelcontextprotocol/server-sequential-thinking (version 2.2.2)
    Source: https://github.com/modelcontextprotocol/servers
-   brisk-thinking is made for Brisk and implements the MCP tool name, title,
+   bloody-tools-thinking is made for Bloody Tools and implements the MCP tool name, title,
    description, input and output schemas, annotations, branch ordering, and
    history cap specified by @modelcontextprotocol/server-sequential-thinking
    2.2.2. The tool description text is copied from the upstream server.

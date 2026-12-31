@@ -1,4 +1,4 @@
-Third-party notices for bfzf, brisk-yaml and brisk-markdown
+Third-party notices for bfzf, bloody-tools-yaml and bloody-tools-markdown
 
 Anomaly supplies bfzf, the Blood standard library and the first-party packages
 in these programs under the MIT License. Copyright (c) 2026 Anomaly.

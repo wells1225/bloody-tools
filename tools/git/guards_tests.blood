@@ -1,5 +1,5 @@
-/// Unit tests for leading-dash flag-injection guards in brisk-git.
-namespace brisk_git
+/// Unit tests for leading-dash flag-injection guards in bloody-tools-git.
+namespace bloody_tools_git
 
 priv fn expect_target_err(target: str, expected: str) {
     let msg: Option<str> = try {

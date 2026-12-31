@@ -1,7 +1,7 @@
 /// Cross-process lock file protocol compatible with @modelcontextprotocol/server-memory 2.2.4.
 /// Uses <file>.lock (exclusive create) and <file>.lock.break (guard) with real PID liveness
 /// checks and 30-second staleness timeout.
-namespace brisk_memory
+namespace bloody_tools_memory
 
 @target(os: "windows")
 pub shareable extern service WinProc {

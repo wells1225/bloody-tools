@@ -1,8 +1,8 @@
-# Brisk 0.1.0 performance and reproduction
+# Bloody Tools 0.1.0 performance and reproduction
 
-This page records the previous release. See [current results](performance.md) for Brisk 0.2.0.
+This page records the previous release. See [current results](performance.md) for Bloody Tools 0.2.0.
 
-Reusing a `brisk rpc` process took a median 0.1228 ms per JSON lookup across 4,500 sequential requests. The 95th percentile was 0.2161 ms. The range was 0.0769 to 0.4738 ms. A one-shot CLI command leaves no background process.
+Reusing a `bloody-tools rpc` process took a median 0.1228 ms per JSON lookup across 4,500 sequential requests. The 95th percentile was 0.2161 ms. The range was 0.0769 to 0.4738 ms. A one-shot CLI command leaves no background process.
 
 ## Test conditions
 
@@ -79,13 +79,13 @@ A separate cgroup v2 check sets a 32 MiB memory limit. It searches a 64 MiB log,
 Use the source tree, build the release and benchmark, and run the harness on the same native host as the executable.
 
 ```sh
-cargo build --release --locked -j 2 --bin brisk --example measure
-./target/release/examples/measure ./target/release/brisk 45
+cargo build --release --locked -j 2 --bin bloody-tools --example measure
+./target/release/examples/measure ./target/release/bloody-tools 45
 ```
 
-On Windows use `.\target\release\examples\measure.exe .\target\release\brisk.exe 45`. Append the absolute paths to Node and GNU grep, in that order, for the reference tasks. The harness creates a temporary fixture and removes it at exit. Allow disk space for the 64 MiB file and the small-file tree.
+On Windows use `.\target\release\examples\measure.exe .\target\release\bloody-tools.exe 45`. Append the absolute paths to Node and GNU grep, in that order, for the reference tasks. The harness creates a temporary fixture and removes it at exit. Allow disk space for the 64 MiB file and the small-file tree.
 
-Set `BRISK_MEASURE_CATALOG` to an indexed catalog to sample both native and indexed MCP startup. Use `BRISK_COMPARE_BIN` to compare another Brisk binary in alternating order. The comparison run skips the MCP matrix. The harness writes JSON lines to stdout. The [recorded run](results/windows-x64.jsonl) contains first calls, trial counts, CPU time, wall time, and peak working set.
+Set `BLOODY_TOOLS_MEASURE_CATALOG` to an indexed catalog to sample both native and indexed MCP startup. Use `BLOODY_TOOLS_COMPARE_BIN` to compare another Bloody Tools binary in alternating order. The comparison run skips the MCP matrix. The harness writes JSON lines to stdout. The [recorded run](results/windows-x64.jsonl) contains first calls, trial counts, CPU time, wall time, and peak working set.
 
 ## Choices supported by experiments
 
@@ -98,4 +98,4 @@ Earlier paired trials informed these changes. They use their own builds and mach
 - Counted malformed rows within each block that contained no literal matches. Eleven trials reduced median time on the mixed log from 255.0 to 6.5 ms. The ranges were 216.5 to 264.5 ms and 5.6 to 8.0 ms.
 - Borrowed complete JSON Lines records from the input buffer and compared string filters before allocating values. Seventeen alternating trials reduced the median for the 64 MiB count from 92.7 to 67.7 ms. The ranges were 90.3 to 125.4 ms and 67.0 to 93.7 ms.
 - Processed large ignore files in ordered groups. With three nested files containing 3,000 wildcard rules each, median peak working set fell from 83,824 to 7,868 KiB in nine pairs. Timing ranges overlapped. Large sets of patterns that match anywhere may take longer to process.
-- Tested fully piped hidden Windows launches separately. An earlier build retained a private console host in all seven launches, using a median of 7,472 KiB in that extra process. After releasing only private consoles with three piped handles, none of seven launches retained that process. The tables above measure Brisk itself. Managed Windows children use a separate hidden console while active so ordinary helpers can inherit it. That extra process is outside these native and discovery measurements.
+- Tested fully piped hidden Windows launches separately. An earlier build retained a private console host in all seven launches, using a median of 7,472 KiB in that extra process. After releasing only private consoles with three piped handles, none of seven launches retained that process. The tables above measure Bloody Tools itself. Managed Windows children use a separate hidden console while active so ordinary helpers can inherit it. That extra process is outside these native and discovery measurements.

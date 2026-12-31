@@ -83,10 +83,10 @@ fn trial(
         let (init, _) = request(
             1,
             "initialize",
-            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"brisk-measure","version":"1"}}),
+            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"bloody-tools-measure","version":"1"}}),
         )?;
-        if init["serverInfo"]["name"] != "brisk" {
-            return Err("Expected Brisk".into());
+        if init["serverInfo"]["name"] != "bloody-tools" {
+            return Err("Expected Bloody Tools".into());
         }
         let (list, _) = request(2, "tools/list", json!({}))?;
         let tools = list["tools"].as_array().ok_or("Expected MCP tools")?;
@@ -134,14 +134,14 @@ fn trial(
     let status = child.wait()?;
     run?;
     if !status.success() {
-        return Err(io::Error::other("Brisk did not exit successfully").into());
+        return Err(io::Error::other("Bloody Tools did not exit successfully").into());
     }
     Ok(())
 }
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
-    let usage = "Usage: switches OLD_BRISK OLD_CATALOG NEW_BRISK NEW_CATALOG [PAIRS]";
+    let usage = "Usage: switches OLD_BLOODY OLD_CATALOG NEW_BLOODY NEW_CATALOG [PAIRS]";
     let mut path =
         || -> Result<PathBuf> { Ok(PathBuf::from(args.next().ok_or(usage)?).canonicalize()?) };
     let profiles = [(path()?, path()?), (path()?, path()?)];

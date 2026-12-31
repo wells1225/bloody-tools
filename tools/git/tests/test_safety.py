@@ -1,4 +1,4 @@
-"""Safety tests for brisk-git: `--repository`, hidden credentials, the climb limit and `git_remote`.
+"""Safety tests for bloody-tools-git: `--repository`, hidden credentials, the climb limit and `git_remote`.
 
 Every answer that can be compared is compared with the real mcp-server-git 2026.12.25, named by
 `OFFICIAL_GIT_PYTHON`; without it, or with another version, nothing runs. Many cases are ports of
@@ -33,7 +33,7 @@ from mcp_client import (
     extract_tool_outcome,
     git_run,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
 )
 
 WINDOWS = os.name == "nt"
@@ -90,34 +90,34 @@ class Server(McpStdioClient):
 
 
 class Pair:
-    """brisk-git and the official server, started the same way."""
+    """bloody-tools-git and the official server, started the same way."""
 
     def __init__(self, box: "Box", *argv: Any, cwd: Path | None = None, **env: str) -> None:
         full = {**box.env, **env}
         args = [str(a) for a in argv]
         self.box = box
-        self.brisk = Server([str(BRISK), *args], full, cwd)
+        self.bloody_tools = Server([str(BLOODY_TOOLS), *args], full, cwd)
         self.official = Server([OFFICIAL, "-X", "utf8", "-m", "mcp_server_git", *args], full, cwd)
 
     def __enter__(self) -> "Pair":
         return self
 
     def __exit__(self, kind: Any, *_: Any) -> None:
-        for server in (self.brisk, self.official):
+        for server in (self.bloody_tools, self.official):
             if kind is None:
                 server.end()
             else:
                 server.proc.kill()
                 server.close()
         if kind is None:
-            seen = self.brisk.seen.decode("utf-8", "replace").replace("\\\\", "\\").replace("\\localhost\\C$", "C:")
-            assert_no_host_privacy_leak(seen, self.box.td, "brisk")
+            seen = self.bloody_tools.seen.decode("utf-8", "replace").replace("\\\\", "\\").replace("\\localhost\\C$", "C:")
+            assert_no_host_privacy_leak(seen, self.box.td, "bloody-tools")
 
     def same(self, tool: str, repo_path: Any, **arguments: Any) -> tuple[str, str]:
         """Ask both; the answers must be the same. Returns the answer."""
-        b = self.brisk.ask(tool, repo_path, **arguments)
+        b = self.bloody_tools.ask(tool, repo_path, **arguments)
         o = self.official.ask(tool, repo_path, **arguments)
-        assert b == o, f"{tool} {repo_path} {arguments}:\n  brisk    {b!r}\n  official {o!r}"
+        assert b == o, f"{tool} {repo_path} {arguments}:\n  bloody-tools    {b!r}\n  official {o!r}"
         return b
 
 
@@ -188,7 +188,7 @@ def spellings(path: Path) -> dict[str, str]:
 
 def start_refused(box: Box, *argv: Any, cwd: Path | None = None) -> str:
     res = subprocess.run(
-        [str(BRISK), *map(str, argv)], env=box.env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=20
+        [str(BLOODY_TOOLS), *map(str, argv)], env=box.env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=20
     )
     err = res.stderr.decode()
     assert res.returncode == 1 and res.stdout == b"", f"{argv}: exit {res.returncode}, {res.stdout!r}"
@@ -279,7 +279,7 @@ def test_start_finds_the_root(box: Box) -> None:
     ]
     starts += [(["--repository", s], None, root) for s in spellings(root).values()]
     for argv, cwd, want in starts:
-        server = Server([str(BRISK), *map(str, argv)], box.env, cwd)
+        server = Server([str(BLOODY_TOOLS), *map(str, argv)], box.env, cwd)
         assert server.ask("git_branch", want, branch_type="local")[0] == "ok", argv
         kind, text = server.ask("git_status", box.td)
         assert kind == "tool_error" and " is outside the allowed repository " in text, (argv, text)
@@ -333,50 +333,50 @@ def test_paths_match_official(box: Box) -> None:
 
         # Inside, but no repository.
         for path in (root / "sub", root / "missing", root / "f.txt"):
-            b, o = pair.brisk.ask("git_status", path), pair.official.ask("git_status", path)
+            b, o = pair.bloody_tools.ask("git_status", path), pair.official.ask("git_status", path)
             assert b[0] == o[0] == "tool_error" and "outside" not in b[1] + o[1], (b, o)
             assert str(path) in b[1] and str(path) in o[1], (b, o)
 
         # What `..` means after a missing part cannot be known: refused on every system.
         for path in (root / "missing" / "..", root / "missing" / ".." / "sub", root / "missing" / ".." / "vendor"):
-            assert pair.brisk.ask("git_status", path) == outside(path, root)
+            assert pair.bloody_tools.ask("git_status", path) == outside(path, root)
 
         # A link to a missing folder inside.
-        b = pair.brisk.ask("git_status", root / "to nothing inside")
+        b = pair.bloody_tools.ask("git_status", root / "to nothing inside")
         assert b == ("tool_error", f"Repository path does not exist: {root / 'gone'}"), b
 
         # The path after the link and `..` must be the path that was checked.
         for path in (root / "escape" / ".." / "x", root / "escape" / ".." / "other"):
-            for server in (pair.brisk, pair.official):
+            for server in (pair.bloody_tools, pair.official):
                 kind, text = server.ask("git_show", f"{path}", **show)
                 assert kind == "tool_error" and OTHER_TEXT not in text, (path, text)
         # The official server says "Invalid path" here, which tells that the path is there.
-        assert pair.brisk.ask("git_status", root / "loop") == outside(root / "loop", root)
+        assert pair.bloody_tools.ask("git_status", root / "loop") == outside(root / "loop", root)
         assert pair.official.ask("git_status", root / "loop") == ("tool_error", f"Invalid path: {root / 'loop'}")
 
         # The one check covers each tool and comes before every other answer.
         for tool, arguments in TOOLS.items():
             for path in (other, td / "missing"):
                 assert pair.same(tool, path, **arguments) == outside(path, root)
-        assert pair.brisk.ask("git_show", other, revision="-x") == outside(other, root)
+        assert pair.bloody_tools.ask("git_show", other, revision="-x") == outside(other, root)
 
         # Only Windows refuses `:` in a name. Elsewhere this is a missing path inside the root, whose
         # `:` git would read as a list separator. The credential is hidden in both refusals.
         shown = f"https://{HIDDEN}@host/r"
         listed = ("tool_error", f"Repository path '{shown}' cannot be used with --repository: {LISTED}")
-        b = pair.brisk.ask("git_status", f"https://u:{SECRET}@host/r")
+        b = pair.bloody_tools.ask("git_status", f"https://u:{SECRET}@host/r")
         assert b == (outside(shown, root) if WINDOWS else listed), b
 
         if WINDOWS:
             # Windows opens these under another name than the one that would be compared.
             for path in (f"\\\\?\\{root}", f"\\\\.\\{root}", f"{root}.", f"{root} ", f"{root}::$INDEX_ALLOCATION"):
-                assert pair.brisk.ask("git_show", path, **show) == outside(path, root)
+                assert pair.bloody_tools.ask("git_show", path, **show) == outside(path, root)
             own = f"\\\\localhost\\{root.drive[0]}$\\{root.relative_to(root.anchor)}"
             if os.path.isdir(own):
-                assert pair.brisk.ask("git_show", own, **show) == outside(own, root)
+                assert pair.bloody_tools.ask("git_show", own, **show) == outside(own, root)
                 # From a network folder, Windows opens these as network paths. This shows the
                 # refusal; that nothing is asked first is shown by the unit test of `may_ask_about`.
-                server = Server([str(BRISK), "--repository", own], box.env, Path(own))
+                server = Server([str(BLOODY_TOOLS), "--repository", own], box.env, Path(own))
                 # Git may refuse a network folder as not this user's own. The limit does not.
                 kind, text = server.ask("git_show", own, **show)
                 assert (kind, text) == ("ok", ROOT_TEXT) or "dubious ownership" in text, text
@@ -401,7 +401,7 @@ def test_link_then_dotdot(box: Box) -> None:
     box.repo("sub", OTHER_TEXT)
     path = f"{root}{os.sep}link{os.sep}..{os.sep}..{os.sep}sub"
     with Pair(box, "--repository", root) as pair:
-        assert pair.brisk.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        assert pair.bloody_tools.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
         want = outside(path, root) if WINDOWS else ("ok", ROOT_TEXT)
         assert pair.official.ask("git_show", path, revision="HEAD:f.txt") == want
 
@@ -468,10 +468,10 @@ def test_named_git_directories(box: Box) -> None:
         for path in (main / ".git", main / "bare.git", admin / "inside", main / "inside"):
             assert pair.same("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
         # The official server looks for this one's content in the repository above.
-        assert pair.brisk.ask("git_show", main / ".git" / "modules" / "sm", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
+        assert pair.bloody_tools.ask("git_show", main / ".git" / "modules" / "sm", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
         # Not when its worktree is outside. The official server opens that one.
         for tool, arguments in TOOLS.items():
-            assert pair.brisk.ask(tool, admin / "outside", **arguments) == outside(admin / "outside", main)
+            assert pair.bloody_tools.ask(tool, admin / "outside", **arguments) == outside(admin / "outside", main)
         assert pair.official.ask("git_show", admin / "outside", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
     with Pair(box) as pair:
         assert pair.same("git_show", admin / "outside", revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
@@ -513,7 +513,7 @@ def test_tracked_git_directories(box: Box) -> None:
     box.git(box.td, "clone", "-q", str(source), "victim")
     root = box.td / "victim"
 
-    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(root)], box.env)
     for name in names:
         for tool, arguments in TOOLS.items():
             assert server.ask(tool, root / name, **arguments) == outside(root / name, root), (name, tool)
@@ -522,7 +522,7 @@ def test_tracked_git_directories(box: Box) -> None:
     server.end()
     assert b"commit in other" not in server.seen and OTHER_TEXT.strip().encode() not in server.seen
     # Without the limit each of them does lead out, so the refusals above mean something.
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
     for name in leaks:
         assert server.ask("git_show", root / name, revision="HEAD:f.txt") == ("ok", OTHER_TEXT), name
     server.end()
@@ -586,7 +586,7 @@ def test_tracked_gitdir_of_the_start_folder(box: Box) -> None:
     box.git(root, "worktree", "add", "-q", "--detach", str(root / "inside"))
 
     wrong = []
-    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(root)], box.env)
     for name in ("x", "y"):
         for tool, arguments in TOOLS.items():
             answer = server.ask(tool, root / name, **arguments)
@@ -597,7 +597,7 @@ def test_tracked_gitdir_of_the_start_folder(box: Box) -> None:
         assert server.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
     server.end()
     # Without a limit only naming `y` itself looks the name up, as in the official server.
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
     for tool, arguments in TOOLS.items():
         server.ask(tool, root / "x", **arguments)
         if opened := pipe.new():
@@ -652,7 +652,7 @@ class Tracked:
         `other` without a limit, so that the refusals mean something."""
         want = {name: outside(self.root / name, self.root) for name in self.names}
         let_in: list[str] = []
-        server = Server([str(BRISK), "--repository", str(self.root)], self.box.env)
+        server = Server([str(BLOODY_TOOLS), "--repository", str(self.root)], self.box.env)
         for name in self.names:
             calls = [(tool, arguments) for tool, arguments in TOOLS.items()]
             if name in asks:
@@ -663,7 +663,7 @@ class Tracked:
                     break
         assert server.ask("git_show", self.root, revision="HEAD:f.txt") == ("ok", ROOT_TEXT)
         server.end()
-        server = Server([str(BRISK)], self.box.env)
+        server = Server([str(BLOODY_TOOLS)], self.box.env)
         for name, (tool, arguments, shown) in asks.items():
             kind, text = server.ask(tool, self.root / name, **arguments)
             assert kind == "ok" and shown in text, f"{name} does not lead out: {text!r}"
@@ -775,7 +775,7 @@ def test_tracked_settings(box: Box) -> None:
     t.add("not UTF-8", {"config": core.encode() + b"# \xe9\n"})
     t.add("too long", {"config": core + "#" * 1_048_576})
     t.clone()
-    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(t.root)], box.env)
     server.ask("git_status", t.root / "fsmonitor")
     server.end()
     ran_with_limit = Path(ran).exists()
@@ -841,7 +841,7 @@ def test_tracked_root_folder(box: Box) -> None:
     t.add("x", {"HEAD": NO_COMMIT, "commondir": "..\n", "config.worktree": "[core]\n\tworktree = ../sub\n"})
     t.add("y", {"HEAD": NO_COMMIT, "commondir": "..\n"})
     t.clone()
-    server = Server([str(BRISK), "--repository", str(t.root)], t.box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(t.root)], t.box.env)
     for name in t.names:
         for tool, arguments in TOOLS.items():
             if server.ask(tool, t.root / name, **arguments) != outside(t.root / name, t.root):
@@ -850,7 +850,7 @@ def test_tracked_root_folder(box: Box) -> None:
     if Path(ran).exists():
         failures.append("settings: a program ran")
         Path(ran).unlink()
-    server = Server([str(BRISK)], t.box.env)
+    server = Server([str(BLOODY_TOOLS)], t.box.env)
     server.ask("git_status", t.root / "x")
     server.end()
     assert Path(ran).exists(), "the program does not run without a limit: the test proves nothing"
@@ -904,7 +904,7 @@ def test_tracked_folder_shares_a_submodule(box: Box) -> None:
     box.git(t.root / "sm", "config", "extensions.worktreeConfig", "true")
     assert "worktree = " in (module / "config").read_text(), "the submodule names no work tree: the test proves nothing"
     t.check({"a/b/x": ("git_diff_unstaged", {}, "+not committed")})
-    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(t.root)], box.env)
     for path in (module, t.root / "sm"):
         assert server.ask("git_show", path, revision="HEAD:f.txt") == ("ok", ROOT_TEXT), path
         assert server.ask("git_status", path)[0] == "ok", path
@@ -925,11 +925,11 @@ def test_worktree_inside_dot_git(box: Box) -> None:
     t.clone()
     checkout = t.root / ".git" / "checkouts" / "w"
     box.git(t.root, "worktree", "add", "-q", "--detach", str(checkout))
-    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(t.root)], box.env)
     let_in = [tool for tool, arguments in TOOLS.items() if server.ask(tool, checkout / "y", **arguments) != outside(checkout / "y", t.root)]
     server.end()
     ran_with_limit = Path(ran).exists()
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
     server.ask("git_status", checkout / "y")
     server.end()
     assert Path(ran).exists(), "the program does not run without a limit: the test proves nothing"
@@ -977,7 +977,7 @@ def test_tracked_files_that_take_long_to_read(box: Box) -> None:
     for name, files in nested.items():
         t.add(name, files)
     t.clone()
-    server = Server([str(BRISK), "--repository", str(t.root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(t.root)], box.env)
     wrong = []
     for name in names:
         times = []
@@ -1022,32 +1022,32 @@ def test_untracked_git_directories(box: Box) -> None:
         for more in (b"[diff]\n\texternal = x\n", b"[core]\n\tworktree = ../../root\n", b'[alias]\n\tx = "!a \\\\ b" # c\n'):
             (dot_git / "config").write_bytes(config + more)
             for path in (dot_git, root / ".GIT") if WINDOWS else (dot_git,):
-                assert pair.brisk.ask("git_show", path, **show) == ("ok", ROOT_TEXT), (path, more)
+                assert pair.bloody_tools.ask("git_show", path, **show) == ("ok", ROOT_TEXT), (path, more)
         # Those that lead git out, when the call names `.git` itself. By way of the repository
         # they are git's business.
         (box.td / "outside.cfg").write_text("")
         alternates = dot_git / "objects" / "info" / "alternates"
         for more in (b"[core]\n\tworktree = ../../other\n", b"[include]\n\tpath = ../../outside.cfg\n"):
             (dot_git / "config").write_bytes(config + more)
-            assert pair.brisk.ask("git_show", dot_git, **show) == outside(dot_git, root), more
+            assert pair.bloody_tools.ask("git_show", dot_git, **show) == outside(dot_git, root), more
             assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
         (dot_git / "config").write_bytes(config)
         alternates.write_text((other / ".git" / "objects").as_posix() + "\n")
         for path in (dot_git, root / "shared.git"):
-            assert pair.brisk.ask("git_show", path, **show) == outside(path, root)
+            assert pair.bloody_tools.ask("git_show", path, **show) == outside(path, root)
         assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
         alternates.unlink()
         for part, is_dir in (("objects", True), ("refs", True), ("config", False)):
             (dot_git / part).rename(box.td / part)
             (dot_git / part).symlink_to(box.td / part, target_is_directory=is_dir)
-            assert pair.brisk.ask("git_show", dot_git, **show) == outside(dot_git, root), part
+            assert pair.bloody_tools.ask("git_show", dot_git, **show) == outside(dot_git, root), part
             assert pair.same("git_show", root, **show) == ("ok", ROOT_TEXT)
             (dot_git / part).rmdir() if WINDOWS and is_dir else (dot_git / part).unlink()
             (box.td / part).rename(dot_git / part)
         assert pair.same("git_show", dot_git, **show) == ("ok", ROOT_TEXT)
         if WINDOWS:
             junction(bare / "refs" / "junction", root / "wt")
-            assert pair.brisk.ask("git_show", bare, **show) == outside(bare, root)
+            assert pair.bloody_tools.ask("git_show", bare, **show) == outside(bare, root)
     # A bare root itself may borrow from anywhere, also when a worktree of it is named.
     borrowing = box.td / "borrowing.git"
     box.git(box.td, "clone", "-q", "--bare", "--shared", str(other), str(borrowing))
@@ -1064,7 +1064,7 @@ def test_untracked_git_directories(box: Box) -> None:
 def test_git_stays_in_the_named_folder(box: Box) -> None:
     outer = box.repo("outer folder", OTHER_TEXT)
     inner = box.repo("outer folder/inner folder")
-    # brisk-git accepts this HEAD and git does not, so git would go on to the repository above.
+    # bloody-tools-git accepts this HEAD and git does not, so git would go on to the repository above.
     (inner / ".git" / "HEAD").write_bytes(b"ref:\x0crefs/heads/main\n")
     assert box.git(inner, "show", "HEAD:f.txt") == OTHER_TEXT, "git no longer climbs: the test proves nothing"
     starts: list[tuple[list[Any], dict[str, str]]] = [
@@ -1075,7 +1075,7 @@ def test_git_stays_in_the_named_folder(box: Box) -> None:
         (["--repository", inner], {}),
     ]
     for argv, extra in starts:
-        server = Server([str(BRISK), *map(str, argv)], {**box.env, **extra})
+        server = Server([str(BLOODY_TOOLS), *map(str, argv)], {**box.env, **extra})
         for name, path in spellings(inner).items():
             for tool, arguments in TOOLS.items() if name == "plain" else [("git_show", TOOLS["git_show"])]:
                 kind, text = server.ask(tool, path, **arguments)
@@ -1093,7 +1093,7 @@ def test_parent_that_cannot_be_listed(box: Box) -> None:
     inner = box.repo(f"root/a{os.pathsep}b/inner")
     (inner / ".git" / "HEAD").write_bytes(b"ref:\x0crefs/heads/main\n")
     show = {"revision": "HEAD:f.txt"}
-    server = Server([str(BRISK), "--repository", str(root)], box.env)
+    server = Server([str(BLOODY_TOOLS), "--repository", str(root)], box.env)
     for tool, arguments in TOOLS.items():
         want = f"Repository path '{inner}' cannot be used with --repository: {LISTED}"
         assert server.ask(tool, inner, **arguments) == ("tool_error", want), tool
@@ -1104,7 +1104,7 @@ def test_parent_that_cannot_be_listed(box: Box) -> None:
     assert server.ask("git_show", path, **show) == outside(path, root)
     server.end()
     # Without a limit git climbs here, as docs/git.md says.
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
     assert server.ask("git_show", inner, **show) == ("ok", ROOT_TEXT)
     server.end()
 
@@ -1188,7 +1188,7 @@ def test_errors_hide_credentials(box: Box) -> None:
             config.write_bytes(base)
             for key, value in settings:
                 box.git(clone, "config", *(["--remove-section", key] if value is None else [key, value]))
-            (kb, b), (ko, o) = (x.ask("git_diff", clone, target="HEAD~1") for x in (pair.brisk, pair.official))
+            (kb, b), (ko, o) = (x.ask("git_diff", clone, target="HEAD~1") for x in (pair.bloody_tools, pair.official))
             assert kb == ko == "tool_error", (settings, b, o)
             assert SECRET not in b, (settings, b)
             return b, o
@@ -1197,7 +1197,7 @@ def test_errors_hide_credentials(box: Box) -> None:
             b, o = ask(settings)
             start = "git diff failed (exit 128): "
             assert b.startswith(start) and shown in b, f"{name}: {b!r}"
-            assert SECRET not in o and b[len(start) :].strip() in o, f"{name}:\n  brisk    {b!r}\n  official {o!r}"
+            assert SECRET not in o and b[len(start) :].strip() in o, f"{name}:\n  bloody-tools    {b!r}\n  official {o!r}"
         for name, (leaks, settings) in withheld.items():
             b, o = ask(settings)
             assert b == f"git diff failed (exit 128); {IN_PIECES}", f"{name}: {b!r}"
@@ -1231,11 +1231,11 @@ def test_errors_hide_credentials(box: Box) -> None:
         for start, path, want in ((b"http://", b"/401/r.git", f"http://{HIDDEN}@{at}"), (b"http::", b"/r.git", IN_PIECES)):
             value = start + b"\xff" + s.encode() + b"@" + at.encode() + path
             config.write_bytes(base.replace(b"url = ", b"url = " + value + b" ;"))
-            kind, b = pair.brisk.ask("git_diff", clone, target="HEAD~1")
+            kind, b = pair.bloody_tools.ask("git_diff", clone, target="HEAD~1")
             assert kind == "tool_error" and want in b, b
     host.shutdown()
     host.server_close()
-    assert SECRET.encode() not in pair.brisk.seen
+    assert SECRET.encode() not in pair.bloody_tools.seen
 
 
 def test_trace_switches(box: Box) -> None:
@@ -1245,18 +1245,18 @@ def test_trace_switches(box: Box) -> None:
     with Pair(box, **switches) as pair:
         for address, want in ((f"http::{SECRET}'q@127.0.0.1:1/r.git", IN_PIECES), ("http::x@127.0.0.1:1/r.git", HIDDEN)):
             box.git(clone, "config", "remote.origin.url", address)
-            kind, text = pair.brisk.ask("git_diff", clone, target="HEAD~1")
+            kind, text = pair.bloody_tools.ask("git_diff", clone, target="HEAD~1")
             assert kind == "tool_error" and want in text and "trace" not in text and "child_start" not in text, text
             kind, text = pair.official.ask("git_diff", clone, target="HEAD~1")
             assert "trace: " in text and (want == HIDDEN or SECRET in text), text
-    assert SECRET.encode() not in pair.brisk.seen
+    assert SECRET.encode() not in pair.bloody_tools.seen
 
 
 def test_error_text(box: Box) -> None:
     root = box.repo("root")
     config = root / ".git" / "config"
     base = config.read_bytes()
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
 
     def diff(target: str) -> str:
         kind, text = server.ask("git_diff", root, target=target)
@@ -1362,7 +1362,7 @@ def test_remote_matches_official(box: Box) -> None:
             + b'[remote "v"]\n\tvcs = http\n\turl = %s\n\tpushurl = x%s\n' % (address.encode(), address.encode())
             + b'[remote "w"]\n\turl = git@example.test:c.git\n'
         )
-        kind, listing = pair.brisk.ask("git_remote", root)
+        kind, listing = pair.bloody_tools.ask("git_remote", root)
         assert kind == "ok" and sorted(listing.split("\n")) == [
             f"a\thttps://{HIDDEN}@example.test\thttps://example.test/b (fetch)",
             f"a\thttps://{HIDDEN}@example.test\thttps://example.test/b (push)",
@@ -1381,7 +1381,7 @@ def test_remote_matches_official(box: Box) -> None:
             box.git(root, "config", "remote.o.url", "https://example.test/r.git")
             box.git(root, "config", key, f"https://alice:{s} (fetch)\nrest@example.test/r.git")
             assert pair.same("git_remote", root) == ("tool_error", NEWLINE_REFUSAL)
-    assert SECRET.encode() not in pair.brisk.seen
+    assert SECRET.encode() not in pair.bloody_tools.seen
 
 
 def test_random_texts_match_official(box: Box) -> None:
@@ -1397,11 +1397,11 @@ def test_random_texts_match_official(box: Box) -> None:
         [OFFICIAL, "-X", "utf8", "-c", script], input=json.dumps(messages).encode(), env=box.env, capture_output=True, check=True
     )
     root = box.repo("root")
-    server = Server([str(BRISK)], box.env)
+    server = Server([str(BLOODY_TOOLS)], box.env)
     hidden = 0
     for text, want in zip(texts, json.loads(res.stdout), strict=True):
         got = server.ask("git_show", root, revision=f"-{text}")
-        assert got == ("tool_error", want), f"{text!r}:\n  brisk    {got!r}\n  official {want!r}"
+        assert got == ("tool_error", want), f"{text!r}:\n  bloody-tools    {got!r}\n  official {want!r}"
         hidden += HIDDEN in want
     server.end()
     assert hidden > 500, hidden
@@ -1452,5 +1452,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     OFFICIAL = official_python()
-    BRISK = resolve_brisk_git()
+    BLOODY_TOOLS = resolve_bloody_tools_git()
     sys.exit(main())

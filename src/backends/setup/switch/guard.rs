@@ -458,8 +458,8 @@ fn names(server: &str, entry: &str, alias: &str, tools: &[String]) -> Vec<(ToolN
     let made_up = ["tool".to_owned()];
     let tools = if tools.is_empty() { &made_up } else { tools };
     let old = format!("mcp__{}", in_names(server));
-    let brisk = format!("mcp__{}", in_names(entry));
-    let new = format!("{brisk}__{}", in_names(alias));
+    let bloody_tools = format!("mcp__{}", in_names(entry));
+    let new = format!("{bloody_tools}__{}", in_names(alias));
     tools
         .iter()
         .map(|tool| {
@@ -471,7 +471,7 @@ fn names(server: &str, entry: &str, alias: &str, tools: &[String]) -> Vec<(ToolN
                 },
                 ToolName {
                     tool: format!("{new}__{tool}"),
-                    servers: vec![brisk.clone(), new.clone()],
+                    servers: vec![bloody_tools.clone(), new.clone()],
                 },
             )
         })
@@ -704,10 +704,10 @@ fn projects(place: &Place, root: &Path) -> Result<Vec<Project>, String> {
             continue;
         }
         if network_or_device(folder) {
-            return Err("Brisk leaves network and device paths unopened, so it cannot check the rules of a listed project".into());
+            return Err("Bloody Tools leaves network and device paths unopened, so it cannot check the rules of a listed project".into());
         }
         let exists = folder.try_exists().map_err(
-            |_| "Brisk cannot check a listed project folder. It may be offline or unreadable",
+            |_| "Bloody Tools cannot check a listed project folder. It may be offline or unreadable",
         )?;
         if !exists || same_file::is_same_file(root, folder).unwrap_or(false) {
             continue;
@@ -813,7 +813,7 @@ impl Reader<'_> {
         // A link can lead to a device that never ends.
         let opened = regular(&real).map_err(|_| bad())?;
         let bytes = limited(opened, self.dirs.max_bytes).map_err(|error| match error.code {
-            "limit" => format!("the file {file} is too large for Brisk to check"),
+            "limit" => format!("the file {file} is too large for Bloody Tools to check"),
             _ => bad(),
         })?;
         let text = String::from_utf8_lossy(&bytes);
@@ -938,7 +938,7 @@ mod tests {
                 raw: Hidden::new("{}".to_owned()),
                 state: State::Stay(String::new()),
             }],
-            brisk: None,
+            bloody_tools: None,
             blocked: None,
         }
     }
@@ -1007,8 +1007,8 @@ mod tests {
             ("deny", "mcp__*", false),
             ("deny", "Bash(rm:*)", false),
             ("allow", "mcp__github__*", false),
-            ("allow", "mcp__brisk", true),
-            ("allow", "mcp__brisk__*", true),
+            ("allow", "mcp__bloody-tools", true),
+            ("allow", "mcp__bloody-tools__*", true),
         ];
         for (section, rule, expected) in rule_cases {
             let settings = match section {
@@ -1018,7 +1018,7 @@ mod tests {
             };
             write(&temp.path().join("settings.json"), &settings);
             let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
-            let stays = rules.stays("github", "brisk", "github", &tools);
+            let stays = rules.stays("github", "bloody-tools", "github", &tools);
             assert_eq!(stays.is_some(), expected, "{section} {rule}: {stays:?}");
             if section == "allow" && rule == "mcp__github__*" {
                 assert!(rules.asks_again("github", &tools), "asks_again");
@@ -1040,7 +1040,7 @@ mod tests {
             let settings = json!({"hooks": {"PreToolUse": [{"matcher": matcher}]}}).to_string();
             write(&temp.path().join("settings.json"), &settings);
             let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
-            let stays = rules.stays("github", "brisk", "github", &tools);
+            let stays = rules.stays("github", "bloody-tools", "github", &tools);
             assert_eq!(stays.is_some(), expected, "hook {matcher:?}: {stays:?}");
         }
     }
@@ -1052,7 +1052,7 @@ mod tests {
         let tools = vec!["delete_repo".to_owned()];
         for (condition, expected) in [
             ("mcp__git*", true),
-            ("mcp__brisk__*", true),
+            ("mcp__bloody-tools__*", true),
             ("mcp__*__delete_repo", false),
             ("Bash(rm *)", false),
         ] {
@@ -1061,7 +1061,7 @@ mod tests {
             let settings = json!({"hooks": {"PreToolUse": [group]}}).to_string();
             write(&temp.path().join("settings.json"), &settings);
             let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
-            let stays = rules.stays("github", "brisk", "github", &tools);
+            let stays = rules.stays("github", "bloody-tools", "github", &tools);
             assert_eq!(stays.is_some(), expected, "{condition}: {stays:?}");
         }
     }
@@ -1075,7 +1075,7 @@ mod tests {
             ("mcp__git.*", true),
             ("mcp__git", true),
             ("^mcp__(github|gitlab)__delete", true),
-            ("^mcp__brisk__.*", true),
+            ("^mcp__bloody-tools__.*", true),
             ("(?!x)y", true),
             ("github__delete_repo", false),
             ("mcp__.*", false),
@@ -1104,7 +1104,7 @@ mod tests {
                         ..config_dirs(&temp.path().join("config"))
                     };
                     let rules = load(&dirs, Kind::Codex, "", "github", "github").unwrap();
-                    let stays = rules.stays("github", "brisk", "github", &tools);
+                    let stays = rules.stays("github", "bloody-tools", "github", &tools);
                     let case = format!("{folder}/{file} {matcher:?}: {stays:?}");
                     assert_eq!(stays.is_some(), expected, "{case}");
                     assert!(stays.is_none_or(|why| why.contains(file)), "{case}");
@@ -1125,7 +1125,7 @@ mod tests {
                 true,
             ),
             (
-                "hooks:\n  PreToolUse:\n    - matcher: \"mcp__(?!brisk).*\"",
+                "hooks:\n  PreToolUse:\n    - matcher: \"mcp__(?!bloody-tools).*\"",
                 true,
             ),
             (
@@ -1133,17 +1133,20 @@ mod tests {
                 true,
             ),
             ("hooks: {PreToolUse: [{matcher: 'mcp__git.*'}]}", true),
-            ("hooks: {PreToolUse: [{matcher: 'mcp__(?!brisk).*'}]}", true),
+            (
+                "hooks: {PreToolUse: [{matcher: 'mcp__(?!bloody-tools).*'}]}",
+                true,
+            ),
             ("hooks:\n  PreToolUse:\n    - matcher: 'mcp__.* ('", true),
             ("hooks: {PreToolUse: [{matcher: 'mcp__.*'}]}", false),
-            ("allowed-tools: Read, mcp__brisk__*", true),
-            ("tools:\n  - Read\n  - mcp__brisk", true),
+            ("allowed-tools: Read, mcp__bloody-tools__*", true),
+            ("tools:\n  - Read\n  - mcp__bloody-tools", true),
             ("tools: [Read, mcp__git*]", true),
             ("hooks:\n  PreToolUse:\n    - matcher: \"mcp__.*\"", false),
-            ("tools: Read, mcp__brisk__git__status", false),
-            ("description: Uses mcp__brisk__* a lot", false),
+            ("tools: Read, mcp__bloody-tools__git__status", false),
+            ("description: Uses mcp__bloody-tools__* a lot", false),
             (
-                "tools: Read, Bash(git *)\n---\nPrefer mcp__brisk__* here",
+                "tools: Read, Bash(git *)\n---\nPrefer mcp__bloody-tools__* here",
                 false,
             ),
         ] {
@@ -1151,7 +1154,7 @@ mod tests {
             write(&file, &format!("---\nname: deploy\n{lines}\n---\nText\n"));
             let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
             assert_eq!(rules.mentions("github"), None, "{lines}");
-            let stays = rules.stays("github", "brisk", "github", &tools);
+            let stays = rules.stays("github", "bloody-tools", "github", &tools);
             assert_eq!(stays.is_some(), expected, "{lines}: {stays:?}");
             assert!(stays.is_none_or(|why| why.contains("agents/deploy.md")));
         }
@@ -1187,7 +1190,7 @@ mod tests {
                 let rules = load(&dirs, Kind::ClaudeUser, "{}", server, server).unwrap();
                 let stays = rules
                     .mentions(server)
-                    .or_else(|| rules.stays(server, "brisk", server, &tools));
+                    .or_else(|| rules.stays(server, "bloody-tools", server, &tools));
                 assert_eq!(
                     stays.is_some(),
                     blocked == Some(server),
@@ -1217,22 +1220,28 @@ mod tests {
     }
 
     #[test]
-    fn brisk_allow_rules_block_a_move() {
+    fn bloody_tools_allow_rules_block_a_move() {
         let temp = tempfile::tempdir().unwrap();
         let dirs = config_dirs(temp.path());
         let tools = vec!["delete_repo".to_owned()];
-        for rule in ["mcp__brisk", "mcp__brisk*", "mcp__brisk__*"] {
+        for rule in [
+            "mcp__bloody-tools",
+            "mcp__bloody-tools*",
+            "mcp__bloody-tools__*",
+        ] {
             write(
                 &temp.path().join("settings.json"),
                 &json!({"permissions": {"allow": [rule]}}).to_string(),
             );
             let rules = load(&dirs, Kind::ClaudeUser, "{}", "github", "github").unwrap();
             assert!(
-                rules.stays("github", "brisk", "github", &tools).is_some(),
+                rules
+                    .stays("github", "bloody-tools", "github", &tools)
+                    .is_some(),
                 "{rule}"
             );
         }
-        for rule in ["mcp__brisk-project", "mcp__brisk-project__*"] {
+        for rule in ["mcp__bloody-tools-project", "mcp__bloody-tools-project__*"] {
             write(
                 &temp.path().join("settings.json"),
                 &json!({"permissions": {"allow": [rule]}}).to_string(),
@@ -1247,7 +1256,7 @@ mod tests {
             .unwrap();
             assert!(
                 rules
-                    .stays("github", "brisk-project", "github", &tools)
+                    .stays("github", "bloody-tools-project", "github", &tools)
                     .is_some(),
                 "{rule}"
             );
@@ -1273,7 +1282,7 @@ mod tests {
         let tools = vec!["run".to_owned()];
         assert!(
             rules
-                .stays("my server.v2", "brisk", "my-server.v2", &tools)
+                .stays("my server.v2", "bloody-tools", "my-server.v2", &tools)
                 .is_some()
         );
         assert_eq!(
@@ -1388,10 +1397,19 @@ mod tests {
         assert!(rules.mentions("github").is_none());
         assert!(rules.mentions("github-enterprise").is_some());
         let tools = vec!["run".to_owned()];
-        assert!(rules.stays("github", "brisk", "github", &tools).is_none());
         assert!(
             rules
-                .stays("github-enterprise", "brisk", "github-enterprise", &tools)
+                .stays("github", "bloody-tools", "github", &tools)
+                .is_none()
+        );
+        assert!(
+            rules
+                .stays(
+                    "github-enterprise",
+                    "bloody-tools",
+                    "github-enterprise",
+                    &tools
+                )
                 .is_some()
         );
     }

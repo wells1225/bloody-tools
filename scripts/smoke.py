@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 WINDOWS = os.name == "nt"
 UTF8 = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-LATEST = "https://github.com/wells1225/brisk/releases/latest/download"
+LATEST = "https://github.com/wells1225/bloody-tools/releases/latest/download"
 LINES = {
     "install.ps1": f"irm {LATEST}/install.ps1 | iex",
     "install.sh": f"curl -fsSL {LATEST}/install.sh | sh",
@@ -62,7 +62,7 @@ def serve(archive, web):
             assert readme.count(line) == 1, f"README must contain exactly one line: {line}"
             script = archive.with_name(name).read_bytes()
             assert f"{hashlib.sha256(script).hexdigest()}  {name}" in checksums
-            source = b"https://github.com/wells1225/brisk/releases/download/v$version"
+            source = b"https://github.com/wells1225/bloody-tools/releases/download/v$version"
             assert script.count(source) == 1
             (web / name).write_bytes(script.replace(source, url.encode()))
         shutil.copyfile(sums, web / sums.name)
@@ -130,7 +130,7 @@ def commands(output):
 
 def install(archive, shell, work, env):
     home = Path(env["HOME"])
-    exe = home / (f"Brisk/{VERSION}/brisk.exe" if WINDOWS else f".local/share/brisk/{VERSION}/brisk")
+    exe = home / (f"Bloody Tools/{VERSION}/bloody-tools.exe" if WINDOWS else f".local/share/bloody-tools/{VERSION}/bloody-tools")
     previous = exe.parent.parent / "0.5.0"
     previous.mkdir(parents=True)
     (previous / exe.name).write_bytes(b"previous release")
@@ -150,7 +150,7 @@ def install(archive, shell, work, env):
             fail("Windows x64", dict(env, PROCESSOR_ARCHITECTURE="ARM64", PROCESSOR_ARCHITEW6432=""))
         else:
             script = (web / "install.sh").read_text(encoding="utf-8")
-            run(["sh"], work, env, script.rsplit("\ninstall_brisk ", 1)[0])
+            run(["sh"], work, env, script.rsplit("\ninstall_bloody_tools ", 1)[0])
             assert not exe.parent.exists()
         fail("download")
         (web / archive.name).write_bytes(b"wrong archive")
@@ -160,8 +160,8 @@ def install(archive, shell, work, env):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: run([*shell, line], work, env), range(2)))
         assert exe.is_file() and not (exe.parent / VERSION).exists()
-        assert sum(f"Installed Brisk {VERSION}" in r.stdout for r in results) == 1, results
-        output = next(r.stdout for r in results if "Installed Brisk" in r.stdout)
+        assert sum(f"Installed Bloody Tools {VERSION}" in r.stdout for r in results) == 1, results
+        output = next(r.stdout for r in results if "Installed Bloody Tools" in r.stdout)
         print(output, flush=True)
         expected = commands(output)
         for result in results:
@@ -176,21 +176,21 @@ def install(archive, shell, work, env):
         else:
             assert "[y/N]" not in output
             again = terminal_setup(line, work, env, [b"", b""])
-            assert "Which servers should Brisk handle?" in again, again
+            assert "Which servers should Bloody Tools handle?" in again, again
         assert "already installed" in again and commands(again) == expected, again
-        for name in ("bcsv", "bfzf", "brisk-yaml", "brisk-markdown"):
+        for name in ("bcsv", "bfzf", "bloody-tools-yaml", "bloody-tools-markdown"):
             missing = exe.parent / "blood" / (name + exe.suffix)
             saved = home / missing.name
             missing.rename(saved)
             fail(str(exe.parent))
             assert exe.is_file() and not missing.exists()
             saved.rename(missing)
-        # Use a failing stand-in to reach the retry command, then paste it with Brisk restored.
+        # Use a failing stand-in to reach the retry command, then paste it with Bloody Tools restored.
         original = home / exe.name
         exe.rename(original)
         shutil.copy(exe.parent / "blood" / ("bcsv" + exe.suffix), exe)
         failure = run([*shell, line], work, env).stdout
-        assert "Brisk is installed" in failure, failure
+        assert "Bloody Tools is installed" in failure, failure
         original.replace(exe)
         retry = failure.splitlines()[-1]
         assert commands(run([*shell, retry], work, env).stdout) == expected
@@ -205,13 +205,13 @@ HELLO = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"na
 
 def check_mcp(entry, project, env, browser):
     calls = [
-        ("brisk_csv", {"path": "data.csv", "action": "rows"}),
-        ("brisk_csv", {"path": "data.csv", "action": "filter", "column": "project", "op": "==", "value": "second"}),
-        ("brisk_csv", {"path": "data.csv", "action": "slice", "start": 0, "len": 1}),
-        ("brisk_fuzzy", {"query": "srvcyml", "glob": "*.yaml"}),
-        ("brisk_yaml", {"path": "service.yaml", "pointer": "/server/port"}),
-        ("brisk_markdown", {"path": "guide.md"}),
-        ("brisk_markdown", {"path": "guide.md", "action": "section", "heading": "Setup"}),
+        ("bloody_tools_csv", {"path": "data.csv", "action": "rows"}),
+        ("bloody_tools_csv", {"path": "data.csv", "action": "filter", "column": "project", "op": "==", "value": "second"}),
+        ("bloody_tools_csv", {"path": "data.csv", "action": "slice", "start": 0, "len": 1}),
+        ("bloody_tools_fuzzy", {"query": "srvcyml", "glob": "*.yaml"}),
+        ("bloody_tools_yaml", {"path": "service.yaml", "pointer": "/server/port"}),
+        ("bloody_tools_markdown", {"path": "guide.md"}),
+        ("bloody_tools_markdown", {"path": "guide.md", "action": "section", "heading": "Setup"}),
     ]
     requests = [
         ("initialize", HELLO),
@@ -229,8 +229,8 @@ def check_mcp(entry, project, env, browser):
     hello, listing, *replies = map(json.loads, result.splitlines())
     assert hello["result"]["serverInfo"]["version"] == VERSION
     names = {tool["name"] for tool in listing["result"]["tools"]}
-    assert {"brisk_toml", "brisk_sort", "brisk_array", *(name for name, _ in calls)} <= names
-    assert ("brisk_browse" in names) == browser, names
+    assert {"bloody_tools_toml", "bloody_tools_sort", "bloody_tools_array", *(name for name, _ in calls)} <= names
+    assert ("bloody_tools_browse" in names) == browser, names
     results = [json.loads(r["result"]["content"][0]["text"]) for r in replies]
     assert all(r["ok"] for r in results), results
     rows, filtered, sliced, paths, port, outline, section = [r["data"] for r in results]
@@ -247,7 +247,7 @@ def connect(client, exe, first, second, env, browser, shell, command):
     client_home.mkdir()
     env = dict(env, CLAUDE_CONFIG_DIR=str(client_home), CODEX_HOME=str(client_home))
     run([*shell, command], first, env)
-    entry = registrations(client, client_home)["brisk"]
+    entry = registrations(client, client_home)["bloody-tools"]
     assert Path(entry["command"]).samefile(exe)
     assert not entry.get("cwd") and "--root" not in entry["args"]
     check_mcp(entry, second, env, browser)
@@ -357,16 +357,16 @@ def move_server(client, exe, first, second, env, shell):
         start = lines.index("Claude Code" if client == "claude" else "Codex") + 1
         if replacing:
             assert "replaces the current catalog (1 server)" in output
-            assert " mcp remove " in lines[start] and lines[start].endswith(" brisk")
+            assert " mcp remove " in lines[start] and lines[start].endswith(" bloody-tools")
             run([*shell, lines[start]], first, env)
-            assert "brisk" not in registrations(client, home)
+            assert "bloody-tools" not in registrations(client, home)
             start += 1
         assert "synthetic-value" not in output
         assert " mcp add " in lines[start] and "DEMO_API_KEY=REPLACE_ME" in lines[start]
         run([*shell, lines[start].replace("REPLACE_ME", "synthetic-value")], first, env)
         servers = registrations(client, home)
         assert "offline" in servers
-        entry = servers["brisk"]
+        entry = servers["bloody-tools"]
         assert Path(entry["command"]).samefile(exe)
         assert entry["env"]["DEMO_API_KEY"] == "synthetic-value"
         if not replacing:
@@ -376,8 +376,8 @@ def move_server(client, exe, first, second, env, shell):
             assert original != entry["args"]
             remove, = [line for line in lines if " mcp remove " in line and line.endswith(" offline")]
             run([*shell, remove], first, env)
-            assert set(registrations(client, home)) == {"brisk"}
-    print(f"OK  {client} picked tool in second project, idle exit, live Brisk, replacement and removal")
+            assert set(registrations(client, home)) == {"bloody-tools"}
+    print(f"OK  {client} picked tool in second project, idle exit, live Bloody Tools, replacement and removal")
 
 
 def registrations(client, home):
@@ -388,7 +388,7 @@ def registrations(client, home):
 
 def check_exit(exe, env, shell):
     if WINDOWS:
-        command = ("Get-Process -Name brisk,bcsv,btoml,bsort,bjq,bfzf,brisk-yaml,brisk-markdown,blood-browser "
+        command = ("Get-Process -Name bloody-tools,bcsv,btoml,bsort,bjq,bfzf,bloody-tools-yaml,bloody-tools-markdown,blood-browser "
                    "-ErrorAction SilentlyContinue | ForEach-Object { $_.Path }; exit 0")
         processes = run([*shell, UTF8 + command], exe.parent, env).stdout
     else:
@@ -451,7 +451,7 @@ def main():
 
 
 def smoke(archive, clients, shell):
-    with tempfile.TemporaryDirectory(prefix="brisk-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody-tools-") as tmp:
         base = Path(tmp).resolve()
         home = base / "Ada's $home \u2019"
         first, second = base / "first", base / "second"
@@ -497,7 +497,7 @@ def smoke(archive, clients, shell):
             if not browser:
                 assert shown == printed
             entries = json.loads(run([*setup, "--json"], first, env).stdout)["standalone"]
-            check_mcp(entries["claude"]["mcpServers"]["brisk"], second, env, browser)
+            check_mcp(entries["claude"]["mcpServers"]["bloody-tools"], second, env, browser)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 jobs = [pool.submit(connect, client, exe, first, second, env, browser, shell, shown[client])
                         for client in clients]

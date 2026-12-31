@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brisk-recall"
+name = "bloody-tools-recall"
 version = "0.1.0"
 dependencies = [
  "rusqlite",

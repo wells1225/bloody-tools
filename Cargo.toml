@@ -1,10 +1,11 @@
 [package]
-name = "brisk"
+name = "bloody-tools"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 publish = false
+default-run = "bloody-tools"
 description = "Small workspace tools for agents, over CLI, JSON lines, or MCP"
 
 [dependencies]

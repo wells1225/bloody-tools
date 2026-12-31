@@ -1,12 +1,12 @@
-/// Entrypoint, MCP catalog, argument decoding, stdio framing, and CLI handling for brisk-time.
+/// Entrypoint, MCP catalog, argument decoding, stdio framing, and CLI handling for bloody-tools-time.
 /// Single-threaded, no files written, no locks, no signal handler.
-namespace brisk_time
+namespace bloody_tools_time
 
-pub const SERVER_NAME: str = "brisk-time"
+pub const SERVER_NAME: str = "bloody-tools-time"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
 
-priv const USAGE: str = "Usage: brisk-time [--local-timezone NAME] [--transport stdio] [--version]"
+priv const USAGE: str = "Usage: bloody-tools-time [--local-timezone NAME] [--transport stdio] [--version]"
 
 priv const TIME_RESULT_OUTPUT_SCHEMA: str = "{\"properties\":{\"timezone\":{\"type\":\"string\"},\"datetime\":{\"type\":\"string\"},\"day_of_week\":{\"type\":\"string\"},\"is_dst\":{\"type\":\"boolean\"}},\"required\":[\"timezone\",\"datetime\",\"day_of_week\",\"is_dst\"],\"title\":\"TimeResult\",\"type\":\"object\"}"
 
@@ -210,12 +210,12 @@ priv fn parse_json_string(b: [u8], mut at: u64) -> str fails { BadArgs } {
             else if esc == 114u8 { out.push_byte(13u8); at = at + 1u64 }
             else if esc == 116u8 { out.push_byte(9u8); at = at + 1u64 }
             else if esc == 117u8 {
-                let .Some(cp) = brisk_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
+                let .Some(cp) = bloody_tools_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
                     fail BadArgs { message: "Invalid unicode escape in JSON string" }
                 }
                 at = at + 5u64
                 if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    if brisk_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
+                    if bloody_tools_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
                         if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
                             let full = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
                             push_utf8_cp(mut out, full)
@@ -521,7 +521,7 @@ priv fn validate_transport(val: str) -> Option<str> {
     if val == "stdio" {
         .None
     } else if val == "streamable-http" {
-        .Some("HTTP transport (streamable-http) is not supported by brisk-time; use stdio.")
+        .Some("HTTP transport (streamable-http) is not supported by bloody-tools-time; use stdio.")
     } else if val.trim().is_empty() {
         .Some("--transport needs a value: stdio. ${USAGE}")
     } else {
@@ -585,11 +585,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     let args = std.os.args()
     let local_tz_override = match parse_cli_args(args.view_of()) {
         .Version => {
-            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-time ${COMPAT_OFFICIAL_VERSION})")
+            bloody_tools_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-time ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            return brisk_mcp_stdio.fail_stderr(message, 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run { local_tz_override } => local_tz_override,
     }
@@ -607,7 +607,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
                 move tz_name
             } else {
                 let q = python_repr_str(tz_name)
-                return brisk_mcp_stdio.fail_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name", 1u8)
+                return bloody_tools_mcp_stdio.fail_stderr("Error: invalid --local-timezone ${q}: not a known IANA timezone name", 1u8)
             }
         }
         .None => {
@@ -623,13 +623,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         Option.Some(build_catalog(local_tz)?)
     } catch {
         mcp.Error { message, .. } => {
-            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {
         return 1u8
     }
-    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
+    let .Some(lp) = bloody_tools_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
         return 1u8
     }
 

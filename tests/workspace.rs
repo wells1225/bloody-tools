@@ -159,6 +159,33 @@ fn search_honors_utf8_bytes_crlf_context_and_binary_skips() {
 }
 
 #[test]
+fn grep_distinguishes_clipped_neighbors_from_clipped_hits_and_pages() {
+    let f = Fixture::new();
+    let long = format!("{}π end", "a".repeat(255));
+    let exact = "b".repeat(256);
+    f.file(
+        "log",
+        format!("hit 1\r\n{long}\r\nhit 3\nhit 4\n{exact}\nhit 6\n"),
+    );
+    let res = f.value(&["grep", "hit", "log", "--context", "1"]);
+    assert_eq!(res["truncated"], false);
+    let hits = res["data"].as_array().unwrap();
+    assert_eq!(hits.len(), 4);
+    assert_eq!(hits[0]["after"], json!(["a".repeat(255)]));
+    assert_eq!(hits[1]["before"], hits[0]["after"]);
+    for hit in &hits[..2] {
+        assert_eq!(hit["context_clipped"], true);
+        assert!(hit.get("clipped").is_none());
+    }
+    for hit in &hits[2..] {
+        assert!(hit.get("context_clipped").is_none());
+    }
+    assert_eq!(hits[2]["after"], json!([exact]));
+    let row = f.value(&["read", "log", "--start", "2", "--end", "2"]);
+    assert_eq!(row["data"]["text"], format!("{long}\r\n"));
+}
+
+#[test]
 fn read_uses_complete_characters_and_continuation_offsets() {
     let f = Fixture::new();
     f.file("one", "字");
@@ -170,22 +197,22 @@ fn read_uses_complete_characters_and_continuation_offsets() {
     let a = f.value(&["read", "lines", "--bytes", "3"]);
     assert_eq!(a["data"]["text"], "α");
     assert_eq!(a["data"]["next_offset"], 2);
+    assert_eq!(a["data"]["eof"], false);
+    assert_eq!(a["data"]["complete"], false);
     assert_eq!(a["truncated"], true);
+    let rest = f.value(&["read", "lines", "--offset", "2"]);
+    assert_eq!(rest["data"]["text"], "β\r\nthree\nfour\n");
+    assert_eq!(rest["data"]["eof"], true);
+    assert_eq!(rest["data"]["complete"], false);
+    assert!(rest["data"].get("next_offset").is_none());
+    let middle = f.value(&["read", "lines", "--start", "2", "--end", "2"]);
+    assert_eq!(middle["truncated"], false);
     assert_eq!(
-        f.value(&["read", "lines", "--offset", "2"])["data"]["text"],
-        "β\r\nthree\nfour\n"
-    );
-    assert_eq!(
-        f.value(&["read", "lines", "--start", "2", "--end", "2"])["data"]["text"],
-        "three\n"
-    );
-    assert_eq!(
-        f.value(&["read", "lines", "--tail", "2"])["data"]["text"],
-        "three\nfour\n"
-    );
-    assert_eq!(
-        f.value(&["read", "lines", "--tail", "1", "--bytes", "4"])["data"]["text"],
-        "our\n"
+        middle["data"],
+        json!({
+            "path":"lines", "start":2, "lines":1, "offset":6, "text":"three\n",
+            "eof":false, "complete":false, "next_offset":12
+        })
     );
     assert_eq!(
         f.value(&["read", "lines", "--tail", "2", "--start", "1"])["ok"],
@@ -200,10 +227,12 @@ fn read_uses_complete_characters_and_continuation_offsets() {
         f.value(&["read", "lines", "--tail", "1"])["data"]["text"],
         "bravo"
     );
-    assert_eq!(
-        f.value(&["read", "lines", "--start", "7"])["data"]["text"],
-        ""
-    );
+    let past = f.value(&["read", "lines", "--start", "7"]);
+    assert_eq!(past["data"]["text"], "");
+    assert_eq!(past["data"]["offset"], 11);
+    assert_eq!(past["data"]["eof"], true);
+    assert_eq!(past["data"]["complete"], false);
+    assert!(past["data"].get("next_offset").is_none());
     assert_eq!(
         f.value(&["count", "lines"])["data"],
         json!({"bytes":11,"words":2,"lines":2})
@@ -214,6 +243,89 @@ fn read_uses_complete_characters_and_continuation_offsets() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     assert_eq!(f.value(&["stat", "empty"])["data"]["bytes"], 0);
+}
+
+#[test]
+fn read_distinguishes_line_and_byte_limits_from_eof() {
+    let f = Fixture::new();
+    f.file("empty", "");
+    f.file("two", "α\r\nb\n");
+    for args in [
+        vec!["read", "empty"],
+        vec!["read", "two", "--end", "2", "--bytes", "6"],
+        vec!["read", "two", "--offset", "0", "--bytes", "6"],
+    ] {
+        let r = f.value(&args);
+        assert_eq!(r["truncated"], false, "{args:?}");
+        assert_eq!(r["data"]["eof"], true, "{args:?}");
+        assert_eq!(r["data"]["complete"], true, "{args:?}");
+        assert!(r["data"].get("next_offset").is_none());
+    }
+    let range = ["read", "two", "--end", "1", "--bytes", "4"];
+    let r = f.value(&range);
+    assert_eq!(r["truncated"], false);
+    assert_eq!(r["data"]["eof"], false);
+    assert_eq!(r["data"]["complete"], false);
+    assert_eq!(r["data"]["next_offset"], 4);
+    let plain = f.run(&range, b"");
+    assert_eq!(plain.stdout, "α\r\n".as_bytes());
+    assert!(plain.stderr.is_empty());
+
+    let prefix = f.value(&["read", "two", "--bytes", "4"]);
+    assert_eq!(prefix["truncated"], true);
+    assert_eq!(prefix["data"], r["data"]);
+
+    f.file("boundary", format!("{}\nb\nc", "a".repeat(65533)));
+    let block = f.value(&["read", "boundary", "--start", "2", "--end", "2"]);
+    assert_eq!(block["data"]["text"], "b\n");
+    assert_eq!(block["data"]["eof"], false);
+    assert_eq!(block["data"]["next_offset"], 65536);
+
+    let piped = f.run(&["--json", "read", "-", "--end", "1"], b"a\nb\n");
+    let value: Value = serde_json::from_slice(&piped.stdout).unwrap();
+    assert_eq!(value["data"]["text"], "a\n");
+    assert!(value["data"].get("eof").is_none());
+    assert!(value["data"].get("complete").is_none());
+    assert!(value["data"].get("next_offset").is_none());
+}
+
+#[test]
+fn tail_reaches_eof_even_when_the_byte_limit_cuts_its_start() {
+    let f = Fixture::new();
+    f.file("lines", "αβ\r\nthree\nfour\n");
+    for (lines, bytes, offset, text, clipped) in [
+        ("3", "17", 0, "αβ\r\nthree\nfour\n", false),
+        ("2", "11", 6, "three\nfour\n", false),
+        ("1", "4", 13, "our\n", true),
+        ("3", "16", 2, "β\r\nthree\nfour\n", true),
+    ] {
+        let r = f.value(&["read", "lines", "--tail", lines, "--bytes", bytes]);
+        assert_eq!(r["truncated"], clipped, "{r}");
+        assert_eq!(r["data"]["text"], text);
+        assert_eq!(r["data"]["offset"], offset);
+        assert_eq!(r["data"]["eof"], true);
+        assert_eq!(r["data"]["complete"], offset == 0);
+        assert!(r["data"].get("next_offset").is_none());
+    }
+}
+
+#[test]
+fn tail_keeps_whole_lines_across_a_multibyte_boundary() {
+    let f = Fixture::new();
+    let prefix = "header\n".repeat(6000);
+    // The last 4096 bytes start inside the two-byte character.
+    let rest = format!("{}\nseal\n", "x".repeat(4089));
+    let suffix = format!("ñ{rest}");
+    f.file("lines", format!("{prefix}{suffix}"));
+    for (bytes, expected, skipped) in [("4097", &suffix, 0), ("4096", &rest, 2)] {
+        let r = f.value(&["read", "lines", "--tail", "2", "--bytes", bytes]);
+        assert_eq!(r["data"]["text"], expected.as_str());
+        assert_eq!(r["data"]["offset"], prefix.len() + skipped);
+        assert_eq!(r["truncated"], skipped > 0);
+        assert_eq!(r["data"]["eof"], true);
+        assert_eq!(r["data"]["complete"], false);
+        assert!(r["data"].get("next_offset").is_none());
+    }
 }
 
 #[test]
@@ -614,12 +726,18 @@ fn sizes_and_processes_use_bounded_rankings() {
     assert_eq!(r["data"], json!([]));
     #[cfg(any(target_os = "linux", windows))]
     {
-        let rows = f.value(&["top", "BRISK", "--limit", "2"]);
+        let rows = f.value(&["top", "BLOODY-TOOLS", "--limit", "2"]);
         let items = rows["data"].as_array().unwrap();
         assert!(!items.is_empty() && items.len() <= 2);
         for p in items {
             assert_eq!(p.as_object().unwrap().len(), 3);
-            assert!(p["name"].as_str().unwrap().to_lowercase().contains("brisk"));
+            assert!(
+                p["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("bloody-tools")
+            );
             assert!(p["pid"].as_u64().unwrap() > 0);
             assert!(p["resident_bytes"].as_u64().is_some());
         }
@@ -856,7 +974,7 @@ fn linux_preserves_files_with_nonportable_attributes() {
     let result = unsafe {
         libc::fsetxattr(
             file.as_raw_fd(),
-            c"user.brisk".as_ptr(),
+            c"user.bloody-tools".as_ptr(),
             b"1".as_ptr().cast(),
             1,
             0,
@@ -1038,7 +1156,7 @@ fn git_uses_checkout_line_endings_but_ignores_unrelated_global_options() {
         output.stdout
     };
     let git = |args: &[&str]| run(std::path::Path::new("git"), args);
-    let brisk = |args: &[&str]| {
+    let bloody_tools = |args: &[&str]| {
         let result: Value = serde_json::from_slice(&run(&support::bin(), args)).unwrap();
         result["data"]["text"].as_str().unwrap().to_owned()
     };
@@ -1050,13 +1168,13 @@ fn git_uses_checkout_line_endings_but_ignores_unrelated_global_options() {
     let diff = ["--json", "git", "diff"];
     let stat = ["--json", "git", "diff", "--stat"];
     let check_normalized = || {
-        let patch = brisk(&diff);
+        let patch = bloody_tools(&diff);
         assert!(patch.contains("--- a/lines.txt"), "{patch}");
         assert!(
             patch.contains(" first\n-second\n+updated\n third\n"),
             "{patch}"
         );
-        let summary = brisk(&stat);
+        let summary = bloody_tools(&stat);
         assert!(
             summary.contains("1 insertion(+), 1 deletion(-)"),
             "{summary}"
@@ -1064,13 +1182,13 @@ fn git_uses_checkout_line_endings_but_ignores_unrelated_global_options() {
     };
     check_normalized();
     settings.file("global", "[core]\n\tautocrlf = false\n");
-    assert!(brisk(&stat).contains("3 insertions(+), 3 deletions(-)"));
+    assert!(bloody_tools(&stat).contains("3 insertions(+), 3 deletions(-)"));
     git(&["config", "core.autocrlf", "input"]);
     check_normalized();
     settings.file("system", "");
     settings.file("global", "");
     git(&["config", "--unset", "core.autocrlf"]);
-    assert!(brisk(&stat).contains("3 insertions(+), 3 deletions(-)"));
+    assert!(bloody_tools(&stat).contains("3 insertions(+), 3 deletions(-)"));
 }
 
 #[test]

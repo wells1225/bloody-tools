@@ -1,7 +1,7 @@
-/// Entrypoint for brisk-memory: stdio MCP knowledge-graph server.
-namespace brisk_memory
+/// Entrypoint for bloody-tools-memory: stdio MCP knowledge-graph server.
+namespace bloody_tools_memory
 
-priv const USAGE: str = "Usage: brisk-memory [--file PATH] [--version]"
+priv const USAGE: str = "Usage: bloody-tools-memory [--file PATH] [--version]"
 
 priv enum CliAction {
     Version,
@@ -51,11 +51,11 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
     let args = std.os.args()
     let cli_file = match parse_cli_args(args.view_of()) {
         .Version => {
-            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-memory ${COMPAT_OFFICIAL_VERSION})")
+            bloody_tools_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with @modelcontextprotocol/server-memory ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
-            return brisk_mcp_stdio.fail_stderr(message, 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr(message, 1u8)
         }
         .Run { cli_file } => cli_file,
     }
@@ -68,7 +68,7 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         },
     }
     if raw_path.trim().is_empty() {
-        return brisk_mcp_stdio.fail_stderr(
+        return bloody_tools_mcp_stdio.fail_stderr(
             "A memory file path is required. Pass --file PATH or set MEMORY_FILE_PATH to the path of the JSONL memory file (in an existing directory).",
             1u8,
         )
@@ -91,19 +91,19 @@ priv fn run_server() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.s
         }
     } catch {
         GraphError { message } => {
-            return brisk_mcp_stdio.fail_stderr("Fatal error starting server: ${message}", 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr("Fatal error starting server: ${message}", 1u8)
         }
     }
 
     try {
         serve_mcp(move store)?
     } catch {
-        mcp.Error { message, .. } => brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8),
+        mcp.Error { message, .. } => bloody_tools_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8),
         std.sys.IoError { kind, .. } => {
             if kind is .BrokenPipe {
                 0u8
             } else {
-                brisk_mcp_stdio.fail_stderr("Transport error: ${kind.message()}", 1u8)
+                bloody_tools_mcp_stdio.fail_stderr("Transport error: ${kind.message()}", 1u8)
             }
         }
     }

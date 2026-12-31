@@ -427,7 +427,7 @@ impl Hits<'_> {
             self.skipped += 1;
             return Ok(true);
         }
-        let mut before: VecDeque<String> = VecDeque::new();
+        let mut before: VecDeque<(String, bool)> = VecDeque::new();
         let mut pending: VecDeque<Value> = VecDeque::new();
         let mut line = vec![];
         let mut num = 0usize;
@@ -461,10 +461,13 @@ impl Hits<'_> {
             if self.context == 0 && found.is_none() {
                 continue;
             }
-            if self.context > 0 {
-                let excerpt = snippet(s, 0, 256);
+            let context = (self.context > 0).then(|| snippet(s, 0, 256));
+            if let Some(excerpt) = context {
                 for hit in pending.iter_mut() {
                     hit["after"].as_array_mut().unwrap().push(excerpt.into());
+                    if excerpt.len() != s.len() {
+                        hit["context_clipped"] = true.into();
+                    }
                 }
                 if pending
                     .front()
@@ -485,18 +488,24 @@ impl Hits<'_> {
                     hit["clipped"] = true.into()
                 }
                 if self.context > 0 {
-                    hit["before"] = json!(before);
+                    hit["before"] = before
+                        .iter()
+                        .map(|(line, _)| Value::from(line.as_str()))
+                        .collect();
+                    if before.iter().any(|(_, clipped)| *clipped) {
+                        hit["context_clipped"] = true.into();
+                    }
                     hit["after"] = json!([]);
                     pending.push_back(hit);
                 } else if !self.page.add(hit)? {
                     return Ok(false);
                 }
             }
-            if self.context > 0 {
+            if let Some(excerpt) = context {
                 if before.len() == self.context {
                     before.pop_front();
                 }
-                before.push_back(snippet(s, 0, 256).to_owned());
+                before.push_back((excerpt.to_owned(), excerpt.len() != s.len()));
             }
         }
         for hit in pending {

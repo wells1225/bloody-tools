@@ -216,7 +216,7 @@ pub(super) fn prepare(
     temp.as_file().sync_all()?;
     let staged = temp.into_temp_path();
     let backup = tempfile::Builder::new()
-        .prefix(".brisk-before-")
+        .prefix(".bloody-tools-before-")
         .tempfile_in(path.parent().expect("staged in the destination directory"))?
         .into_temp_path();
     Ok(move |target: &Path, original| replace(target, staged, backup, original))

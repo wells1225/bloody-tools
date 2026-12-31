@@ -138,13 +138,13 @@ def verify_windows(path, identity):
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     check = """
         $ErrorActionPreference = 'Stop'
-        $s = Get-AuthenticodeSignature -LiteralPath $env:BRISK_SIGNED_FILE
+        $s = Get-AuthenticodeSignature -LiteralPath $env:BLOODY_TOOLS_SIGNED_FILE
         if ($s.Status -eq 'Valid' -and $s.SignatureType -eq 'Authenticode' -and
-            $s.SignerCertificate.Thumbprint -eq $env:BRISK_CERT -and
+            $s.SignerCertificate.Thumbprint -eq $env:BLOODY_TOOLS_CERT -and
             $null -ne $s.TimeStamperCertificate) { 'Valid' }
     """
     env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
-    env.update(BRISK_SIGNED_FILE=str(path), BRISK_CERT=identity)
+    env.update(BLOODY_TOOLS_SIGNED_FILE=str(path), BLOODY_TOOLS_CERT=identity)
     result = run_captured([powershell, "-NoProfile", "-NonInteractive", "-Command", check], env=env)
     if result.stdout.strip() != "Valid":
         raise ValueError(f"Missing or invalid Authenticode signer or timestamp on {path.name}")

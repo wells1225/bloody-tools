@@ -11,8 +11,8 @@ fn track(sandbox: &Sandbox) {
     TRACKED.lock().unwrap().push(sandbox.path("work"));
 }
 
-fn brisk_exe() -> String {
-    env::var("BRISK_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_brisk").into())
+fn bloody_tools_exe() -> String {
+    env::var("BLOODY_TOOLS_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_bloody-tools").into())
 }
 
 fn peer_exe() -> String {
@@ -186,13 +186,13 @@ fn write_previous(
     .unwrap();
     catalog
 }
-fn with_brisk_entry(_sandbox: &Sandbox, catalog: &str, env: Option<Value>) -> Value {
-    let mut entry = json!({"type": "stdio", "command": brisk_exe(),
+fn with_bloody_tools_entry(_sandbox: &Sandbox, catalog: &str, env: Option<Value>) -> Value {
+    let mut entry = json!({"type": "stdio", "command": bloody_tools_exe(),
         "args": ["--catalog", catalog, "mcp"]});
     if let Some(env) = env {
         entry["env"] = env;
     }
-    json!({"mcpServers": {"brisk": entry}})
+    json!({"mcpServers": {"bloody-tools": entry}})
 }
 
 fn server_gets_its_own_key_only() {
@@ -265,7 +265,7 @@ fn same_key_name_two_values() {
     let sandbox = Sandbox::new();
     track(&sandbox);
     let catalog = write_previous(&sandbox, 1, 1, false);
-    let mut settings = with_brisk_entry(
+    let mut settings = with_bloody_tools_entry(
         &sandbox,
         catalog.to_str().unwrap(),
         Some(json!({"API_KEY": "SENTINEL-old"})),
@@ -374,7 +374,7 @@ fn earlier_servers_are_kept_and_not_started() {
         .as_str()
         .unwrap()
         .to_owned();
-    let mut settings = with_brisk_entry(&sandbox, &catalog_path, None);
+    let mut settings = with_bloody_tools_entry(&sandbox, &catalog_path, None);
     settings["mcpServers"]["fresh"] = peer("fresh", &[]);
     write_claude(&sandbox, &settings);
     let (out, report) = switch_yes(&sandbox, &[]);
@@ -402,7 +402,7 @@ fn list_settings_are_kept() {
         list["max_live"] = json!(3);
         fs::write(path, list.to_string()).unwrap();
     }
-    let mut settings = with_brisk_entry(&sandbox, catalog.to_str().unwrap(), None);
+    let mut settings = with_bloody_tools_entry(&sandbox, catalog.to_str().unwrap(), None);
     settings["mcpServers"]["fresh"] = peer("fresh", &[]);
     write_claude(&sandbox, &settings);
     let (out, report) = switch_yes(&sandbox, &[]);
@@ -422,7 +422,7 @@ fn full_list_keeps_the_rest_out() {
     let sandbox = Sandbox::new();
     track(&sandbox);
     let catalog = write_previous(&sandbox, 15, 8, false);
-    let mut settings = with_brisk_entry(&sandbox, catalog.to_str().unwrap(), None);
+    let mut settings = with_bloody_tools_entry(&sandbox, catalog.to_str().unwrap(), None);
     settings["mcpServers"]["big"] = peer("big", &["many"]);
     write_claude(&sandbox, &settings);
     let (out, report) = switch_yes(&sandbox, &[]);
@@ -430,7 +430,7 @@ fn full_list_keeps_the_rest_out() {
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(
         stayed(user, "big").as_deref(),
-        Some("Brisk's list is full"),
+        Some("Bloody Tools' list is full"),
         "{user}"
     );
     assert_eq!(user["catalog"], Value::Null, "{user}");
@@ -439,7 +439,7 @@ fn full_list_keeps_the_rest_out() {
     let sandbox = Sandbox::new();
     track(&sandbox);
     let catalog = write_previous(&sandbox, 16, 1, false);
-    let mut settings = with_brisk_entry(&sandbox, catalog.to_str().unwrap(), None);
+    let mut settings = with_bloody_tools_entry(&sandbox, catalog.to_str().unwrap(), None);
     settings["mcpServers"]["one-more"] = peer("one-more", &[]);
     write_claude(&sandbox, &settings);
     let (out, report) = switch_yes(&sandbox, &[]);
@@ -447,7 +447,7 @@ fn full_list_keeps_the_rest_out() {
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(
         stayed(user, "one-more").as_deref(),
-        Some("Brisk's list is full"),
+        Some("Bloody Tools' list is full"),
         "{user}"
     );
     no_key_in_out(&sandbox);
@@ -495,7 +495,7 @@ fn extras_move_and_bad_names_stay() {
     let sandbox = Sandbox::new();
     track(&sandbox);
     let catalog = write_previous(&sandbox, 1, 1, true);
-    let mut settings = with_brisk_entry(&sandbox, catalog.to_str().unwrap(), None);
+    let mut settings = with_bloody_tools_entry(&sandbox, catalog.to_str().unwrap(), None);
     settings["mcpServers"]["clash"] = peer("clash", &["extras"]);
     write_claude(&sandbox, &settings);
     let (out, report) = switch_yes(&sandbox, &[]);
@@ -510,9 +510,9 @@ fn new_entry_is_tested_first() {
     let sandbox = Sandbox::new();
     track(&sandbox);
     let settings = json!({"mcpServers": {
-        "brisk": {
+        "bloody-tools": {
             "type": "stdio",
-            "command": brisk_exe(),
+            "command": bloody_tools_exe(),
             "args": ["mcp"],
             "env": {"BAD=NAME": "SENTINEL-env"}
         },
@@ -525,7 +525,7 @@ fn new_entry_is_tested_first() {
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(user["failed"], true, "{user}");
     assert_eq!(
-        user["blocked"], "the new Brisk entry did not pass its test",
+        user["blocked"], "the new Bloody Tools entry did not pass its test",
         "{user}"
     );
     assert_eq!(user["catalog"], Value::Null, "{user}");

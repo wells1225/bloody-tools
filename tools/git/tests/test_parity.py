@@ -1,5 +1,5 @@
 """Parity test (hand-made matrix, user configs, targets, number spellings):
-brisk-git vs official mcp-server-git 2026.12.25 on identical temp repos and git.
+bloody-tools-git vs official mcp-server-git 2026.12.25 on identical temp repos and git.
 
 Companion script `test_parity_random.py` runs the seeded randomized suite separately so
 each script stays comfortably under one minute.
@@ -22,7 +22,7 @@ from mcp_client import (
     extract_tool_outcome,
     git_run,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
     resolve_official_cmd,
 )
 
@@ -51,7 +51,7 @@ class ParityTracker:
     def compare(
         self,
         label: str,
-        brisk: McpStdioClient,
+        bloody_tools: McpStdioClient,
         official: McpStdioClient,
         tool: str,
         args: dict[str, Any],
@@ -60,15 +60,15 @@ class ParityTracker:
         expected_sha: str | None = None,
     ) -> None:
         self.total += 1
-        r_b = brisk.call_tool(tool, args)
+        r_b = bloody_tools.call_tool(tool, args)
         r_o = official.call_tool(tool, args)
         kb, tb, sb = extract_tool_outcome(r_b)
         ko, to, so = extract_tool_outcome(r_o)
 
         if isinstance(tb, str):
-            assert_no_host_privacy_leak(tb, self.temp_root, f"{label} brisk text")
+            assert_no_host_privacy_leak(tb, self.temp_root, f"{label} bloody-tools text")
         if sb is not None:
-            assert_no_host_privacy_leak(json.dumps(sb), self.temp_root, f"{label} brisk structured")
+            assert_no_host_privacy_leak(json.dumps(sb), self.temp_root, f"{label} bloody-tools structured")
 
         # Exact verification for each documented expected difference — never a loose catch-all.
         if expected_diff == "iso8859_cafe":
@@ -77,7 +77,7 @@ class ParityTracker:
                 return
             self.unexpected_diffs.append(
                 f"{label}: iso8859_cafe exact check failed: kb={kb} ko={ko}\n"
-                f"  brisk:    {tb[:240]!r}\n  official: {to[:240]!r}"
+                f"  bloody-tools:    {tb[:240]!r}\n  official: {to[:240]!r}"
             )
             return
 
@@ -90,10 +90,10 @@ class ParityTracker:
                 and isinstance(to, str)
                 and to.startswith(f"commit {expected_sha}\n")
             ):
-                self.expected_diffs.append(f"[sha_dirty_show] {label}: brisk exit 128, official showed commit {expected_sha[:7]}")
+                self.expected_diffs.append(f"[sha_dirty_show] {label}: bloody-tools exit 128, official showed commit {expected_sha[:7]}")
                 return
             self.unexpected_diffs.append(
-                f"{label}: sha_dirty_show exact check failed: brisk=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
+                f"{label}: sha_dirty_show exact check failed: bloody-tools=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
             )
             return
 
@@ -105,19 +105,19 @@ class ParityTracker:
                 and ko == "tool_error"
                 and "Blob or Tree named '' not found" in str(to)
             ):
-                self.expected_diffs.append(f"[head_sub_slash_diff] {label}: brisk ok (git diff accepts tree path), official GitPython error")
+                self.expected_diffs.append(f"[head_sub_slash_diff] {label}: bloody-tools ok (git diff accepts tree path), official GitPython error")
                 return
             self.unexpected_diffs.append(
-                f"{label}: head_sub_slash_diff exact check failed: brisk=({kb}, {str(tb)[:120]!r}) official=({ko}, {str(to)[:120]!r})"
+                f"{label}: head_sub_slash_diff exact check failed: bloody-tools=({kb}, {str(tb)[:120]!r}) official=({ko}, {str(to)[:120]!r})"
             )
             return
 
         if expected_diff == "bool_or_overflow_int":
             if kb == "tool_error" and ko == "ok":
-                self.expected_diffs.append(f"[bool_or_overflow_int] {label}: brisk refused ({tb!r}), official accepted")
+                self.expected_diffs.append(f"[bool_or_overflow_int] {label}: bloody-tools refused ({tb!r}), official accepted")
                 return
             self.unexpected_diffs.append(
-                f"{label}: bool_or_overflow_int exact check failed: brisk=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
+                f"{label}: bool_or_overflow_int exact check failed: bloody-tools=({kb}, {tb!r}) official=({ko}, {str(to)[:120]!r})"
             )
             return
 
@@ -130,14 +130,14 @@ class ParityTracker:
                 if pb == po and sb == so and sb == pb:
                     self.exact_ok += 1
                     return
-                detail = f"{label}: diff_summary mismatch\n  brisk:    {sb!r}\n  official: {so!r}"
+                detail = f"{label}: diff_summary mismatch\n  bloody-tools:    {sb!r}\n  official: {so!r}"
             else:
                 if tb == to and sb == so:
                     self.exact_ok += 1
                     return
                 detail = (
                     f"{label}: text mismatch\n"
-                    f"  brisk ({len(tb)}):    {tb[:240]!r}\n"
+                    f"  bloody-tools ({len(tb)}):    {tb[:240]!r}\n"
                     f"  official ({len(to)}): {to[:240]!r}"
                 )
         elif kb == "tool_error" and ko == "tool_error":
@@ -153,7 +153,7 @@ class ParityTracker:
                 if tb == to_body:
                     self.both_err += 1
                     return
-                detail = f"{label}: guard/validation error text mismatch\n  brisk:    {tb!r}\n  official: {to_body!r}"
+                detail = f"{label}: guard/validation error text mismatch\n  bloody-tools:    {tb!r}\n  official: {to_body!r}"
             else:
                 self.both_err += 1
                 return
@@ -162,21 +162,21 @@ class ParityTracker:
             return
         else:
             detail = (
-                f"{label}: outcome mismatch brisk=({kb}, {str(tb)[:160]!r}) "
+                f"{label}: outcome mismatch bloody-tools=({kb}, {str(tb)[:160]!r}) "
                 f"official=({ko}, {str(to)[:160]!r})"
             )
 
         self.unexpected_diffs.append(detail)
 
 
-def check_schema_and_unknown_tool(brisk: McpStdioClient, official: McpStdioClient) -> None:
-    b_tools = brisk.list_tools()
+def check_schema_and_unknown_tool(bloody_tools: McpStdioClient, official: McpStdioClient) -> None:
+    b_tools = bloody_tools.list_tools()
     o_all = official.list_tools()
     o_read = [t for t in o_all if t["name"] in READ_TOOLS]
 
     b_names = [t["name"] for t in b_tools]
     o_names = [t["name"] for t in o_read]
-    assert b_names == READ_TOOLS, f"brisk tool order mismatch: {b_names}"
+    assert b_names == READ_TOOLS, f"bloody-tools tool order mismatch: {b_names}"
     assert b_names == o_names, f"tool order mismatch vs official: {b_names} vs {o_names}"
 
     for bt, ot in zip(b_tools, o_read):
@@ -185,18 +185,18 @@ def check_schema_and_unknown_tool(brisk: McpStdioClient, official: McpStdioClien
             ov = ot.get(field)
             assert bv == ov, (
                 f"Schema mismatch on {bt['name']}.{field}:\n"
-                f"  brisk:    {json.dumps(bv, sort_keys=True)}\n"
+                f"  bloody-tools:    {json.dumps(bv, sort_keys=True)}\n"
                 f"  official: {json.dumps(ov, sort_keys=True)}"
             )
 
     for bad_name in ("git_add", "git_commit", "no_such_tool"):
-        rb = brisk.call_tool(bad_name, {})
+        rb = bloody_tools.call_tool(bad_name, {})
         ro = official.call_tool(bad_name, {})
         if bad_name == "no_such_tool":
-            assert rb.get("error", {}).get("code") == -32602, f"brisk unknown tool not -32602: {rb}"
+            assert rb.get("error", {}).get("code") == -32602, f"bloody-tools unknown tool not -32602: {rb}"
             assert ro.get("error", {}).get("code") == -32602, f"official unknown tool not -32602: {ro}"
         else:
-            assert rb.get("error", {}).get("code") == -32602, f"brisk excluded tool {bad_name} not -32602: {rb}"
+            assert rb.get("error", {}).get("code") == -32602, f"bloody-tools excluded tool {bad_name} not -32602: {rb}"
 
 
 def write_bytes(p: Path, data: bytes) -> None:
@@ -212,7 +212,7 @@ def make_helper_script(td: Path, name: str, body_py: str) -> str:
 
 
 def run_handmade_suite(
-    td: Path, env: dict[str, str], brisk: McpStdioClient, official: McpStdioClient, tr: ParityTracker
+    td: Path, env: dict[str, str], bloody_tools: McpStdioClient, official: McpStdioClient, tr: ParityTracker
 ) -> dict[str, Any]:
     notes: dict[str, Any] = {"symlinks_supported": False, "posix_special_names": os.name != "nt"}
 
@@ -232,7 +232,7 @@ def run_handmade_suite(
         ("git_branch", {"repo_path": str(r_empty), "branch_type": "remote"}),
         ("git_branch", {"repo_path": str(r_empty), "branch_type": "all"}),
     ]:
-        tr.compare(f"unborn:{t}:{a.get('scope', a.get('branch_type', ''))}", brisk, official, t, a)
+        tr.compare(f"unborn:{t}:{a.get('scope', a.get('branch_type', ''))}", bloody_tools, official, t, a)
 
     write_bytes(r_empty / "first.txt", b"hello\n")
     git_run(["add", "first.txt"], r_empty, env)
@@ -241,7 +241,7 @@ def run_handmade_suite(
         ("git_diff_staged", {"repo_path": str(r_empty)}),
         ("git_diff_summary", {"repo_path": str(r_empty), "scope": "staged"}),
     ]:
-        tr.compare(f"unborn_staged:{t}", brisk, official, t, a)
+        tr.compare(f"unborn_staged:{t}", bloody_tools, official, t, a)
 
     # 2. Rich main repository
     r = td / "repo_main"
@@ -449,11 +449,11 @@ def run_handmade_suite(
         ("git_branch", {"repo_path": str(r), "branch_type": "bogus"}),
         ("git_branch", {"repo_path": str(r), "branch_type": "local", "contains": ""}),
     ]:
-        tr.compare(f"main:{t}:{a}", brisk, official, t, a)
+        tr.compare(f"main:{t}:{a}", bloody_tools, official, t, a)
 
     tr.compare(
         "main:git_log:full_with_iso8859_commit",
-        brisk,
+        bloody_tools,
         official,
         "git_log",
         {"repo_path": str(r)},
@@ -462,14 +462,14 @@ def run_handmade_suite(
 
     # Number spellings for context_lines and max_count (Review Point 3 & 7)
     for val in ["3", " 3 ", "3.0", 3.0, 1e2, 3.5, "abc", "", -2**64]:
-        tr.compare(f"num_ctx:{val!r}", brisk, official, "git_diff_unstaged", {"repo_path": str(r), "context_lines": val})
+        tr.compare(f"num_ctx:{val!r}", bloody_tools, official, "git_diff_unstaged", {"repo_path": str(r), "context_lines": val})
         exp_log = "iso8859_cafe" if val == 1e2 else None
-        tr.compare(f"num_log:{val!r}", brisk, official, "git_log", {"repo_path": str(r), "max_count": val}, expected_diff=exp_log)
-    # Booleans and >64-bit integers: brisk-git refuses (Point 3 & 10)
+        tr.compare(f"num_log:{val!r}", bloody_tools, official, "git_log", {"repo_path": str(r), "max_count": val}, expected_diff=exp_log)
+    # Booleans and >64-bit integers: bloody-tools-git refuses (Point 3 & 10)
     for val in [True, False, 2**63, 2**64]:
         tr.compare(
             f"num_ctx_refused:{val!r}",
-            brisk,
+            bloody_tools,
             official,
             "git_diff_unstaged",
             {"repo_path": str(r), "context_lines": val},
@@ -477,7 +477,7 @@ def run_handmade_suite(
         )
     tr.compare(
         "num_log_refused:True",
-        brisk,
+        bloody_tools,
         official,
         "git_log",
         {"repo_path": str(r), "max_count": True},
@@ -485,7 +485,7 @@ def run_handmade_suite(
     )
     # False (0) and 2**63 on max_count are both refused by official too (ge=1 / git) or exact match
     for val in [False, 2**63]:
-        tr.compare(f"num_log_edge:{val!r}", brisk, official, "git_log", {"repo_path": str(r), "max_count": val})
+        tr.compare(f"num_log_edge:{val!r}", bloody_tools, official, "git_log", {"repo_path": str(r), "max_count": val})
 
     # git_show including :/text commit searches (Review Point 2 & 7)
     for rev in [
@@ -504,7 +504,7 @@ def run_handmade_suite(
             sha_arg = c2
         tr.compare(
             f"show:{rev!r}",
-            brisk,
+            bloody_tools,
             official,
             "git_show",
             {"repo_path": str(r), "revision": rev},
@@ -541,7 +541,7 @@ def run_handmade_suite(
         exp = "head_sub_slash_diff" if tgt == "HEAD:sub/" else None
         tr.compare(
             f"diff:{tgt!r}",
-            brisk,
+            bloody_tools,
             official,
             "git_diff",
             {"repo_path": str(r), "target": tgt},
@@ -549,7 +549,7 @@ def run_handmade_suite(
         )
         tr.compare(
             f"diff_summary:{tgt!r}",
-            brisk,
+            bloody_tools,
             official,
             "git_diff_summary",
             {"repo_path": str(r), "scope": "revision", "target": tgt},
@@ -577,7 +577,7 @@ def run_handmade_suite(
             ("git_show", {"revision": "HEAD"}),
             ("git_branch", {"branch_type": "all"}),
         ]:
-            tr.compare(f"{label}:{t}", brisk, official, t, {"repo_path": rp, **extra})
+            tr.compare(f"{label}:{t}", bloody_tools, official, t, {"repo_path": rp, **extra})
 
     # Detached HEAD repo
     r_det = td / "repo_detached"
@@ -589,7 +589,7 @@ def run_handmade_suite(
         ("git_branch", {"branch_type": "all"}),
         ("git_show", {"revision": "HEAD"}),
     ]:
-        tr.compare(f"detached:{t}", brisk, official, t, {"repo_path": str(r_det), **extra})
+        tr.compare(f"detached:{t}", bloody_tools, official, t, {"repo_path": str(r_det), **extra})
 
     # Literal $NAME and ~ paths
     for lit_name in ("$LITERAL_VAR", "~"):
@@ -599,10 +599,10 @@ def run_handmade_suite(
         write_bytes(lit_dir / "x.txt", b"lit\n")
         git_run(["add", "x.txt"], lit_dir, env)
         git_run(["commit", "-m", "literal path"], lit_dir, env)
-        tr.compare(f"literal:{lit_name}:status", brisk, official, "git_status", {"repo_path": str(lit_dir)})
-        tr.compare(f"literal:{lit_name}:log", brisk, official, "git_log", {"repo_path": str(lit_dir)})
-    tr.compare("literal_unexpanded_tilde", brisk, official, "git_status", {"repo_path": "~/no_such_repo"})
-    tr.compare("literal_unexpanded_var", brisk, official, "git_status", {"repo_path": "$HOME"})
+        tr.compare(f"literal:{lit_name}:status", bloody_tools, official, "git_status", {"repo_path": str(lit_dir)})
+        tr.compare(f"literal:{lit_name}:log", bloody_tools, official, "git_log", {"repo_path": str(lit_dir)})
+    tr.compare("literal_unexpanded_tilde", bloody_tools, official, "git_status", {"repo_path": "~/no_such_repo"})
+    tr.compare("literal_unexpanded_var", bloody_tools, official, "git_status", {"repo_path": "$HOME"})
 
     # 3. GIT_DIR set in server's environment
     r2 = td / "repo_other"
@@ -613,7 +613,7 @@ def run_handmade_suite(
     git_run(["commit", "-m", "other repo commit"], r2, env)
     env_gitdir = dict(env)
     env_gitdir["GIT_DIR"] = str(r2 / ".git")
-    b_gd = McpStdioClient([str(resolve_brisk_git())], env_gitdir)
+    b_gd = McpStdioClient([str(resolve_bloody_tools_git())], env_gitdir)
     o_gd = McpStdioClient(resolve_official_cmd(), env_gitdir)
     try:
         b_gd.initialize()
@@ -726,26 +726,26 @@ def run_handmade_suite(
             ("log", "git_log", {"max_count": 3}),
             ("branch", "git_branch", {"branch_type": "local"}),
         ]:
-            tr.compare(f"cfg:{cname}:{label_t}", brisk, official, t, {"repo_path": str(r_cfg), **extra})
+            tr.compare(f"cfg:{cname}:{label_t}", bloody_tools, official, t, {"repo_path": str(r_cfg), **extra})
     gc_path.write_text("", encoding="utf-8")
     return notes
 
 
 def main() -> int:
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="brisk_git_parity_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_git_parity_") as tmp:
         td = Path(tmp)
         env = make_isolated_env(td)
-        brisk = McpStdioClient([str(resolve_brisk_git())], env)
+        bloody_tools = McpStdioClient([str(resolve_bloody_tools_git())], env)
         official = McpStdioClient(resolve_official_cmd(), env)
         try:
-            brisk.initialize()
+            bloody_tools.initialize()
             official.initialize()
-            check_schema_and_unknown_tool(brisk, official)
+            check_schema_and_unknown_tool(bloody_tools, official)
             tr = ParityTracker(td)
-            notes = run_handmade_suite(td, env, brisk, official, tr)
+            notes = run_handmade_suite(td, env, bloody_tools, official, tr)
         finally:
-            brisk.close()
+            bloody_tools.close()
             official.close()
 
         elapsed = time.monotonic() - t0

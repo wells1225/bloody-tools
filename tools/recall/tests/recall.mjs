@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { withServer } from "../../memory/tests/memory_client.mjs";
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-recall-cases-"));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-recall-cases-"));
 const legacy = path.join(dir, "memory.jsonl");
 const args = ["--db", path.join(dir, "test.db"), "--legacy", legacy];
 try {

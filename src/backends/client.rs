@@ -186,7 +186,9 @@ impl Client {
         drop(previous);
         server.verify_bundle()?;
         if same_file::is_same_file(std::env::current_exe()?, &server.command)? {
-            return Err(Error::denied("A backend cannot launch Brisk recursively"));
+            return Err(Error::denied(
+                "A backend cannot launch Bloody Tools recursively",
+            ));
         }
         let mut cmd = Command::new(&server.command);
         cmd.args(&server.args)
@@ -251,7 +253,7 @@ impl Client {
             Duration::from_millis(120)
         };
         let task = std::thread::Builder::new()
-            .name("brisk-mcp".into())
+            .name("bloody-tools-mcp".into())
             .spawn(move || {
                 let mut peer = Peer::new(input, output, server);
                 #[cfg(windows)]

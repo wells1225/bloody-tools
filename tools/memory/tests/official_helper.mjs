@@ -28,7 +28,7 @@ export function ensureOfficialMemory224(explicitPath) {
     assert.equal(actual, OFFICIAL_INDEX_SHA256, `SHA-256 mismatch for ${resolved}: got ${actual}`);
     return resolved;
   }
-  const cacheDir = path.join(os.tmpdir(), `brisk-official-memory-${OFFICIAL_VERSION}`);
+  const cacheDir = path.join(os.tmpdir(), `bloody-tools-official-memory-${OFFICIAL_VERSION}`);
   const pkgRoot = path.join(cacheDir, "node_modules", "@modelcontextprotocol", "server-memory");
   const indexPath = path.join(pkgRoot, "dist", "index.js");
   const pkgJsonPath = path.join(pkgRoot, "package.json");

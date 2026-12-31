@@ -1,6 +1,6 @@
 /// What a git directory named by a call may hold with `--repository`. Such a folder can be ordinary
 /// tracked files, so its links, settings, and object stores are read before any `git` starts.
-namespace brisk_git
+namespace bloody_tools_git
 
 const SMALL_FILE: u64 = 1_048_576u64
 

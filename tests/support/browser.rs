@@ -9,7 +9,11 @@ use std::{
 pub(super) fn peer() {
     #[cfg(windows)]
     assert!(super::hidden_console_with(std::process::id()));
-    for name in ["PATH", "NODE_COMPILE_CACHE", "BRISK_PRIVATE_MARKER_TEST"] {
+    for name in [
+        "PATH",
+        "NODE_COMPILE_CACHE",
+        "BLOODY_TOOLS_PRIVATE_MARKER_TEST",
+    ] {
         assert!(env::var_os(name).is_none(), "{name} leaked");
     }
     let cwd = env::current_dir().unwrap();
@@ -150,7 +154,7 @@ pub(super) fn test() {
     assert_eq!(result["data"]["content"], "a");
     let input=br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brisk_browse","arguments":{"html":"shot","format":"screenshot"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bloody_tools_browse","arguments":{"html":"shot","format":"screenshot"}}}
 "#;
     let reply = frames(&f.run(&["mcp", "--browser", binary], input).stdout);
     let content = &reply[1]["result"]["content"];

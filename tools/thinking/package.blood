@@ -1,10 +1,10 @@
 Package {
-    name: "brisk_thinking"
+    name: "bloody_tools_thinking"
     version: "0.1.0"
-    entry: "brisk_thinking.main"
+    entry: "bloody_tools_thinking.main"
     deps: [
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
-        Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
+        Dep { name: "bloody_tools_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
     ]
 }

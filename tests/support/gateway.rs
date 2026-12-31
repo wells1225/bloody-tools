@@ -128,7 +128,7 @@ pub(super) fn test() {
     assert_eq!(detail["requiresPermissions"], json!([]));
     assert_eq!(detail["via"], action);
     assert!(detail["arguments"].get("toolId").is_none());
-    let found = mcp(&f, false, "brisk_help", json!({"name":action}));
+    let found = mcp(&f, false, "bloody_tools_help", json!({"name":action}));
     let info: Value =
         serde_json::from_str(found[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(info["via"], "gw__tool_call");
