@@ -118,14 +118,14 @@ A plan is a single UTF-8 JSON object (max `128 KiB`, validated by `crate::docume
 
 ### Top-Level Fields
 - `version`: integer `1` (required).
-- `needs`: required array of unique capability strings from the closed effect vocabulary:
+- `needs`: required array of unique capability strings from the closed effect vocabulary (strict 1-to-1 mapping with `catalog::Access` + indexed backends; no implicit capability expansion):
   - `"read"` — native workspace read tools (`ls`, `find`, `du`, `grep`, `read`, `stat`, `count`, `hash`, `diff`, `json`, `jsonl`)
-  - `"blood"` — Blood data utilities (`csv`, `yaml`, `markdown`, `toml`, `sort`, `array`, `fuzzy`); automatically implies workspace read access on their input paths
+  - `"blood"` — Blood data utilities (`csv`, `yaml`, `markdown`, `toml`, `sort`, `array`, `fuzzy`), which read workspace input files and invoke bundled Blood binaries
   - `"write"` — workspace mutation tools (`edit`, `write`); requires `--allow-write`
   - `"git"` — repository inspection (`git`); requires `--allow-git`
   - `"system"` — host metrics (`health`, `top`); requires `--allow-system`
   - `"net"` — network/page tools (`browse`, `scrape`); requires `--allow-browser`/`--browser` or `--firecrawl`
-  - `"backend:<alias>"` — indexed external MCP server `<alias>`; requires `--catalog` with `<alias>` enabled
+  - `"backend:<alias>"` — indexed external MCP server `<alias>` (explicitly opaque; requires `--catalog` with `<alias>` enabled)
   - Empty `[]` is valid for pure plans (`let` / `output` only).
 - `scope`: optional object:
   - `paths`: optional non-empty array of workspace-relative literal paths or globs (e.g. `"art/**"`, `"press.log"`). When present, **every** workspace path read or written by the plan must match at least one pattern in `scope.paths` (in addition to `Workspace::path` containment). Rejects `..`, absolute paths, `.git`, NUL/CRLF, and invalid globs at compile time.
@@ -152,10 +152,18 @@ A plan is a single UTF-8 JSON object (max `128 KiB`, validated by `crate::docume
    - Binds `id` to the array of collected per-iteration values (or last step value if `collect` omitted).
    - **No unbounded `while` loops:** guaranteed termination.
 5. **`parallel`**: `{ "id": "<ident>", "op": "parallel", "steps": [Step...] }`
-   - Fan-out of 1..=16 independent sub-steps executed with bounded concurrency (capped at `min(4, len)` worker threads on read-only native tools, and serialized through `Workspace` for any Blood utility or non-thread-safe boundary — wait: see Section 4 for exact concurrency design!).
-   - **Soundness rule:** Every sub-step inside `parallel` MUST have effect subset `⊆ {Read, Blood}` (no `Write`, no `Git`, no `System`, no `Net`, no `Backend`, and no `exit_if` inside `parallel`) and sub-step IDs must not reference sibling sub-step IDs within the same `parallel` block. All sub-step IDs become visible after the `parallel` barrier in deterministic order.
+   - Fan-out of 1..=16 independent read-only sub-steps.
+   - **Soundness & Concurrency Rule (updated per Astra cross-check):** Every sub-step inside `parallel` MUST have effect subset `⊆ {Read, Blood}` (no `Write`, `Git`, `System`, `Net`, `Backend`, and no `exit_if` inside `parallel`) and sub-step IDs must not reference sibling sub-step IDs within the same `parallel` block. At runtime, native `{Read}` sub-steps run concurrently across at most **2 scoped worker threads** using isolated read-only `Workspace` instances (empty `Backends`, fresh `OnceCell`, no shared `RefCell`), while `{Blood}` sub-steps run **serially on the session thread** (preserving `ws.backends.disconnect_if_exclusive()` safety and lean RAM). All sub-step IDs bind in deterministic declaration order after the barrier.
 6. **`exit_if`**: `{ "id": "<ident>", "op": "exit_if", "cond": <Expr>, "output": <Expr> }`
-   - Pure condition check. If truthy, terminates the plan immediately and returns `output` (enforcing `max_output_bytes`).
+   - Pure strict-boolean condition check (non-boolean `cond` is a runtime type error). If `true`, terminates the plan immediately and returns `output` (enforcing `max_output_bytes`).
+
+### Canonical Step Reply Contract
+Every `call` step binds `id` to one uniform JSON shape:
+- Native tool: `{"ok": true, "data": <reply.data>, "truncated": <bool>, "skipped": <usize>, "next": <usize|null>}`
+- Indexed backend tool: `{"ok": true, "data": <backend_result>, "truncated": false, "skipped": 0, "next": null}` (backend `isError: true` fails the step with `backend_error` and aborts remaining steps).
+- Bindings declared inside an untaken `if` branch evaluate to `null` via `$ref` (and never panic); combine with `$coalesce` for default fallbacks.
+- `cond` in `if`, `exit_if`, and `break_if` requires a strict JSON boolean (`true`/`false`); non-boolean values fail with `type_error`.
+- `$regex_extract` returns the first capture group (if present) or full match string, or `null` when no match occurs. Indexing (`a[i]`) is 0-based and returns `null` when out of bounds.
 
 ### Pure Expression Language (`Expr`)
 JSON literals (`null`, `bool`, `number`, `string`, arrays, plain objects without `$`-prefixed keys) evaluate to themselves. An object with a single `$`-key is an operator (pure, deterministic, bounded, zero I/O):
@@ -198,14 +206,14 @@ Every operation `op` has a static effect set `E(op) ⊆ Effect`:
 Effect ::= Read | Blood | Write | Git | System | Net | Backend(String)
 ```
 
-Tool-to-effect mapping (derived directly from `src/catalog.rs` `Access` — single source of truth!):
+Tool-to-effect mapping (strict 1-to-1 mirror of `src/catalog.rs` `Access` + `Backends` — single source of truth, with `Workspace::check(tool)` invoked authoritatively for every resolved native tool):
 - `Access::Read` -> `{ Read }`
-- `Access::Blood` -> `{ Read, Blood }` (Blood utilities read workspace input files and invoke bundled Blood binaries)
-- `Access::Change` -> `{ Read, Write }`
+- `Access::Blood` -> `{ Blood }` (reads workspace inputs and runs bundled Blood utilities)
+- `Access::Change` -> `{ Write }`
 - `Access::Git` -> `{ Git }`
 - `Access::System` -> `{ System }`
 - `Access::Browser` | `Access::Firecrawl` -> `{ Net }`
-- Indexed backend `alias__tool` -> `{ Backend(alias) }`
+- Indexed backend `alias__tool` -> `{ Backend(alias) }` (explicitly opaque; Bloody Tools does not claim to prove internal effects of external MCP servers)
 
 Composition rules (identical to Blood's `needs` row union):
 - `E(let) = ∅`
@@ -245,33 +253,41 @@ pub fn plan_main(branch_flag: bool) -> str needs { FsRead, BloodData } {
 }
 ```
 
-Bloody Tools executes `blood --json check --db <tmp>/db` with `BLOOD_JOBS=1`, `BLOOD_THREADS=1`, and a 5-second deadline:
+Bloody Tools executes `blood --json check --db <tmp>/db` with `BLOOD_JOBS=1`, `BLOOD_THREADS=1`, and a 5-second deadline in an isolated temporary directory (verifying Blood `0.0.23` compatibility, with deterministic collision-free service identifiers `Backend_<idx>_<sanitized>`):
 - If the plan attempted to invoke `Net.call_net("scrape")` or `FsWrite.call_write("write")` when `plan_main` only holds `needs { FsRead }` (or when the session policy caps `plan_main`'s `needs` row to `session_policy`), **Blood 0.0.23 itself rejects the plan with `service_wiring`**!
-- **Key architectural honesty:** Because `blood --json check` currently costs ~250 ms and ~65 MiB RSS per invocation on Windows 11, it is opt-in via `--plan-blood-check <BLOOD_BIN>` rather than required on every sub-millisecond plan call, and does not force shipping a 47 MiB `blood.exe` inside Bloody Tools' 2 MiB release archive. The native Rust verifier implements the exact same formal ruleset, and integration tests differentially verify that both accept/reject the exact same plans.
+- **Narrow, honest scope of the Blood witness (per Astra cross-check):** `blood --json check` independently verifies **effect-row service wiring** on the generated `.blood` module across all branches and loops. It does **not** prove path confinement, runtime termination, or the correctness of the Rust-to-Blood lowering itself. Differential tests verify that the Rust effect checker and `blood --json check` agree on effect accept/reject verdicts. Because `blood --json check` costs ~250 ms and ~65 MiB RSS per invocation on Windows 11, it is opt-in via `--plan-blood-check <BLOOD_BIN>` rather than required on every sub-millisecond plan call, and does not force shipping a 47 MiB `blood.exe` inside Bloody Tools' 2 MiB release archive.
 
-### 3.3 Path Confinement & Provenance Taint Tracking
+### 3.3 Path Confinement, Static vs Runtime Guarantees & Provenance Taint Tracking
 
-Blood's `needs { FsRead }` proves *effect class*, not *which files*. Our verifier closes that gap statically:
-- Every native workspace tool's path-bearing fields are explicitly tabulated (`PATH_FIELDS`: `path`, `left`, `right`).
-- **Static path literal:** Verified at compile time via a pure lexical version of `Workspace::path` (`verify_static_path`: non-empty, UTF-8, no `..`, no root/drive prefix, no `.git` segment, no `\0`/`\r`/`\n`, no Windows device names/colons/trailing dots or spaces). If `scope.paths` is declared, the normalized relative path MUST match `scope.paths` (`globset::GlobSet`).
-- **Dynamic path expression:** Tracked via a static **Provenance Lattice**:
-  - `Literal(String)` — statically known relative path (checked at compile time)
-  - `ConfinedPath` — produced by `find`, `ls`, `fuzzy`, or `grep[].path` (guaranteed workspace-relative by Bloody Tools)
-  - `Untrusted` — arbitrary file content (`read.data.text`, `json.data`, `jsonl.data`, backend output, etc.)
-  - **Rule:** Dynamic `path` arguments to `Read`/`Blood` tools MUST have provenance `Literal` or `ConfinedPath` (rejecting prompt-injected file-content-to-path smuggling like reading a path out of an untrusted log and opening it!), AND are re-checked at runtime against `scope.paths` + `Workspace::path` (which blocks symlinks, junctions, and Windows reparse-point swaps).
-  - **Rule:** Dynamic `path` arguments to `Write` tools (`edit`, `write`) are **rejected at compile time in v1** (writes require static literal paths verified against `scope.paths` up front).
+We explicitly separate **compile-time static verification** from **runtime enforcement** (static analysis cannot guarantee that a future filesystem read will succeed or that multi-step plans are transactional):
 
-### 3.4 Schema, Scope, Termination & Resource Bounds
+- **Compile-time proved:**
+  - Effect set `inferred ⊆ declared ⊆ session_policy` across all branches and loops.
+  - Lexical path safety for every static path argument (`path`, `left`, `right`): normalized with `/` separators and stripped leading `./`; rejects empty, absolute/drive-rooted, `..`, `.git`, `\0`/`\r`/`\n`, and Windows reserved device names, colons, or trailing dots/spaces.
+  - Default-path and recursive-scope soundness: omitting `path` on directory/search tools (`ls`, `find`, `du`, `grep`, `stat`, `fuzzy`) defaults to `"."`. When `scope.paths` is declared, `"."` is allowed **only** if `scope.paths` permits `"**"` or `"."`, and a directory target `dir` for recursive traversal (`find`, `du`, `grep`, `fuzzy`, `ls` with `depth > 1`) is allowed **only** if `scope.paths` covers `dir/**` (not merely a single file under `dir`). Glob matching uses `globset::GlobBuilder` with `case_insensitive(cfg!(windows))`.
+  - Static **Provenance Lattice** for dynamic path expressions:
+    - `Literal(String)` — statically known relative path (checked at compile time).
+    - `ConfinedPath` — produced by `find`, `ls`, `fuzzy` (`data[*]`), or `grep` (`data[*].path`); preserved through `$first`, `$last`, `$slice`, and `for_each` iteration variables; `$coalesce` takes the join (`Untrusted` if any branch is `Untrusted`); `$concat` yields `Literal` only if all parts are `Literal`, else `Untrusted`.
+    - `Untrusted` — arbitrary file content (`read.data.text`, `json.data`, `jsonl.data`, backend output, etc.).
+    - Dynamic `path` arguments to `Read`/`Blood` tools MUST have provenance `Literal` or `ConfinedPath` (blocking prompt-injected file-content-to-path smuggling). Dynamic `path` arguments to `Write` tools (`edit`, `write`) are **rejected at compile time in v1**.
+- **Runtime enforced:**
+  - Every executed path (static or dynamic) still passes through `Workspace::path` (OS canonicalization, symlink/reparse-point blocking, Windows TOCTOU checks) and `scope.paths` verification.
+  - Execution is non-transactional on I/O errors; a failing step aborts remaining steps and reports the failing step ID.
 
-- **Shared catalog validation:** Every `call` step looks up `catalog::lookup(tool)` (or `ws.backends.has(tool)`). Unknown tools, unknown arguments, missing required arguments, and invalid static field types/ranges are rejected at compile time using `Tool::validate` / `Field::kind`!
-- **Binding scope & hygiene:** Step IDs must be valid identifiers (`[a-zA-Z_][a-zA-Z0-9_]{0,63}`), unique across the plan (no shadowing), and every `$ref` root must be bound earlier in a dominating scope (or current `for_each` item variable).
-- **Termination & Call Budget:**
-  - `worst_case_calls(call) = 1`
-  - `worst_case_calls(let | exit_if) = 0`
-  - `worst_case_calls(if(then, else)) = max(calls(then), calls(else))`
-  - `worst_case_calls(parallel(steps)) = sum(calls(s))`
-  - `worst_case_calls(for_each(max_iters, body)) = max_iters * calls(body)` (checked saturating arithmetic)
-  - Reject at compile time if `worst_case_calls > limits.max_calls` or `> 64`, or if nesting depth `> 4`, or total AST nodes `> 64`.
+### 3.4 Schema, Scope, Termination & Execution Budgets
+
+- **Shared catalog validation:** Every `call` step looks up `catalog::lookup(tool)` (or `ws.backends.has(tool)`) and calls `ws.check(tool)`. Unknown tools, unknown arguments, missing required arguments, and invalid static field types/ranges are rejected at compile time using `Tool::validate` / `Field::kind`, then re-validated after dynamic expression evaluation.
+- **Binding scope & hygiene:** Step IDs must match `[a-zA-Z_][a-zA-Z0-9_]{0,63}`, be unique across the plan (no shadowing), and every `$ref` root must be bound earlier in a dominating scope (or current `for_each` item variable).
+- **Static termination & call bounds:**
+  - `worst_case_calls(call) = 1`; `let | exit_if = 0`; `if = max(then, else)`; `parallel = sum(steps)`; `for_each = max_iters * calls(body)` (saturating).
+  - Reject at compile time if `worst_case_calls > limits.max_calls` (`<= 64`), AST nesting depth `> 4`, total AST steps `> 64`, or `for_each.max_iters > 64`.
+- **Runtime execution budgets (independent of tool call count, per Astra cross-check):**
+  - `MAX_EXPR_OPS = 4_096` total expression evaluations per plan.
+  - `MAX_TOTAL_LOOP_ITERS = 128` cumulative `for_each` iterations per plan.
+  - `MAX_STRING_BYTES = 131_072` (`MAX_TEXT`) per string/concat/join value.
+  - `MAX_COLLECTION_LEN = 1_024` elements per array produced by `$lines`, `$nonblank_lines`, `$filter_eq`, `$pluck`, or `for_each` collection.
+  - `MAX_BINDING_JSON_BYTES = 2 * 1024 * 1024` (`2 MiB`) encoded JSON bytes across stored bindings (tracked as an encoded-JSON budget, distinct from OS process RSS).
+  - Wall-clock `deadline` (`limits.timeout_ms <= 30_000`) checked before every step, loop iteration, and expression op.
 
 ---
 
@@ -283,10 +299,10 @@ Once `verify()` returns a `VerifiedPlan` (guaranteed valid, effect-safe, path-sc
 1. **Emit `PlanManifest` to `PlanHooks::on_compiled(&manifest)`** (pre-warming hook).
 2. **Execute steps** in order using `Workspace` directly via `crate::execute(ws, tool, &args)` (for native tools) and `ws.backends.call(&ws.root, tool, args)` (for indexed backends) — **zero extra process overhead for native tools, zero duplication of `src/workspace.rs` containment!**
 3. **Parallel fan-out (`op: "parallel"`):**
-   - Because `Workspace` holds `OnceCell` and `RefCell<Vec<(String, Client)>>` (`!Sync`), and `parallel` is statically restricted to `{Read, Blood}` (never touching `ws.backends` or `ws.discovery`!), we run pure-read/blood steps either via scoped worker threads (`std::thread::scope`, max `min(4, steps.len())` threads taking immutable `&Path` root + `Permissions` + `&blood::Programs` view) OR serially when `steps.len() <= 1`.
-   - To keep PC RAM lean and match `AGENTS.md` worker discipline, cap parallel plan threads at **2 workers** by default (configurable up to 4).
-   - Results are collected into pre-allocated slots indexed by step position so output binding order is 100% deterministic.
-   - If any sub-step fails, remaining sub-steps finish cleanly and the plan returns a structured error identifying the failing step ID (never panics, never leaks threads).
+   - `parallel` is statically restricted to `{Read, Blood}` (never `Write`, `Git`, `System`, `Net`, `Backend`, or `exit_if`).
+   - Native `{Read}` sub-steps run concurrently on at most **2 scoped worker threads** (`std::thread::scope`), each using an isolated read-only `Workspace` instance (`root` + `permissions`, empty `Backends::default()`, fresh `OnceCell::new()`, empty `blood` map — zero shared mutable state, reusing `src/workspace.rs` containment verbatim).
+   - `{Blood}` sub-steps inside `parallel` run **serially on the session thread** so `ws.backends.disconnect_if_exclusive()` stays single-threaded and tight PC RAM is respected.
+   - Results commit into pre-allocated slots in deterministic declaration order. If any sub-step fails, remaining sub-steps finish cleanly and the plan returns a structured error identifying the failing step ID (never panics, never leaks threads).
 4. **Binding Memory Cap:** Track total encoded bytes across the binding environment; fail cleanly with `limit` if intermediate bindings exceed `2 MiB` (prevents OOM on tight-RAM hosts).
 5. **Compact Output Projection:** Evaluate `plan.output` against the final environment, enforce `encoded_len(&out) <= limits.max_output_bytes`, and return:
    ```json
