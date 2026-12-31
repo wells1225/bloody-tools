@@ -6,6 +6,6 @@
 
 | Date (UTC) | Task / Child | Provider / Model | Input Tokens | Output Tokens | Estimated Cost (USD) | Notes |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| 2026-12-31 | *(none yet)* | — | 0 | 0 | $0.0000 | Track initialized; Astra (`codex/gpt-6.3-astra`) used for design/test cross-checks. |
+| 2026-12-31 | Entire track (Phases 1–3) | *(no Venice DeepSeek calls used)* | 0 | 0 | $0.0000 | Lead ran on Gemini Neon; design cross-check, Phase 2–3 implementation, and independent Phase 3 audit ran on Codex Astra (`codex/gpt-6.3-astra`). |
 
-**Running Venice DeepSeek Total:** `$0.0000` / `$0.60` track soft cap.
+**Final Venice DeepSeek Total:** `$0.0000` / `$0.60` track soft cap.

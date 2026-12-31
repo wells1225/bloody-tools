@@ -1,6 +1,9 @@
+mod output;
 mod replay;
+mod ui;
 
 use crate::{Error, Result, Workspace, backends, change, workspace};
+pub(crate) use output::{help, render};
 pub(crate) use replay::run;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -274,6 +277,28 @@ fn length(path: &Path) -> Result<u64> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Read,
+    Record,
+    Restore,
+    Maintain,
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::invalid("Missing output directory"))?;
+    #[cfg(windows)]
+    let mut temp = tempfile::Builder::new().make_in(parent, change::private_file)?;
+    #[cfg(not(windows))]
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| Error::from(e.error))?;
+    Ok(())
+}
+
 pub(crate) struct Recorder {
     dir: PathBuf,
     _lock: Option<File>,
@@ -296,7 +321,7 @@ impl Drop for Recorder {
 
 impl Recorder {
     pub fn start(ws: &Workspace, dir: &Path, cap: Option<u64>) -> Result<Self> {
-        let mut store = Self::open(ws, dir, true, true, cap)?;
+        let mut store = Self::open(ws, dir, Mode::Record, cap)?;
         let pos = &store.meta.materialized;
         if pos.applied_through_seq < store.meta.branches[&pos.branch].tip_seq {
             let name = store.next_branch();
@@ -312,13 +337,9 @@ impl Recorder {
         Ok(store)
     }
 
-    fn open(
-        ws: &Workspace,
-        dir: &Path,
-        writing: bool,
-        create: bool,
-        cap: Option<u64>,
-    ) -> Result<Self> {
+    fn open(ws: &Workspace, dir: &Path, mode: Mode, cap: Option<u64>) -> Result<Self> {
+        let writing = mode != Mode::Read;
+        let create = mode == Mode::Record;
         if writing && backends::path_in_root(&ws.root, dir)? {
             return Err(Error::denied(
                 "The recording store must be outside the workspace",
@@ -405,12 +426,15 @@ impl Recorder {
             File::create_new(store.branch_path("main"))?;
         }
         if writing && store.dir.join("pending.json").try_exists()? {
+            if mode == Mode::Maintain {
+                return Err(conflict("Workspace recovery pending"));
+            }
             if !ws.permissions.write {
                 return Err(Error::denied("Recovery requires --allow-write"));
             }
             store.recover(ws)?;
         }
-        store.reconcile(writing)?;
+        store.reconcile(matches!(mode, Mode::Record | Mode::Restore))?;
         Ok(store)
     }
 
@@ -477,16 +501,17 @@ impl Recorder {
         Ok(())
     }
 
+    fn registered_branch(&self, name: &str) -> bool {
+        self.meta
+            .branches
+            .keys()
+            .any(|b| b.eq_ignore_ascii_case(name))
+    }
+
     fn next_branch(&self) -> String {
         (1u64..)
             .map(|n| format!("b{n}"))
-            .find(|name| {
-                !self
-                    .meta
-                    .branches
-                    .keys()
-                    .any(|b| b.eq_ignore_ascii_case(name))
-            })
+            .find(|name| !self.registered_branch(name) && !self.branch_path(name).exists())
             .unwrap()
     }
 
@@ -504,13 +529,7 @@ impl Recorder {
             .and_then(|n| n.checked_add(bytes.len() as u64))
             .ok_or_else(incomplete)?;
         self.check_size(size, reserve)?;
-        #[cfg(windows)]
-        let mut temp = tempfile::Builder::new().make_in(&self.dir, change::private_file)?;
-        #[cfg(not(windows))]
-        let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        temp.write_all(bytes)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|e| Error::from(e.error))?;
+        write_private(path, bytes)?;
         self.tracked_store_bytes = size;
         Ok(())
     }

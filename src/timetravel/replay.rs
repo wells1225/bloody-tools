@@ -29,7 +29,10 @@ impl Options {
             };
             match flag.as_str() {
                 "--force" if matches!(command, "rewind" | "retry" | "checkout") => o.force = true,
-                "--branch" if !matches!(command, "checkout" | "branches") && o.branch.is_none() => {
+                "--branch"
+                    if matches!(command, "list" | "show" | "retry" | "rewind")
+                        && o.branch.is_none() =>
+                {
                     o.branch = Some(value()?.clone())
                 }
                 "--name" if retry && o.name.is_none() => o.name = Some(value()?.clone()),
@@ -92,15 +95,31 @@ pub(crate) fn run(ws: &mut Workspace, words: &[String]) -> Result<Value> {
         return Err(Error::invalid("Use replay SUBCOMMAND STORE ..."));
     };
     let command = command.as_str();
-    let writing = match command {
-        "list" | "show" | "branches" => false,
-        "rewind" | "checkout" | "retry" => true,
+    let dir = Path::new(dir);
+    let mode = match command {
+        "ui" => return ui::export(ws, dir, rest),
+        "gc" => return Recorder::open(ws, dir, Mode::Maintain, None)?.gc(rest),
+        "diff" => {
+            let [left, right] = rest else {
+                return Err(Error::invalid("Use replay diff STORE BRANCH_A BRANCH_B"));
+            };
+            return Recorder::open(ws, dir, Mode::Read, None)?.diff(left, right);
+        }
+        "branches" if rest.is_empty() => {
+            let store = Recorder::open(ws, dir, Mode::Read, None)?;
+            return Ok(
+                json!({"branches":store.meta.branches,"materialized":store.meta.materialized}),
+            );
+        }
+        "branches" => return Err(Error::invalid("Use replay branches STORE")),
+        "list" | "show" => Mode::Read,
+        "rewind" | "checkout" | "retry" => Mode::Restore,
         _ => return Err(Error::invalid("Unknown replay command")),
     };
-    if writing && !ws.permissions.write {
+    if mode == Mode::Restore && !ws.permissions.write {
         return Err(Error::denied("Replay requires --allow-write"));
     }
-    let (target, flags) = if matches!(command, "branches" | "list") {
+    let (target, flags) = if command == "list" {
         ("", rest)
     } else {
         let (v, flags) = rest
@@ -109,33 +128,21 @@ pub(crate) fn run(ws: &mut Workspace, words: &[String]) -> Result<Value> {
         (v.as_str(), flags)
     };
     let opts = Options::parse(command, flags)?;
-    let mut store = Recorder::open(ws, dir.as_ref(), writing, false, None)?;
-    if command == "branches" {
-        return Ok(json!({"branches":store.meta.branches,"materialized":store.meta.materialized}));
-    }
+    let mut store = Recorder::open(ws, dir, mode, None)?;
     let branch = if command == "checkout" {
-        target.to_owned()
+        target
     } else {
         opts.branch
-            .clone()
-            .unwrap_or_else(|| store.meta.materialized.branch.clone())
+            .as_deref()
+            .unwrap_or(&store.meta.materialized.branch)
     };
-    valid_name(&branch)?;
-    let tip = store
-        .meta
-        .branches
-        .get(&branch)
-        .ok_or_else(|| Error::invalid("Unknown branch"))?
-        .tip_seq;
-    let end = MaterializedPos {
-        branch: branch.clone(),
-        applied_through_seq: tip,
-    };
+    let end = store.tip(branch)?;
+    let tip = end.applied_through_seq;
     if command == "checkout" {
         store.restore(ws, end, opts.force, Restore::Checkout)?;
         return Ok(json!({"materialized":store.meta.materialized}));
     }
-    let calls = store.lineage(&end, writing)?;
+    let calls = store.lineage(&end, mode == Mode::Restore)?;
     if command == "list" {
         let items = calls
             .iter()
@@ -156,7 +163,7 @@ pub(crate) fn run(ws: &mut Workspace, words: &[String]) -> Result<Value> {
         .filter(|&seq| seq > 0 && seq <= tip)
         .ok_or_else(|| Error::invalid("Expected a sequence number on this branch"))?;
     let before = MaterializedPos {
-        branch,
+        branch: end.branch,
         applied_through_seq: seq - 1,
     };
     let selected = &calls[(seq - 1) as usize..];
@@ -172,9 +179,26 @@ pub(crate) fn run(ws: &mut Workspace, words: &[String]) -> Result<Value> {
 }
 
 impl Recorder {
+    fn tip(&self, branch: &str) -> Result<MaterializedPos> {
+        valid_name(branch)?;
+        let meta = self
+            .meta
+            .branches
+            .get(branch)
+            .ok_or_else(|| Error::invalid("Unknown branch"))?;
+        Ok(MaterializedPos {
+            branch: branch.into(),
+            applied_through_seq: meta.tip_seq,
+        })
+    }
+
     // Walk toward the root with a monotonically shrinking upper bound. A
     // grandchild can fork earlier than the point its parent diverged.
-    fn lineage(&self, pos: &MaterializedPos, require_complete: bool) -> Result<Vec<CallRecord>> {
+    pub(super) fn lineage(
+        &self,
+        pos: &MaterializedPos,
+        require_complete: bool,
+    ) -> Result<Vec<CallRecord>> {
         let mut name = &pos.branch;
         let mut through = pos.applied_through_seq;
         let mut chain = vec![];
@@ -249,33 +273,81 @@ impl Recorder {
         Ok(Some(text))
     }
 
-    fn show(&self, call: &CallRecord) -> Result<Value> {
+    fn file_diff(&self, path: &str, before: &FileState, after: &FileState) -> Result<Value> {
+        let old = self.contents(before)?;
+        let new = self.contents(after)?;
+        let left = if old.is_some() { path } else { "/dev/null" };
+        let right = if new.is_some() { path } else { "/dev/null" };
+        let reply = change::compare(
+            left,
+            right,
+            old.as_deref().unwrap_or_default(),
+            new.as_deref().unwrap_or_default(),
+            crate::MAX_TEXT,
+        )?;
+        let mut diff = reply.data["diff"].clone();
+        if before.exists != after.exists && diff == "" {
+            diff = format!("--- {left}\n+++ {right}\n").into();
+        }
+        Ok(
+            json!({"path":path, "before":before, "after":after, "diff":diff, "truncated":reply.truncated}),
+        )
+    }
+
+    pub(super) fn show(&self, call: &CallRecord) -> Result<Value> {
         let mut detail = json!(call);
         detail["args"] = self.resolve(&call.args_inline, &call.args_blob)?;
         detail["result"] = self.resolve(&call.result_inline, &call.result_blob)?;
         for (i, e) in call.file_effects.iter().enumerate() {
-            let before = self.contents(&e.before)?;
-            let after = self.contents(&e.after)?;
-            let diff = change::compare(
-                if before.is_some() {
-                    &e.path
-                } else {
-                    "/dev/null"
-                },
-                &e.path,
-                before.as_deref().unwrap_or_default(),
-                after.as_deref().unwrap_or_default(),
-                crate::MAX_TEXT,
-            )?;
-            detail["file_effects"][i]["diff"] = diff.data["diff"].clone();
-            detail["file_effects"][i]["truncated"] = diff.truncated.into();
+            detail["file_effects"][i] = self.file_diff(&e.path, &e.before, &e.after)?;
         }
         Ok(detail)
     }
 
+    pub(super) fn diff(&self, a: &str, b: &str) -> Result<Value> {
+        let (left, right) = (self.tip(a)?, self.tip(b)?);
+        let x = self.lineage(&left, true)?;
+        let y = self.lineage(&right, true)?;
+        let shared = x
+            .iter()
+            .zip(&y)
+            .take_while(|(l, r)| l.branch == r.branch)
+            .count();
+        let total = x.len().max(y.len());
+        let mut calls = Vec::with_capacity(total);
+        for i in 0..total {
+            let (l, r) = (x.get(i), y.get(i));
+            let (args_changed, result_changed) = match (l, r) {
+                (Some(l), Some(r)) => (
+                    l.args_blob != r.args_blob || l.args_inline != r.args_inline,
+                    l.result_blob != r.result_blob || l.result_inline != r.result_inline,
+                ),
+                _ => (true, true),
+            };
+            calls.push(
+                json!({"seq":i+1,"a":l.map(CallRecord::summary),"b":r.map(CallRecord::summary),
+                "args_changed":args_changed,"result_changed":result_changed}),
+            );
+        }
+        let old = self.states(&left, true, &x)?;
+        let new = self.states(&right, true, &y)?;
+        let mut files = vec![];
+        for (path, before) in &old {
+            let after = new.get(path).ok_or_else(incomplete)?;
+            if before != after {
+                files.push(self.file_diff(path, before, after)?);
+            }
+        }
+        Ok(json!({"branch_a":a, "branch_b":b,"shared_prefix":shared,
+            "first_divergence_seq":(shared < total).then_some(shared + 1),"calls":calls,"files":files}))
+    }
+
     fn expected(&self, pos: &MaterializedPos, head: bool) -> Result<Files> {
+        self.states(pos, head, &self.lineage(pos, true)?)
+    }
+
+    fn states(&self, pos: &MaterializedPos, head: bool, calls: &[CallRecord]) -> Result<Files> {
         let mut files = self.meta.baselines.clone();
-        let calls = self.lineage(pos, true)?;
         let mut start = 0;
         if head && let Some(name) = &self.meta.branches[&pos.branch].head_checkpoint {
             if *name != format!("{}-head.json", pos.branch) {
@@ -302,11 +374,131 @@ struct Checkpoint {
     files: Files,
 }
 
+impl Recorder {
+    fn referenced_blobs(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut live = std::collections::BTreeSet::new();
+        let mut retain = |hash: &str| -> Result<()> {
+            self.blob_path(hash)?;
+            live.insert(hash.to_ascii_lowercase());
+            Ok(())
+        };
+        for state in self.meta.baselines.values() {
+            if let Some(hash) = &state.blob {
+                retain(hash)?;
+            }
+        }
+        // Scan physical logs, including any not yet linked from store.json.
+        for entry in fs::read_dir(self.dir.join("branches"))? {
+            let path = entry?.path();
+            if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
+            {
+                for line in fs::read(&path)?.split_inclusive(|&c| c == b'\n') {
+                    let call: CallRecord = decode(line)?;
+                    for hash in call.args_blob.iter().chain(&call.result_blob) {
+                        retain(hash)?;
+                    }
+                    for effect in call.file_effects {
+                        for hash in effect.before.blob.iter().chain(&effect.after.blob) {
+                            retain(hash)?;
+                        }
+                    }
+                }
+            }
+        }
+        for entry in fs::read_dir(self.dir.join("checkpoints"))? {
+            let checkpoint: Checkpoint = read_json(&entry?.path())?;
+            for state in checkpoint.files.values() {
+                if let Some(hash) = &state.blob {
+                    retain(hash)?;
+                }
+            }
+        }
+        Ok(live)
+    }
+
+    fn gc(&mut self, flags: &[String]) -> Result<Value> {
+        if self.meta.branches.values().any(|branch| branch.has_gap) {
+            return Err(incomplete());
+        }
+        let cap = match flags {
+            [] => self.meta.max_store_bytes,
+            [flag, value] if flag == "--max-bytes" => value
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n >= 512)
+                .ok_or_else(|| Error::invalid("Expected --max-bytes N >= 512"))?,
+            _ => return Err(Error::invalid("Use replay gc STORE [--max-bytes N]")),
+        };
+        let live = self.referenced_blobs()?;
+        let mut orphans = Vec::new();
+        let mut dirs = Vec::new();
+        let mut reclaimed = 0;
+        for entry in fs::read_dir(self.dir.join("blobs"))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let prefix = name.to_string_lossy();
+            if !entry.file_type()?.is_dir()
+                || prefix.len() != 2
+                || !prefix.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            for blob in fs::read_dir(entry.path())? {
+                let blob = blob?;
+                let name = blob.file_name();
+                let hash = name.to_string_lossy();
+                if blob.file_type()?.is_file()
+                    && hash.starts_with(prefix.as_ref())
+                    && self.blob_path(&hash).is_ok()
+                    && !live.contains(&hash.to_ascii_lowercase())
+                {
+                    reclaimed += blob.metadata()?.len();
+                    orphans.push(blob.path());
+                }
+            }
+            dirs.push(entry.path());
+        }
+        // A new limit can change the serialized length of the limit itself.
+        self.meta.max_store_bytes = cap;
+        let updated = serde_json::to_vec(&self.meta).map_err(|_| incomplete())?;
+        let current = length(&self.dir.join("store.json"))?;
+        let remaining = self
+            .tracked_store_bytes
+            .checked_sub(reclaimed)
+            .and_then(|n| n.checked_sub(current))
+            .and_then(|n| n.checked_add(updated.len() as u64))
+            .ok_or_else(incomplete)?;
+        if remaining > cap {
+            return Err(Error::invalid(format!(
+                "Remaining store requires {remaining} bytes"
+            )));
+        }
+        for path in &orphans {
+            fs::remove_file(path)?;
+        }
+        for dir in dirs {
+            if fs::read_dir(&dir)?.next().is_none() {
+                fs::remove_dir(dir)?;
+            }
+        }
+        self.tracked_store_bytes = disk_usage(&self.dir)?;
+        self.save()?;
+        Ok(
+            json!({"removed_blobs":orphans.len(),"reclaimed_bytes":reclaimed,
+            "remaining_bytes":self.tracked_store_bytes,"max_store_bytes":cap}),
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Pending {
     generation: u64,
     from_materialized: MaterializedPos,
     to_materialized: MaterializedPos,
+    #[serde(default)]
+    created_branch: Option<String>,
     changes: Vec<FileEffect>,
 }
 
@@ -371,8 +563,9 @@ impl Recorder {
             snapshot.insert(name.clone(), before);
         }
         let mut next = self.meta.clone();
-        if at_tip || force {
-            let filename = if at_tip {
+        let save_head = at_tip && from != to;
+        if save_head || force {
+            let filename = if save_head {
                 format!("{}-head.json", from.branch)
             } else {
                 format!(
@@ -389,15 +582,14 @@ impl Recorder {
                 &serde_json::to_vec(&checkpoint).map_err(|_| incomplete())?,
                 0,
             )?;
-            if at_tip {
+            if save_head {
                 next.branches.get_mut(&from.branch).unwrap().head_checkpoint = Some(filename);
             }
         }
         next.materialized = to;
-        let fork = if let Restore::Retry(name) = mode {
-            let path = self.branch_path(&name);
-            next.fork(name);
-            Some(path)
+        let created_branch = if let Restore::Retry(name) = mode {
+            next.fork(name.clone());
+            Some(name)
         } else {
             None
         };
@@ -406,6 +598,7 @@ impl Recorder {
             generation: next.generation,
             from_materialized: from,
             to_materialized: next.materialized.clone(),
+            created_branch,
             changes,
         };
         let meta_bytes = serde_json::to_vec(&next).map_err(|_| incomplete())?;
@@ -418,6 +611,10 @@ impl Recorder {
         )?;
         let mut applied = 0;
         let mut created = false;
+        let fork = pending
+            .created_branch
+            .as_ref()
+            .map(|name| self.branch_path(name));
         let result = (|| {
             if let Some(path) = &fork {
                 File::create_new(path)?;
@@ -494,11 +691,28 @@ impl Recorder {
             return Err(incomplete());
         }
         self.rollback(ws, &pending.changes)?;
+        if let Some(name) = pending.created_branch {
+            valid_name(&name)?;
+            if name != pending.to_materialized.branch {
+                return Err(incomplete());
+            }
+            let path = self.branch_path(&name);
+            if !self.registered_branch(&name) && path.try_exists()? {
+                let size = length(&path)?;
+                fs::remove_file(path)?;
+                self.tracked_store_bytes -= size;
+            }
+        }
         self.clear_pending()
     }
 }
 
 impl CallRecord {
+    fn summary(&self) -> Value {
+        json!({"branch":self.branch,"tool":self.tool,"ok":self.ok,
+            "error_code":self.error_code,"effect":self.effect})
+    }
+
     fn external(&self) -> bool {
         self.effect == Effect::External
             || self.outcome_unknown
@@ -552,13 +766,7 @@ impl Recorder {
     ) -> Result<Value> {
         let name = opts.name.clone().unwrap_or_else(|| self.next_branch());
         valid_name(&name)?;
-        if self
-            .meta
-            .branches
-            .keys()
-            .any(|b| b.eq_ignore_ascii_case(&name))
-            || self.branch_path(&name).try_exists()?
-        {
+        if self.registered_branch(&name) || self.branch_path(&name).try_exists()? {
             return Err(conflict("Branch already exists"));
         }
         let calls = if opts.downstream { calls } else { &calls[..1] };

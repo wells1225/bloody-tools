@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Call timeline · Bloody Tools</title>
+<style>
+:root{color-scheme:dark;--line:#35404c;--soft:#a6b4c4;--accent:#8be0cc;--panel:#19222b;--red:#ffa89b}
+*{box-sizing:border-box}
+body{margin:0;background:#10161c;color:#ecf0f3;font:15px/1.5 system-ui,sans-serif}
+header,main{max-width:1320px;margin:auto;padding:24px}
+header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid var(--line)}
+h1,h2,p{margin:0}
+h1{font-size:21px;letter-spacing:-.03em}
+h2{font-size:19px;overflow-wrap:anywhere}
+h3{font-size:13px;color:var(--soft);margin:22px 0 7px}
+p,small,label{color:var(--soft)}
+button,input,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+button,select{cursor:pointer}
+select{margin-left:8px;max-width:19em}
+button:hover,button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main{display:grid;grid-template-columns:minmax(260px, 30%) minmax(0,1fr);gap:32px}
+aside{max-height:48rem;overflow:auto;padding:5px}
+aside button{display:block;width:100%;text-align:left;margin-bottom:7px;overflow-wrap:anywhere}
+aside small{display:block;margin-top:4px}
+.good,.plus{color:var(--accent)}
+.bad,.minus{color:var(--red)}
+.good,.bad{float:right;font-size:12px;font-weight:600}
+nav{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:20px}
+pre,input,aside button,.seq{font:13px/1.6 ui-monospace,Consolas,monospace}
+input{flex:1;min-width:10em}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:15px;border-radius:6px;max-height:30rem;overflow:auto;margin:0}
+pre span{display:block;min-height:1.6em}
+.plus{background:#153833}.minus{background:#40262a}.hunk{color:#a5c6ff}
+.seq{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+@media(max-width:720px){main{grid-template-columns:minmax(0,1fr);gap:18px}aside{max-height:16rem}header,main{padding:16px}}
+</style>
+</head>
+<body>
+<header>
+<div><h1>Bloody Tools / Call timeline</h1><p id="position"></p></div>
+<label>Branch<select id="branch"></select></label>
+</header>
+<main>
+<div><p id="count"></p><aside id="calls" aria-label="Recorded calls"></aside></div>
+<section>
+<nav><button id="inspect">Call details</button><button id="compare">Compare with main</button></nav>
+<div id="detail" aria-live="polite"></div>
+</section>
+</main>
+<script id="tt-data" type="application/json">/*TIMELINE_DATA*/</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId('tt-data').textContent);
+const branch = byId('branch'), detail = byId('detail'), calls = byId('calls');
+const pos = data.materialized;
+const inspect = byId('inspect'), compare = byId('compare');
+let selected;
+function add(parent, tag, text, cls = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = cls;
+  parent.append(node);
+  return node;
+}
+function tab(comparing) {
+  inspect.setAttribute('aria-pressed', !comparing);
+  compare.setAttribute('aria-pressed', comparing);
+  detail.replaceChildren();
+}
+function files(items) {
+  for (const f of items) {
+    const kind = !f.before.exists ? 'Created' : !f.after.exists ? 'Deleted' : 'Modified';
+    add(detail, 'h3', kind + ' · ' + f.path);
+    const pre = add(detail, 'pre', '');
+    for (const line of f.diff.split('\n')) {
+      add(pre, 'span', line, ({'+':'plus','-':'minus','@':'hunk'})[line[0]] || '');
+    }
+    if (f.truncated) add(detail, 'p', 'Diff truncated');
+  }
+}
+function show(index) {
+  tab(false);
+  if (calls.children[selected]) calls.children[selected].setAttribute('aria-pressed', false);
+  selected = index;
+  const c = data.calls[branch.value][index];
+  if (!c) return add(detail, 'p', 'This branch has no calls.');
+  calls.children[index].setAttribute('aria-pressed', true);
+  if (c.recording_gap) return add(detail, 'p', 'Recording stopped at this point.');
+  add(detail, 'h2', '#' + c.seq + ' · ' + c.tool);
+  add(detail, 'p', [c.branch, c.transport, c.error_code || (c.ok ? 'OK' : 'Failed'), c.duration_us + ' µs'].join(' · '));
+  add(detail, 'h3', 'Retry in a terminal');
+  const row = add(detail, 'div', '', 'row');
+  const input = add(row, 'input', '');
+  input.readOnly = true;
+  input.setAttribute('aria-label', 'Retry command');
+  input.value = data.retry + ' ' + c.seq + ' --branch ' + branch.value;
+  const copy = add(row, 'button', 'Copy');
+  copy.onclick = async () => {
+    input.select();
+    try { await navigator.clipboard.writeText(input.value); copy.textContent = 'Copied'; }
+    catch { copy.textContent = 'Use Ctrl/Cmd+C'; }
+  };
+  for (const key of ['args', 'result']) {
+    add(detail, 'h3', key === 'args' ? 'Arguments' : 'Result');
+    add(detail, 'pre', c[key + '_truncated'] ? c[key] : JSON.stringify(c[key], null, 2));
+  }
+  files(c.file_effects);
+}
+function changeBranch() {
+  const items = data.calls[branch.value];
+  byId('count').textContent = items.length + ' calls' + (data.branches[branch.value].has_gap ? ' · Incomplete history' : '');
+  calls.replaceChildren();
+  items.forEach((c, i) => {
+    const b = add(calls, 'button', '#' + c.seq + '  ' + (c.tool || 'Gap'));
+    add(b, 'span', c.ok ? 'OK' : 'Error', c.ok ? 'good' : 'bad');
+    add(b, 'small', c.effect + ' · ' + c.duration_us + ' µs · ' + c.file_effects.length + ' files');
+    b.onclick = () => show(i);
+  });
+  show(0);
+}
+compare.onclick = () => {
+  tab(true);
+  const diff = data.diffs[branch.value];
+  if (!diff) return add(detail, 'p', 'Choose another branch to compare it with main.');
+  if (diff.error) return add(detail, 'p', diff.error);
+  add(detail, 'h2', 'main → ' + branch.value);
+  add(detail, 'p', diff.shared_prefix + ' shared calls · ' + diff.files.length + ' files changed');
+  const label = c => c ? c.tool + ' (' + (c.error_code || (c.ok ? 'OK' : 'failed')) + ')' : 'absent';
+  for (const row of diff.calls.slice(diff.shared_prefix)) {
+    add(detail, 'div', '#' + row.seq + '  ' + label(row.a) + ' → ' + label(row.b) +
+      (row.args_changed ? ' · args changed' : '') + (row.result_changed ? ' · result changed' : ''), 'seq');
+  }
+  files(diff.files);
+};
+inspect.onclick = () => show(selected);
+byId('position').textContent = 'Workspace at ' + pos.branch + ' · after #' + pos.applied_through_seq;
+for (const name of Object.keys(data.branches)) add(branch, 'option', name);
+branch.value = pos.branch;
+branch.onchange = changeBranch;
+changeBranch();
+</script>
+</body>
+</html>

@@ -17,6 +17,8 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools call                         Read one JSON request from stdin
        bloody-tools rpc                          Read one JSON request per line
        bloody-tools mcp [--full]                 Start an MCP session on stdio
+       bloody-tools --record DIR TOOL [ARGS]     Record calls outside the workspace
+       bloody-tools replay COMMAND DIR           Inspect or retry calls (help replay)
        bloody-tools setup [--from FILE]          Print connection commands and optionally choose servers
        bloody-tools setup --inspect NAME         Show tools on a trusted server
        bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
@@ -88,7 +90,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                 );
             }
             "--set" | "--unset" | "--set-json" | "--args" | "--branch" | "--name"
-            | "--externals"
+            | "--externals" | "--out" | "--max-bytes"
                 if o.words.first().is_some_and(|n| n == "replay") =>
             {
                 o.words.push(s);
@@ -516,6 +518,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
     }
     let backends = Backends::load(o.catalog.as_deref())?;
+    if (name == "replay" && (o.help || words.first().is_some_and(|s| s == "help")))
+        || (name == "help" && words.first().is_some_and(|s| s == "replay"))
+    {
+        return timetravel::help(o.json, w);
+    }
     if (name == "setup" && o.help)
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
     {
@@ -581,7 +588,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         if o.json {
             writeln!(w, "{}", Reply::new(result).wire())?
         } else {
-            writeln!(w, "{result:#}")?
+            timetravel::render(&words[0], &result, w)?
         }
         return Ok(0);
     }

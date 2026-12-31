@@ -251,8 +251,61 @@ All subcommands live under `bloody-tools replay <SUBCOMMAND> <STORE> ...` (plus 
 - **Phase 2 (Feasibility Spike):**
   - Implement core `Recorder` + `store.lock` + `baselines` + `pending.json` recovery + `replay list/show/branches/rewind/retry/checkout`.
   - Execute a real recorded `rpc` + `mcp` session in a synthetic temp workspace: record reads/writes/edits, rewind, edit arguments, retry on `b1`, replay downstream, create a branch-only file on `b1`, checkout `main` (confirm branch-only file removed and original bytes restored), checkout `b1` (confirm restored), fork grandchild `b2` before `b1`'s divergence, and test recovery when a second target file is locked.
-- **Phase 3 (Prototype + UI + Benchmarks + Tests):**
-  - Complete `diff`, `ui`, `gc`, budget cap & `recording_gap` handling, large args/results CAS spill.
-  - Build `tests/time_travel.rs` (cross-checked by Astra) covering every dispatch route, preview/no-op writes, external drift & deletion, stale/missing `expect`, `--rebind-expect` restrictions (`edit` unique vs `all=true` vs `write`), Windows aliases/reparse points, wrong roots, interrupted JSONL tails, `pending.json` crash recovery, concurrent writers, corrupt/missing blobs, budget exhaustion, and closed-stdin static capability denials.
-  - Build `examples/measure_time_travel.rs` measuring flag-OFF regression, flag-ON median/p95/p99 latency (reads, writes, edits, RPC, MCP, rewind/retry), and exact disk cost per call (with full temp cleanup).
-  - Append measured results and final 1.0 ship/defer verdict below, verify full suite (`cargo fmt`, `cargo clippy`, `cargo test`, `cargo build --release`), and push `rd/time-travel-calls`.
+- **Phase 3 (Complete):**
+  - Completed `replay diff`, `replay gc`, offline self-contained HTML `replay ui`, human-readable CLI output and `help replay`, store-level `store.lock`, `pending.json` crash recovery, `max_store_bytes` accounting, and large payload CAS spill.
+  - Added 23 integration tests in `tests/time_travel.rs` (including a live mock MCP backend with a process counter proving zero re-dispatch on replay, plus regression tests for all Phase 3 audit fixes).
+  - Built and ran `examples/measure_time_travel.rs` (11 alternating trials per workload on the release build, full tempdir cleanup).
+
+---
+
+## 7. Measured Results (Phase 3 Release Benchmarks)
+
+Measured on Windows 11 x64 (`Tylers_PC`) using `cargo build --release --locked -j 2 --bin bloody-tools --example measure_time_travel` across 11 alternating OFF/ON trials per workload (all temporary workspaces and stores cleaned up automatically; zero failures across every trial). Two 11-trial runs are shown: the final apples-to-apples post-fix run (which experienced slightly higher concurrent host activity) and the quieter pre-fix run for `rpc-read` / `rpc-write-unique` / `mcp-mixed`.
+
+### Per-Call Latency & Disk Overhead (11 Alternating Trials)
+
+| Workload | Calls / Trial (Total) | OFF Median | ON Median | Added Latency (Median) | ON p95 / p99 | Store Bytes / Call |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rpc-read` (`json`) — final run | 500 (5,500) | 238.4 µs | 239.9 µs | **+1.5 µs** (+0.6%) | 364.3 / 467.4 µs | **416.5 B/call** (208.2 KiB / 500) |
+| `rpc-read` (`json`) — quiet run | 500 (5,500) | 154.8 µs | 168.5 µs | **+13.7 µs** (+8.9%) | 275.7 / 387.5 µs | **416.2 B/call** (208.1 KiB / 500) |
+| `rpc-write-unique` (4 KiB `write`) | 100 (1,100) | 4.34 ms | 7.68 ms | **+3.34 ms** (quiet: **+1.81 ms**) | 13.84 / 35.81 ms | **13,528 B/call** (1.35 MiB / 100) |
+| `rpc-write-dedup` (4 KiB toggling `write`) | 100 (1,100) | 4.41 ms | 4.85 ms | **+0.44 ms** | 7.49 / 39.69 ms | **9,473 B/call** (947 KiB / 100; **-30% vs unique**) |
+| `rpc-edit-dedup` (4 KiB toggling `edit`) | 100 (1,100) | 4.39 ms | 4.85 ms | **+0.46 ms** (quiet: **+0.13 ms**) | 7.85 / 15.68 ms | **5,396 B/call** (`blobs/` = 8,192 B total) |
+| `mcp-mixed` (25 read + 25 edit) | 50 (550) | 3.40 ms | 3.65 ms | **+0.25 ms** (quiet: **+1.0 µs**) | 5.67 / 15.72 ms | **3,129 B/call** (156.5 KiB / 50) |
+
+### Replay Workflow Latency & Disk Breakdown (20-Call Session, 11 Trials, Includes Process Startup/Shutdown)
+
+| Operation | Quiet Run Median | Final Run Median | Notes |
+| --- | ---: | ---: | --- |
+| `replay diff main b1` | **12.9 ms** | **15.1 ms** | Aligned call diff + unified file diff |
+| `replay gc` | **27.3 ms** | **39.4 ms** | Full ref scan + store.json update |
+| `replay rewind 10` | **34.5 ms** | **45.4 ms** | Includes Windows startup + 4 durable writes (`checkpoint`, `pending.json`, `change::replace`, `store.json`) |
+| `replay checkout main` | **34.7 ms** | **43.6 ms** | Checkpoints `b1` + restores `main` tip |
+| `replay ui` | **37.1 ms** | **48.6 ms** | Generates 399 KiB self-contained offline `timeline.html` |
+| `replay retry 10 --replay-downstream --rebind-expect` | **111.8 ms** | **143.4 ms** | Rewinds + retries seq 10 + replays 11 durable edits |
+
+Store disk breakdown after 20-call session + branch `b1` + `ui`: `store.json` 689 B, `checkpoints/` 420 B, `blobs/` 131.1 KiB, `branches/` 166.8 KiB, `timeline.html` 399.2 KiB.
+
+### Explaining the Numbers
+- **Why reads are practically free (+1.5 to +13.7 µs):** Reads do zero file copies and append a single JSONL line (~416 B) without rewriting `store.json`.
+- **Why unique writes add ~1.8–3.3 ms while deduplicated writes add only ~0.44 ms:** Every new CAS blob calls `temp.as_file().sync_all()` (`FlushFileBuffers` on Windows NTFS, ~1.5–3 ms per fsync). When content already exists in `blobs/`, `put()` skips writing and `fsync`ing a new blob.
+- **Why `rpc-write-unique` takes 13.5 KiB/call for a 4 KiB file:** Because `args.content` (4 KiB) and `result.diff` (~4 KiB) are below the 8 KiB spill threshold, they remain inline in JSONL alongside the 4 KiB CAS blob. Lowering the spill threshold (e.g., to 1–2 KiB) or omitting redundant `write` content when `after.blob` matches would cut `write` disk usage by ~2–3× without changing semantics.
+- **Why `rewind` takes ~35–45 ms on Windows:** Four `sync_all()` calls (`checkpoint`, `pending.json`, `change::replace`, `store.json`) plus ~5 ms process startup. This is durability physics on NTFS, not CPU waste, and feels instantaneous in interactive CLI debugging.
+
+---
+
+## 8. Open Risks & 1.0 Ship Recommendation
+
+### Open Risks
+1. **External edits outside Bloody Tools:** Agents that also mutate files via Bash/PowerShell or an IDE cause drift conflicts on rewind (detected safely via SHA-256 without clobbering, never prompting, overridable via `--force`, but limits seamless rewind to Bloody Tools-native mutations).
+2. **Linux/macOS runtime verification:** All 23 integration tests and release benchmarks ran on Windows x64 (`Tylers_PC`). Unix code paths (`0o700` dir creation, `O_NOFOLLOW`, `change::replace` POSIX rename) compile cleanly under `cfg` discipline but have not yet been executed on Linux/macOS CI or guests.
+3. **Inline payload duplication on 1–8 KiB writes:** Lowering the CAS spill threshold (or deduplicating `write.args.content` against `file_effects[0].after.blob`) is an easy pre-1.0 win to shrink JSONL logs on write-heavy sessions.
+4. **Independent Opus security/code review:** Required by repository rules before any merge to `main` (not yet run since this track stays on `rd/time-travel-calls` only).
+5. **Pre-existing host test note:** In `tests/workspace.rs`, `windows_keeps_the_file_access_descriptor` fails on the unmodified `control` TEMP-ACL fixture in this host environment (unrelated to time-travel; `src/change/windows.rs` was not modified).
+
+### Verdict: **YES — Deserves to Ship in Bloody Tools 1.0 (Opt-In Behind `--record`, OFF by Default)**
+- **Why it earns its place:**
+  - **Zero cost when OFF**, **+1.5 to +13.7 µs** on native reads when ON, **zero new Cargo dependencies** (`--locked` intact), **zero approval prompts** (strictly static capability checks), and **cross-platform** without touching `.git` or needing CoW filesystems.
+  - Solves a real workflow gap no existing tool fills cleanly at the MCP/CLI host boundary: harness-agnostic per-call rewind, parameter editing, non-destructive DAG branching, guarded multi-file restoration with crash recovery, and offline HTML timeline inspection.
+  - **Two small follow-ups before merging for 1.0:** (1) run the test suite on Linux/macOS + complete independent Opus review; (2) optionally lower the CAS spill threshold from 8 KiB to ~1–2 KiB (or allow skipping per-blob `sync_all` when durability is anchored at `store.json`/`pending.json`) to cut write latency and disk cost further.
+

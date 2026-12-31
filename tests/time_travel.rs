@@ -70,6 +70,12 @@ fn file(f: &Fixture, name: &str, expected: Option<&str>) {
     }
 }
 
+fn assert_blob(f: &Fixture, content: &str) {
+    let hash = sha(content);
+    let path = format!("store/blobs/{}/{hash}", &hash[..2]);
+    assert_eq!(fs::read(f.0.path().join(path)).unwrap(), content.as_bytes());
+}
+
 fn record(f: &Fixture) {
     rpc(
         f,
@@ -155,6 +161,19 @@ fn retry_rebinds_unique_edit_and_clips_each_ancestor() {
         run(&f, &["replay", "branches", "store"])["branches"]["b2"]["parent"],
         "b1"
     );
+}
+
+#[test]
+fn forced_checkout_at_tip_preserves_the_head_and_local_recovery_bytes() {
+    let f = fixture();
+    record(&f);
+    f.file("work/a", "local");
+    replay(&f, "checkout", &["main", "--force"]);
+    file(&f, "a", Some("two done\r\n"));
+    replay(&f, "rewind", &["2"]);
+    file(&f, "a", Some("base\r\n"));
+    replay(&f, "gc", &[]);
+    assert_blob(&f, "local");
 }
 
 #[test]
@@ -254,6 +273,37 @@ fn interrupted_restore_rolls_back_on_writer_open_and_committed_journal_only_clea
     assert!(!f.0.path().join("store/pending.json").exists());
     assert_eq!(rows(&f, "b1")[0]["seq"], 2);
     assert_eq!(rows(&f, "main").len(), 6);
+}
+
+#[test]
+fn interrupted_retry_removes_only_the_uncommitted_fork_log() {
+    let f = fixture();
+    record(&f);
+    let main = rows(&f, "main");
+    let pending = json!({
+        "generation":1, "created_branch":"b1",
+        "from_materialized":{"branch":"main","applied_through_seq":5},
+        "to_materialized":{"branch":"b1","applied_through_seq":1},
+        "changes":[{"path":"a","before":main[3]["file_effects"][0]["after"],"after":main[1]["file_effects"][0]["before"]},
+                   {"path":"z","before":main[4]["file_effects"][0]["after"],"after":main[4]["file_effects"][0]["before"]}]
+    });
+    f.file("store/pending.json", pending.to_string());
+    f.file("store/branches/b1.jsonl", "");
+    f.file("work/a", "base\r\n");
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a", Some("two done\r\n"));
+    assert!(!f.0.path().join("store/branches/b1.jsonl").exists());
+    assert_eq!(replay(&f, "retry", &["2"])["branch"], "b1");
+    file(&f, "a", Some("one end\r\n"));
+}
+
+#[test]
+fn automatic_retry_skips_unlinked_logs() {
+    let f = fixture();
+    record(&f);
+    f.file("store/branches/b1.jsonl", "");
+    assert_eq!(replay(&f, "retry", &["2"])["branch"], "b2");
+    assert!(f.0.path().join("store/branches/b1.jsonl").exists());
 }
 
 #[test]
@@ -548,4 +598,459 @@ fn spills_large_payloads_trims_torn_tail_and_honors_store_cap() {
         ])["error"]["code"],
         "incomplete_history"
     );
+}
+
+#[test]
+fn diff_aligns_by_sequence_and_compares_branch_tips() {
+    let f = fixture();
+    record(&f);
+    replay(&f, "retry", &["3", "--set", "new=fork"]);
+    run(
+        &f,
+        &["--record", "store", "write", "only", "added\n", "--apply"],
+    );
+    let diff = run(&f, &["replay", "diff", "store", "main", "b1"]);
+    assert_eq!(diff["shared_prefix"], 2);
+    assert_eq!(diff["first_divergence_seq"], 3);
+    let calls = diff["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[0]["args_changed"], false);
+    assert_eq!(calls[0]["result_changed"], false);
+    assert_eq!(calls[2]["seq"], 3);
+    assert_eq!(calls[2]["args_changed"], true);
+    assert_eq!(calls[2]["result_changed"], true);
+    assert_eq!(calls[2]["a"]["tool"], "edit");
+    assert_eq!(calls[2]["b"]["ok"], true);
+    assert_eq!(calls[2]["b"]["effect"], "workspace_write");
+    assert_eq!(calls[4]["b"], Value::Null);
+    let files = diff["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for (file, path, lines) in [
+        (&files[0], "a", ["-two done", "+fork end"]),
+        (&files[1], "only", ["--- /dev/null", "+added"]),
+        (&files[2], "z", ["+++ /dev/null", "-shared"]),
+    ] {
+        assert_eq!(file["path"], path);
+        for line in lines {
+            assert!(file["diff"].as_str().unwrap().contains(line), "{file}");
+        }
+    }
+    file(&f, "z", None);
+    file(&f, "only", Some("added\n"));
+    let same = run(&f, &["replay", "diff", "store", "main", "main"]);
+    assert_eq!(same["shared_prefix"], 5);
+    assert_eq!(same["first_divergence_seq"], Value::Null);
+    assert_eq!(same["files"], json!([]));
+    for (a, b) in [("missing", "main"), ("b1", "missing")] {
+        assert_eq!(
+            f.value(&["--root", "work", "replay", "diff", "store", a, b])["error"]["code"],
+            "invalid_argument"
+        );
+    }
+}
+
+#[test]
+fn gc_refuses_shortened_history_without_removing_blobs() {
+    let f = fixture();
+    record(&f);
+    let log = f.0.path().join("store/branches/main.jsonl");
+    let data = fs::read_to_string(&log).unwrap();
+    let end = data.strip_suffix('\n').unwrap().rfind('\n').unwrap() + 1;
+    fs::write(log, &data[..end]).unwrap();
+    let gc = f.value(&["--root", "work", "replay", "gc", "store"]);
+    assert_eq!(gc["error"]["code"], "incomplete_history", "{gc}");
+    for content in [
+        "base\r\n",
+        "one end\r\n",
+        "two end\r\n",
+        "two done\r\n",
+        "shared\n",
+    ] {
+        assert_blob(&f, content);
+    }
+}
+
+#[test]
+fn gc_checks_lock_and_budget_then_keeps_logs_and_checkpoint_only_bytes() {
+    let f = fixture();
+    record(&f);
+    f.file("work/z", "unrecorded");
+    replay(&f, "retry", &["3", "--set", "new=fork", "--force"]);
+    let large = "é".repeat(5000);
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"big","content":large,"apply":true}}),
+            json!({"tool":"read","args":{"path":"big"}}),
+        ],
+    );
+    let dir = f.0.path().join("store");
+    let before = bytes(&dir);
+    let orphan = format!("blobs/ff/{}", "f".repeat(64));
+    f.file(&format!("store/{orphan}"), "orphan");
+    let gc = ["--root", "work", "replay", "gc", "store"];
+    let lock = fs::File::open(dir.join("store.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(f.value(&gc)["error"]["code"], "conflict");
+    drop(lock);
+    for cap in ["511", "512"] {
+        let mut args = gc.to_vec();
+        args.extend(["--max-bytes", cap]);
+        assert_eq!(f.value(&args)["error"]["code"], "invalid_argument");
+        assert_eq!(bytes(&dir), before + 6);
+    }
+    let v = run(&f, &["replay", "gc", "store", "--max-bytes", "20000000"]);
+    assert_eq!(
+        v,
+        json!({"max_store_bytes":20000000,"remaining_bytes":before,"removed_blobs":1,"reclaimed_bytes":6})
+    );
+    assert_eq!(bytes(&dir), before);
+    assert!(!dir.join(orphan).exists());
+    assert!(!dir.join("blobs/ff").exists());
+    assert_eq!(
+        run(&f, &["replay", "gc", "store"])["max_store_bytes"],
+        20000000
+    );
+    assert_eq!(
+        run(&f, &["replay", "show", "store", "4"])["args"]["content"],
+        large
+    );
+    assert_eq!(
+        run(&f, &["replay", "show", "store", "5"])["result"]["data"]["text"],
+        large
+    );
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a", Some("two done\r\n"));
+    file(&f, "z", Some("unrecorded"));
+    file(&f, "big", None);
+    replay(&f, "checkout", &["b1"]);
+    file(&f, "a", Some("fork end\r\n"));
+    file(&f, "z", None);
+    file(&f, "big", Some(&large));
+}
+
+#[test]
+fn offline_timeline_escapes_script_data_and_refuses_workspace_or_store_internals() {
+    let f = fixture();
+    let attack = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
+    rpc(
+        &f,
+        &[json!({"tool":"write","args":{"path":"html","content":attack,"apply":true}})],
+    );
+    replay(&f, "retry", &["1", "--set", "content=changed"]);
+    rpc(
+        &f,
+        &[json!({"tool":"write","args":{"path":"long","content":"😺".repeat(5000),"apply":true}})],
+    );
+    for (path, args) in [
+        ("store/timeline.html", vec!["replay", "ui", "store"]),
+        (
+            "custom.html",
+            vec!["replay", "ui", "store", "--out", "custom.html"],
+        ),
+    ] {
+        let result = run(&f, &args);
+        let html = fs::read_to_string(f.0.path().join(path)).unwrap();
+        assert_eq!(result["bytes"], html.len());
+        assert!(html.starts_with("<!doctype html>"));
+        assert_eq!(html.matches("</script>").count(), 2);
+        for raw in [
+            "http://",
+            "https://",
+            "<link",
+            "<script src",
+            "<img",
+            "innerHTML",
+            attack,
+        ] {
+            assert!(!html.contains(raw), "{raw}");
+        }
+        let body = html
+            .split_once(r#"<script id="tt-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        assert!(!body.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
+        let data: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(data["calls"]["main"][0]["args"]["content"], attack);
+        assert_eq!(data["materialized"]["branch"], "b1");
+        assert_eq!(data["diffs"]["b1"]["files"][0]["path"], "html");
+        assert_eq!(data["calls"]["b1"][1]["args_truncated"], true);
+        assert!(data["calls"]["b1"][1]["args"].as_str().unwrap().len() < 16500);
+        assert!(
+            data["calls"]["main"][0]["file_effects"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .contains(attack)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(f.0.path().join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+        }
+    }
+    for out in [
+        "work/a",
+        "work/out.html",
+        "store/store.lock",
+        "store/store.json",
+        "store/branches/test.html",
+    ] {
+        let v = f.value(&["--root", "work", "replay", "ui", "store", "--out", out]);
+        assert_eq!(v["error"]["code"], "denied", "{v}");
+    }
+    file(&f, "a", Some("base\r\n"));
+    file(&f, "out.html", None);
+}
+
+#[test]
+fn preview_and_unchanged_calls_do_not_store_file_blobs() {
+    let f = fixture();
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"a","content":"next","apply":false}}),
+            json!({"tool":"edit","args":{"path":"a","old":"base","new":"next","apply":false}}),
+            json!({"tool":"write","args":{"path":"a","content":"base\r\n","apply":true,"expect":sha("base\r\n")}}),
+        ],
+    );
+    for row in rows(&f, "main") {
+        assert_eq!(row["file_effects"], json!([]));
+        assert_eq!(row["result_inline"]["data"]["applied"], false);
+    }
+    assert_eq!(bytes(&f.0.path().join("store/blobs")), 0);
+    file(&f, "a", Some("base\r\n"));
+}
+
+#[cfg(windows)]
+#[test]
+fn case_aliases_share_one_canonical_baseline() {
+    let f = fixture();
+    rpc(
+        &f,
+        &[
+            json!({"tool":"edit","args":{"path":"./A","old":"base","new":"one","apply":true,"expect":sha("base\r\n")}}),
+            json!({"tool":"edit","args":{"path":"a","old":"one","new":"two","apply":true,"expect":sha("one\r\n")}}),
+        ],
+    );
+    for row in rows(&f, "main") {
+        assert_eq!(row["file_effects"][0]["path"], "a");
+    }
+    replay(&f, "rewind", &["1"]);
+    file(&f, "a", Some("base\r\n"));
+}
+
+#[test]
+fn retry_requires_system_access_with_closed_stdin() {
+    let f = fixture();
+    run(&f, &["--record", "store", "health"]);
+    let args = [
+        "--json",
+        "--root",
+        "work",
+        "--allow-write",
+        "replay",
+        "retry",
+        "store",
+        "1",
+    ];
+    let out = f.run(&args, b"");
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+        "denied"
+    );
+    let mut allowed = args.to_vec();
+    allowed.push("--allow-system");
+    let out = f.run(&allowed, b"");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(rows(&f, "b1")[0]["ok"], true);
+}
+
+#[test]
+fn replay_help_and_text_commands_are_readable() {
+    let f = fixture();
+    for args in [["help", "replay"], ["replay", "--help"], ["replay", "help"]] {
+        let output = f.run(&args, b"");
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("--replay-downstream")
+        );
+        assert_eq!(f.value(&args)["data"]["name"], "replay");
+    }
+    record(&f);
+    for (args, expected) in [
+        (vec!["list", "store"], "#1  main  read"),
+        (vec!["branches", "store"], "main  tip #5"),
+        (vec!["show", "store", "2"], "+one end"),
+        (vec!["rewind", "store", "2"], "Workspace at main #1"),
+        (vec!["retry", "store", "2"], "on b1"),
+        (vec!["checkout", "store", "main"], "Workspace at main #5"),
+        (
+            vec!["diff", "store", "main", "b1"],
+            "First divergence at #2",
+        ),
+        (vec!["ui", "store"], "timeline.html"),
+        (vec!["gc", "store"], "reclaimed 0 bytes"),
+    ] {
+        let mut cmd = vec!["--allow-write", "--root", "work", "replay"];
+        cmd.extend(args);
+        let out = f.run(&cmd, b"");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success() && text.contains(expected),
+            "{cmd:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn live_backend_calls_are_recorded_once_and_never_redispatched() {
+    let f = fixture();
+    let expected = json!({"content":[{"type":"text","text":"fixture response"}],"isError":false});
+    // Each fresh process handles initialize, initialized, tools/list, then at most one call.
+    let responses = [
+        json!({"protocolVersion":"2025-11-25","serverInfo":{"name":"counter","version":"1"},"capabilities":{"tools":{}}}),
+        json!({"tools":[{"name":"count","inputSchema":{"type":"object"}}]}),
+        expected.clone(),
+    ];
+    for (i, result) in responses.iter().enumerate() {
+        f.file(
+            &format!("peer/{}", i + 1),
+            json!({"jsonrpc":"2.0","id":i+1,"result":result}).to_string(),
+        );
+    }
+    #[cfg(windows)]
+    let (command, args) = (
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"[IO.File]::AppendAllText('starts','x');foreach($n in 1,0,2,3){if($null -eq [Console]::ReadLine()){break};if($n){[Console]::WriteLine([IO.File]::ReadAllText([string]$n))}}"#,
+        ],
+    );
+    #[cfg(unix)]
+    let (command, args) = (
+        "/bin/sh",
+        vec![
+            "-c",
+            r#"printf x >> starts; for n in 1 0 2 3; do read -r msg || break; if [ "$n" != 0 ]; then read -r frame < "$n" || :; printf '%s\n' "$frame"; fi; done"#,
+        ],
+    );
+    let manifest = json!({"version":1,"servers":{"fixture":{
+        "server_name":"counter","command":command,"args":args,
+        "cwd":f.0.path().join("peer"),"allow":["count"]
+    }}});
+    f.file("servers.json", manifest.to_string());
+    let index = f.run(&["index", "servers.json", "catalog.json"], b"");
+    assert!(index.status.success(), "{index:?}");
+    let starts = || fs::read_to_string(f.0.path().join("peer/starts")).unwrap();
+    assert_eq!(starts(), "x");
+    run(&f, &["--record", "store", "read", "a"]);
+    let command = [
+        "--root",
+        "work",
+        "--catalog",
+        "catalog.json",
+        "--record",
+        "store",
+    ];
+    let mut mcp = command.to_vec();
+    mcp.push("mcp");
+    let input = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fixture__count","arguments":{}}}
+"#;
+    let output = f.run(&mcp, input);
+    assert!(output.status.success(), "{output:?}");
+    let reply: Value = serde_json::from_str(
+        std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["result"], expected, "{reply}");
+    let mut cli = command.to_vec();
+    cli.push("fixture__count");
+    assert_eq!(f.value(&cli)["data"], expected);
+    assert_eq!(starts(), "xxx");
+    let calls = rows(&f, "main");
+    assert_eq!(calls.len(), 3);
+    for (c, transport) in calls[1..].iter().zip(["mcp", "cli"]) {
+        assert_eq!(c["transport"], transport);
+        assert_eq!(c["effect"], "external_effect");
+        assert_eq!(c["result_inline"], expected);
+    }
+    for (name, mode) in [("stubbed", "stub"), ("skipped", "skip")] {
+        run(
+            &f,
+            &[
+                "--catalog",
+                "catalog.json",
+                "--allow-write",
+                "replay",
+                "retry",
+                "store",
+                "1",
+                "--branch",
+                "main",
+                "--name",
+                name,
+                "--replay-downstream",
+                "--externals",
+                mode,
+            ],
+        );
+        let calls = rows(&f, name);
+        assert_eq!(calls.len(), 3);
+        for row in &calls[1..] {
+            assert_eq!(row["replay_origin"]["mode"], name);
+            if mode == "stub" {
+                assert_eq!(row["result_inline"], expected);
+            } else {
+                assert_eq!(row["result_inline"]["skipped"], true);
+            }
+        }
+        assert_eq!(starts(), "xxx");
+    }
+}
+
+#[test]
+fn store_maintenance_never_recovers_workspace_or_prunes_on_incomplete_evidence() {
+    let f = fixture();
+    record(&f);
+    let orphan = format!("store/blobs/00/{}", "0".repeat(64));
+    f.file(&orphan, "keep");
+    f.file("store/checkpoints/orphaned.json", "{");
+    let gc = ["--root", "work", "--allow-write", "replay", "gc", "store"];
+    assert_eq!(f.value(&gc)["error"]["code"], "incomplete_history");
+    let before = rows(&f, "main")[1]["file_effects"][0]["before"].clone();
+    let after = rows(&f, "main")[3]["file_effects"][0]["after"].clone();
+    let pending = json!({
+        "generation":1,"from_materialized":{"branch":"main","applied_through_seq":5},
+        "to_materialized":{"branch":"main","applied_through_seq":0},
+        "changes":[{"path":"a","before":after,"after":before}]
+    });
+    f.file("work/a", "base\r\n");
+    f.file("store/pending.json", pending.to_string());
+    assert_eq!(f.value(&gc)["error"]["code"], "conflict");
+    assert!(f.0.path().join("store/pending.json").exists());
+    assert_eq!(fs::read(f.0.path().join(orphan)).unwrap(), b"keep");
+    file(&f, "a", Some("base\r\n"));
 }
