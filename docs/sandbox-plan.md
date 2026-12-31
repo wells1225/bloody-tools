@@ -157,10 +157,11 @@ Direct commands and `call` create the profile synchronously.
 The worker waits up to two seconds after registration. A slow current request
 can consume the whole interval. On timeout or normal session exit, the worker
 deletes the unused profile. If preparation was unavailable, the next call
-creates a fresh profile before launch. A failed deletion or worker panic
-blocks that launch. Brisk never retries a tool request. A forced exit during
-the wait can leave an empty registration on disk with no scratch grant.
-Brisk never reuses it.
+creates a fresh profile before launch. A failed deletion at expiry blocks
+the next web call. Shutdown cleanup is best effort. A worker panic aborts
+the entire release process. Brisk never retries a tool request. A forced
+exit during the wait can leave an empty registration with no scratch grant.
+Brisk never reuses it or removes it on a later run.
 
 Windows still permits system resources and files whose ACLs already grant
 access to the container, including files shared with all application packages.
@@ -202,6 +203,8 @@ alternates a browser request, a native read of the same file and a scrape.
 Only the native read should succeed in reading that file. The Windows test
 also checks six distinct AppContainer namespaces across three browser calls
 each in RPC and MCP. Each child must pass the scratch and sibling checks.
+A separate RPC session checks that the unused profile folder disappears
+after idle expiry and again when the client closes its input.
 A refusal on macOS or a kernel without Landlock tests the unsupported path only.
 
 On Windows 11, the release executable passed these checks. A separate RPC
@@ -294,15 +297,16 @@ start through exit, including the last profile cleanup. Each of five sets
 alternated builds for 21 pairs per session length after two warmup pairs.
 The client checked every inline browser response ID, both page markers,
 and scratch cleanup. For a single page, first response times overlapped.
-Closing the session took about 3 ms longer. Four-page sessions finished sooner in
-all five sets, with savings of 21.8 to 54.4 ms including cleanup.
+Closing the session took about 3 ms longer. Four-page sessions finished
+sooner in all five sets, with savings of 21.8 to 54.4 ms including cleanup.
 
 One-shot CLI measurements showed no consistent speedup. The scraper fixture
-looked slower in the main comparison, so a [second check](results/sandbox-windows-cli.jsonl)
+looked slower in the main comparison. A [second check](results/sandbox-windows-cli.jsonl)
 alternated builds within each trial. Each of five runs covered 101 trials
 after five warmups, with both flag settings on each build. The client timed
-process start through exit and checked each sibling read. The new sandboxed
-CLI median ranged from 0.157 ms slower to 0.814 ms faster across runs.
+process start through exit and checked each sibling read. Each row reports
+the four medians in microseconds. The new sandboxed CLI median ranged from
+0.157 ms slower to 0.814 ms faster across runs.
 
 The [initial measurements](results/sandbox-windows-x64.jsonl) cover the
 earlier build `d8353a1`. Both Windows builds in the new comparison exceed

@@ -69,6 +69,63 @@ pub(super) fn identity() -> String {
     String::from_utf16(&path[..end]).unwrap()
 }
 
+#[cfg(windows)]
+fn check_profile_cleanup(mut command: Command, browser: &str) {
+    use std::collections::HashSet;
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let mut child = command
+        .args(["--sandbox-web-tools", "--browser", browser, "rpc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let packages = Path::new(&env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
+    let prefix = format!("brisk.{}.", child.id());
+    let profiles = || {
+        fs::read_dir(&packages)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(&prefix))
+            .collect::<HashSet<_>>()
+    };
+    // A previous process with the same PID may have exited abruptly.
+    let initial = profiles();
+    let mut browse = || {
+        let page = json!({"tool":"browse","args":{"html":"sandbox-probe"}});
+        writeln!(input, "{page}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["data"]["content"], "denied", "{reply}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let current = profiles();
+            let mut new = current.difference(&initial);
+            if let Some(name) = new.next() {
+                assert!(new.next().is_none(), "more than one unused profile");
+                return packages.join(name);
+            }
+            assert!(Instant::now() < deadline, "no unused profile appeared");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let idle = browse();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while idle.try_exists().unwrap() {
+        assert!(Instant::now() < deadline, "unused profile did not expire");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pending = browse();
+    assert_ne!(idle, pending);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert!(!pending.try_exists().unwrap(), "profile remained after EOF");
+}
+
 pub(super) fn test() {
     let f = Fixture::new();
     for command in ["setup", "switch"] {
@@ -233,6 +290,7 @@ pub(super) fn test() {
                     .expect("missing AppContainer");
                 assert!(identities.insert(id), "AppContainer identity reused");
             }
+            check_profile_cleanup(command(), path);
         }
         assert_eq!(
             fs::read_dir(f.0.path()).unwrap().count(),
