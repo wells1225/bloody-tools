@@ -17,26 +17,44 @@ pub(super) fn regex(pattern: &str) -> Result<Regex> {
         .size_limit(1024 * 1024)
         .dfa_size_limit(1024 * 1024)
         .build()
-        .map_err(|e| Error::invalid(format!("Invalid regex: {e}")))
+        .map_err(|e| Error::invalid(format!("Invalid regex: {:.240}", e.to_string())))
 }
-fn expected(kind: &str) -> Error {
-    Error::new("type_error", format!("Expected {kind}"))
+pub(super) fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() => "integer",
+        Value::Number(n) if n.is_u64() => "unsigned integer above i64::MAX",
+        Value::Number(_) => "decimal",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+fn expected(want: &str, v: &Value) -> Error {
+    Error::new("type_error", format!("Expected {want}, got {}", kind(v)))
+}
+fn pair(want: &str, a: &Value, b: &Value) -> Error {
+    Error::new(
+        "type_error",
+        format!("Expected {want}, got {} and {}", kind(a), kind(b)),
+    )
 }
 fn string(v: &Value) -> Result<&str> {
-    v.as_str().ok_or_else(|| expected("string"))
+    v.as_str().ok_or_else(|| expected("string", v))
 }
 fn array(v: &Value) -> Result<&[Value]> {
     v.as_array()
         .map(Vec::as_slice)
-        .ok_or_else(|| expected("array"))
+        .ok_or_else(|| expected("array", v))
 }
 fn boolean(v: &Value) -> Result<bool> {
-    v.as_bool().ok_or_else(|| expected("boolean"))
+    v.as_bool().ok_or_else(|| expected("boolean", v))
 }
 fn index(v: &Value) -> Result<usize> {
     v.as_u64()
         .and_then(|i| usize::try_from(i).ok())
-        .ok_or_else(|| expected("nonnegative index"))
+        .ok_or_else(|| expected("nonnegative index", v))
 }
 fn append(out: &mut String, s: &str) -> Result<()> {
     if out.len() + s.len() > MAX_STRING_BYTES {
@@ -54,11 +72,12 @@ pub(super) struct Bindings {
 impl Bindings {
     pub fn bind(&mut self, id: &str, v: Value) -> Result<()> {
         super::ast::check_depth(&v, 128)?;
-        self.remove(id);
-        self.bytes += encoded_len(&v);
-        if self.bytes > MAX_BINDING_JSON_BYTES {
+        let size = encoded_len(&v);
+        let retained = self.bytes - self.values.get(id).map_or(0, encoded_len);
+        if retained + size > MAX_BINDING_JSON_BYTES {
             return Err(Error::limit("Plan bindings exceed 2 MiB"));
         }
+        self.bytes = retained + size;
         self.values.insert(id.into(), v);
         Ok(())
     }
@@ -79,7 +98,10 @@ pub(super) struct Eval {
 }
 pub(super) fn check_time(deadline: Instant) -> Result<()> {
     if Instant::now() >= deadline {
-        return Err(Error::new("timeout", "Plan deadline exceeded"));
+        return Err(Error::new(
+            "timeout",
+            "Plan exceeded limits.timeout_ms. Reduce work or increase timeout_ms up to 30000",
+        ));
     }
     Ok(())
 }
@@ -107,7 +129,10 @@ impl Eval {
             }
             Expr::Array(a) => Value::Array(self.items(a)?),
             Expr::Object(m) => Value::Object(self.object(m)?),
-            Expr::Apply(op, args) => self.apply(*op, args)?,
+            Expr::Apply(op, args) => self.apply(*op, args).map_err(|e| {
+                let name = serde_json::json!(op);
+                super::context(e, format!("${}", name.as_str().unwrap()))
+            })?,
         };
         match &v {
             Value::String(s) if s.len() > MAX_STRING_BYTES => {
@@ -122,7 +147,13 @@ impl Eval {
     pub fn object(&mut self, m: &BTreeMap<String, Expr>) -> Result<serde_json::Map<String, Value>> {
         let mut size = 0;
         m.iter()
-            .map(|(k, e)| Ok((k.clone(), self.member(e, &mut size)?)))
+            .map(|(k, e)| {
+                Ok((
+                    k.clone(),
+                    self.member(e, &mut size)
+                        .map_err(|err| super::context(err, super::excerpt(k, 80)))?,
+                ))
+            })
             .collect()
     }
     fn items(&mut self, a: &[Expr]) -> Result<Vec<Value>> {
@@ -182,12 +213,13 @@ impl Eval {
             Lt | Lte | Gt | Gte => {
                 let ordering = match (a, b) {
                     (Value::String(x), Value::String(y)) => x.cmp(y),
+                    _ if a.is_u64() && b.is_u64() => a.as_u64().cmp(&b.as_u64()),
                     _ if a.is_i64() && b.is_i64() => a.as_i64().cmp(&b.as_i64()),
                     _ => a
                         .as_f64()
                         .zip(b.as_f64())
                         .and_then(|(x, y)| x.partial_cmp(&y))
-                        .ok_or_else(|| expected("two numbers or two strings"))?,
+                        .ok_or_else(|| pair("two numbers or two strings", a, b))?,
                 };
                 match op {
                     Lt => ordering.is_lt(),
@@ -203,7 +235,17 @@ impl Eval {
                 let (x, y) = a
                     .as_i64()
                     .zip(b.as_i64())
-                    .ok_or_else(|| expected("two i64 integers"))?;
+                    .ok_or_else(|| pair("two i64 integers", a, b))?;
+                if y == 0 && matches!(op, Div | Mod) {
+                    return Err(Error::new(
+                        "arithmetic",
+                        if op == Div {
+                            "Division by zero. Use a nonzero divisor"
+                        } else {
+                            "Modulo by zero. Use a nonzero divisor"
+                        },
+                    ));
+                }
                 match op {
                     Add => x.checked_add(y),
                     Sub => x.checked_sub(y),
@@ -211,7 +253,12 @@ impl Eval {
                     Div => x.checked_div(y),
                     _ => x.checked_rem(y),
                 }
-                .ok_or_else(|| Error::new("arithmetic", "Overflow or division by zero"))?
+                .ok_or_else(|| {
+                    Error::new(
+                        "arithmetic",
+                        "Signed 64-bit integer overflow. Use smaller operands",
+                    )
+                })?
                 .into()
             }
             Trim => string(a)?.trim().into(),

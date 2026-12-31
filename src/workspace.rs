@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Permissions {
-    pub experimental_plans: bool,
+    pub plans: bool,
     pub file_only: bool,
     pub direct: bool,
     pub write: bool,

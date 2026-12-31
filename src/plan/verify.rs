@@ -14,14 +14,14 @@ enum Origin {
     Untrusted,
     Listing,
     Grep,
-    Paths,
+    Paths(Arc<BTreeSet<Arc<str>>>),
     Hits,
     Hit,
 }
 impl Origin {
     fn index(&self) -> Self {
         match self {
-            Self::Paths => Self::ConfinedPath(Default::default()),
+            Self::Paths(paths) => Self::ConfinedPath(paths.clone()),
             Self::Hits => Self::Hit,
             _ => Self::Untrusted,
         }
@@ -30,7 +30,7 @@ impl Origin {
         match s {
             Selector::Index(_) => self.index(),
             Selector::Key(k) => match (self, k.as_str()) {
-                (Self::Listing, "data") => Self::Paths,
+                (Self::Listing, "data") => Self::Paths(Default::default()),
                 (Self::Grep, "data") => Self::Hits,
                 (Self::Hit, "path") => Self::ConfinedPath(Default::default()),
                 _ => Self::Untrusted,
@@ -38,6 +38,20 @@ impl Origin {
         }
     }
 }
+fn alternatives(values: impl IntoIterator<Item = Origin>) -> Option<Arc<BTreeSet<Arc<str>>>> {
+    let mut literals = BTreeSet::new();
+    for v in values {
+        match v {
+            Origin::Literal(s) => {
+                literals.insert(s);
+            }
+            Origin::ConfinedPath(paths) => literals.extend(paths.iter().cloned()),
+            _ => return None,
+        }
+    }
+    Some(Arc::new(literals))
+}
+
 type Env = BTreeMap<String, Origin>;
 
 fn origin(e: &Expr, env: &Env) -> Result<Origin> {
@@ -46,7 +60,7 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
         Expr::Ref(root, parts) => {
             let start = env
                 .get(root)
-                .ok_or_else(|| Error::invalid(format!("Reference out of scope: {root:.80}")))?;
+                .ok_or_else(|| Error::invalid(format!("$ref root {root:.80} is out of scope. Use an earlier binding in this block or an enclosing block")))?;
             parts.iter().fold(start.clone(), Origin::select)
         }
         Expr::Literal(Value::String(s)) => Literal(s.as_str().into()),
@@ -58,10 +72,11 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
             Untrusted
         }
         Expr::Array(a) => {
-            for v in a {
-                origin(v, env)?;
-            }
-            Untrusted
+            let elements = a
+                .iter()
+                .map(|v| origin(v, env))
+                .collect::<Result<Vec<_>>>()?;
+            alternatives(elements).map_or(Untrusted, Paths)
         }
         Expr::Apply(op, args) => {
             let values = args
@@ -70,26 +85,16 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
                 .collect::<Result<Vec<_>>>()?;
             match op {
                 Op::First | Op::Last => values[0].index(),
-                Op::Slice if matches!(values[0], Paths | Hits) => values[0].clone(),
+                Op::Get if matches!(&args[1], Expr::Literal(v) if v.is_u64()) => values[0].index(),
+                Op::Slice if matches!(values[0], Paths(_) | Hits) => values[0].clone(),
+                Op::FilterEq if matches!(values[0], Hits) => Hits,
                 Op::Pluck
                     if matches!(values[0], Hits)
                         && matches!(&values[1],Literal(s) if &**s=="path") =>
                 {
-                    Paths
+                    Paths(Default::default())
                 }
-                Op::Coalesce => {
-                    let mut literals = BTreeSet::new();
-                    for v in values {
-                        match v {
-                            Literal(s) => {
-                                literals.insert(s);
-                            }
-                            ConfinedPath(paths) => literals.extend(paths.iter().cloned()),
-                            _ => return Ok(Untrusted),
-                        }
-                    }
-                    ConfinedPath(Arc::new(literals))
-                }
+                Op::Coalesce => alternatives(values).map_or(Untrusted, ConfinedPath),
                 Op::Concat if values.iter().all(|v| matches!(v, Literal(_))) => {
                     let mut out = String::new();
                     for v in values {
@@ -104,7 +109,7 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
                 }
                 Op::RegexExtract => {
                     if let Literal(pattern) = &values[1] {
-                        expr::regex(pattern)?;
+                        expr::regex(pattern).map_err(|e| super::context(e, "$regex_extract"))?;
                     }
                     Untrusted
                 }
@@ -112,6 +117,63 @@ fn origin(e: &Expr, env: &Env) -> Result<Origin> {
             }
         }
     })
+}
+
+fn validate_fields(tool: &str, a: &Args) -> Result<()> {
+    match (tool, a.text("action")) {
+        ("jsonl", _) => {
+            if a.flag("count") && (a.has("pointer") || a.has("limit") || a.has("skip")) {
+                return Err(Error::invalid(
+                    "count=true counts all matches. Omit pointer, limit and skip",
+                ));
+            }
+            if a.has("eq") && a.has("equals_json") {
+                return Err(Error::invalid("Choose only one of eq and equals_json"));
+            }
+            if (a.has("eq") || a.has("equals_json")) && !a.has("where") {
+                return Err(Error::invalid("Supply where with eq or equals_json"));
+            }
+            if let Some(s) = a.get("equals_json") {
+                crate::document::parse(s.as_bytes()).map_err(|e| {
+                    Error::invalid(format!(
+                        "equals_json must contain valid JSON: {}",
+                        e.message
+                    ))
+                })?;
+            }
+        }
+        ("csv", action @ ("stats" | "select" | "filter")) => {
+            if !a.has("column") {
+                return Err(Error::invalid(format!("action={action} requires column")));
+            }
+            if action == "filter" && !(a.has("op") && a.has("value")) {
+                return Err(Error::invalid("action=filter requires op and value"));
+            }
+        }
+        ("markdown", "section") if !a.has("heading") && !a.has("index") => {
+            return Err(Error::invalid("action=section requires heading or index"));
+        }
+        ("array", action @ ("group" | "pluck")) if !a.has("field") => {
+            return Err(Error::invalid(format!("action={action} requires field")));
+        }
+        ("edit", _) if a.get("old") == Some("") => {
+            return Err(Error::invalid("old must contain nonempty text to replace"));
+        }
+        ("browse" | "scrape", _) => {
+            if let Some(url) = a.get("url")
+                && (!(url.starts_with("http://") || url.starts_with("https://"))
+                    || url
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control()))
+            {
+                return Err(Error::invalid(
+                    "url must start with http:// or https:// and contain no ASCII whitespace or control characters",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 struct Verifier<'a> {
@@ -124,17 +186,19 @@ struct Verifier<'a> {
 
 pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanManifest> {
     if p.version != 1 {
-        return Err(Error::invalid("Expected plan version 1"));
+        return Err(Error::invalid(format!(
+            "Unsupported plan.version {}. Use version 1",
+            p.version
+        )));
     }
-    if !(1..=64).contains(&p.limits.max_calls)
-        || !(1..=MAX_TEXT).contains(&p.limits.max_output_bytes)
-        || !(100..=30000).contains(&p.limits.timeout_ms)
-    {
-        return Err(Error::limit("Invalid plan limits"));
-    }
-    let declared_needs: BTreeSet<_> = p.needs.iter().cloned().collect();
-    if declared_needs.len() != p.needs.len() {
-        return Err(Error::invalid("Duplicate capability"));
+    let mut declared_needs = BTreeSet::new();
+    for effect in &p.needs {
+        if !declared_needs.insert(effect.clone()) {
+            return Err(Error::invalid(format!(
+                "Duplicate capability {:?} in plan.needs. Declare it once",
+                String::from(effect.clone())
+            )));
+        }
     }
     let mut verifier = Verifier {
         ws,
@@ -149,10 +213,13 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
     let mut env = Env::new();
     let calls = verifier.block(&p.steps, &mut env, 1, false)?;
     if calls > p.limits.max_calls {
-        return Err(Error::limit("Worst-case calls exceed max_calls"));
+        return Err(Error::limit(format!(
+            "Worst-case {calls} calls exceed limits.max_calls ({}). Reduce steps or max_iters",
+            p.limits.max_calls
+        )));
     }
     verifier.manifest.worst_case_calls = calls;
-    origin(&p.output, &env)?;
+    origin(&p.output, &env).map_err(|e| super::context(e, "plan.output"))?;
     for effect in &p.needs {
         let enabled = match effect {
             Effect::Backend(alias) => ws.backends.has_server(alias),
@@ -161,8 +228,17 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
                 .any(|t| Effect::from(t.access) == *effect && ws.check(t).is_ok()),
         };
         if !enabled {
+            let flag = match effect {
+                Effect::Read => unreachable!("read is always enabled"),
+                Effect::Write => "--allow-write",
+                Effect::Git => "--allow-git",
+                Effect::System => "--allow-system",
+                Effect::Blood => "--blood DIR",
+                Effect::Net => "--allow-browser, --browser FILE or --firecrawl FILE",
+                Effect::Backend(_) => "--catalog FILE with this server",
+            };
             return Err(Error::denied(format!(
-                "Disabled session capability: {}",
+                "Disabled session capability {:?}. Use {flag} at process startup or remove it from plan.needs",
                 String::from(effect.clone())
             )));
         }
@@ -170,16 +246,23 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
     Ok(verifier.manifest)
 }
 
+const PARALLEL_RULE: &str = "parallel allows only read and blood calls. Move exit_if and references to sibling steps outside parallel";
+
 impl Verifier<'_> {
     fn claim(&mut self, id: &str) -> Result<()> {
         if id.is_empty()
             || id.len() > 64
             || id.as_bytes()[0].is_ascii_digit()
             || !id.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
-            || !self.ids.insert(id.into())
         {
             return Err(Error::invalid(format!(
-                "Invalid or duplicate binding: {id:.80}"
+                "Invalid binding {:?}. Use [A-Za-z_][A-Za-z0-9_]{{0,63}}",
+                super::excerpt(id, 80)
+            )));
+        }
+        if !self.ids.insert(id.into()) {
+            return Err(Error::invalid(format!(
+                "Duplicate binding {id:?}. Use unique step IDs and loop item names throughout the plan"
             )));
         }
         Ok(())
@@ -195,77 +278,99 @@ impl Verifier<'_> {
         for step in steps {
             self.count += 1;
             if self.count > 64 || depth > 4 {
-                return Err(Error::limit("Plan exceeds 64 steps or depth 4"));
+                return Err(Error::limit(format!(
+                    "Step {:.64} is step {} at depth {depth}. Use at most 64 steps and 4 levels",
+                    step.id(),
+                    self.count
+                )));
             }
             self.claim(step.id())?;
-            let (n, value) = match step {
-                Step::Call { id, tool, args } => (1, self.call(id, tool, args, env, parallel)?),
-                Step::Let { expr, .. } => (0, origin(expr, env)?),
-                Step::ExitIf { cond, output, .. } => {
-                    if parallel {
-                        return Err(Error::invalid("exit_if inside parallel"));
-                    }
-                    origin(cond, env)?;
-                    origin(output, env)?;
-                    (0, Origin::Untrusted)
+            let (n, value) = self.step(step, env, depth, parallel).map_err(|e| {
+                if e.code == "capability_denied" {
+                    return e;
                 }
-                Step::If {
-                    cond,
-                    then,
-                    otherwise,
-                    ..
-                } => {
-                    origin(cond, env)?;
-                    let mut other = env.clone();
-                    let a = self.block(then, env, depth + 1, parallel)?;
-                    let b = self.block(otherwise, &mut other, depth + 1, parallel)?;
-                    env.extend(other);
-                    (a.max(b), Origin::Untrusted)
-                }
-                Step::ForEach {
-                    over,
-                    item,
-                    max_iters,
-                    steps,
-                    collect,
-                    break_if,
-                    ..
-                } => {
-                    if !(1..=64).contains(max_iters) {
-                        return Err(Error::limit("Expected max_iters in 1..=64"));
-                    }
-                    self.claim(item)?;
-                    let mut local = env.clone();
-                    local.insert(item.clone(), origin(over, env)?.index());
-                    let body = self.block(steps, &mut local, depth + 1, parallel)?;
-                    for e in collect.iter().chain(break_if) {
-                        origin(e, &local)?;
-                    }
-                    (body.saturating_mul(*max_iters), Origin::Untrusted)
-                }
-                Step::Parallel { steps, .. } => {
-                    if !(1..=16).contains(&steps.len()) {
-                        return Err(Error::limit("Expected 1..=16 parallel steps"));
-                    }
-                    let before = env.clone();
-                    let mut sum = 0usize;
-                    for child in steps {
-                        let mut local = before.clone();
-                        sum = sum.saturating_add(self.block(
-                            std::slice::from_ref(child),
-                            &mut local,
-                            depth + 1,
-                            true,
-                        )?);
-                        env.extend(local);
-                    }
-                    (sum, Origin::Untrusted)
-                }
-            };
+                super::context(e, step.label())
+            })?;
             env.insert(step.id().into(), value);
             calls = calls.saturating_add(n);
         }
         Ok(calls)
+    }
+
+    fn step(
+        &mut self,
+        step: &Step,
+        env: &mut Env,
+        depth: usize,
+        parallel: bool,
+    ) -> Result<(usize, Origin)> {
+        Ok(match step {
+            Step::Call { id, tool, args } => (1, self.call(id, tool, args, env, parallel)?),
+            Step::Let { expr, .. } => (0, origin(expr, env)?),
+            Step::ExitIf { cond, output, .. } => {
+                if parallel {
+                    return Err(Error::invalid("exit_if would stop sibling steps"));
+                }
+                origin(cond, env)?;
+                origin(output, env)?;
+                (0, Origin::Untrusted)
+            }
+            Step::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                origin(cond, env)?;
+                let mut other = env.clone();
+                let a = self.block(then, env, depth + 1, parallel)?;
+                let b = self.block(otherwise, &mut other, depth + 1, parallel)?;
+                env.extend(other);
+                (a.max(b), Origin::Untrusted)
+            }
+            Step::ForEach {
+                over,
+                item,
+                max_iters,
+                steps,
+                collect,
+                break_if,
+                ..
+            } => {
+                if !(1..=64).contains(max_iters) {
+                    return Err(Error::limit(format!(
+                        "max_iters is {max_iters}. Use 1..=64"
+                    )));
+                }
+                self.claim(item)?;
+                let mut local = env.clone();
+                local.insert(item.clone(), origin(over, env)?.index());
+                let body = self.block(steps, &mut local, depth + 1, parallel)?;
+                for e in collect.iter().chain(break_if) {
+                    origin(e, &local)?;
+                }
+                (body.saturating_mul(*max_iters), Origin::Untrusted)
+            }
+            Step::Parallel { steps, .. } => {
+                if !(1..=16).contains(&steps.len()) {
+                    return Err(Error::limit(format!(
+                        "parallel has {} children. Use 1..=16",
+                        steps.len()
+                    )));
+                }
+                let before = env.clone();
+                let mut sum = 0usize;
+                for child in steps {
+                    let mut local = before.clone();
+                    sum = sum.saturating_add(
+                        self.block(std::slice::from_ref(child), &mut local, depth + 1, true)
+                            .map_err(|e| super::context(e, PARALLEL_RULE))?,
+                    );
+                    env.extend(local);
+                }
+                (sum, Origin::Untrusted)
+            }
+        })
     }
 
     fn call(
@@ -279,7 +384,13 @@ impl Verifier<'_> {
         let native = if self.ws.backends.has(name) {
             None
         } else {
-            Some(catalog::lookup(name)?)
+            Some(catalog::lookup(name).map_err(|e| {
+                if name.contains("__") {
+                    super::context(e, "Check the alias and tool in --catalog FILE")
+                } else {
+                    e
+                }
+            })?)
         };
         let effect = match native {
             Some(t) => Effect::from(t.access),
@@ -288,13 +399,14 @@ impl Verifier<'_> {
         if !self.manifest.declared_needs.contains(&effect) {
             return Err(Error::new(
                 "capability_denied",
-                format!("Step {id} ({name}) needs {}", String::from(effect)),
+                format!(
+                    "Step {id:?} calls {name:?}, which requires capability {:?} in plan.needs",
+                    String::from(effect)
+                ),
             ));
         }
         if parallel && !matches!(effect, Effect::Read | Effect::Blood) {
-            return Err(Error::denied(format!(
-                "Step {id} ({name}) is not a parallel read"
-            )));
+            return Err(Error::denied("Move this call outside parallel"));
         }
         self.manifest.inferred_needs.insert(effect.clone());
         match &effect {
@@ -312,12 +424,14 @@ impl Verifier<'_> {
         }
         let mut origins = BTreeMap::new();
         for (k, e) in args {
-            origins.insert(k.as_str(), origin(e, env)?);
+            origins.insert(
+                k.as_str(),
+                origin(e, env).map_err(|err| super::context(err, format!("args.{k:.80}")))?,
+            );
         }
         let Some(t) = native else {
             return Ok(Origin::Untrusted);
         };
-        self.ws.check(t)?;
         let fields = Args(
             args.iter()
                 .map(|(k, e)| {
@@ -344,6 +458,8 @@ impl Verifier<'_> {
         if name == "browse" && args.contains_key("html") == args.contains_key("url") {
             return Err(Error::invalid("Expected exactly one of url or html"));
         }
+        validate_fields(name, &fields)?;
+        self.ws.check(t)?;
         let deep = args
             .get("depth")
             .is_some_and(|e| !matches!(e,Expr::Literal(v) if v==1));
@@ -351,27 +467,35 @@ impl Verifier<'_> {
             if t.field(key).is_none() {
                 continue;
             }
-            let path = match origins.get(key) {
-                None => ".",
+            let mut check = |path: &str| -> Result<()> {
+                let (path, _) = self
+                    .paths
+                    .check(name, path, deep)
+                    .map_err(|e| super::context(e, format!("args.{key}")))?;
+                self.manifest.static_paths.insert(path);
+                Ok(())
+            };
+            match origins.get(key) {
+                None => check(".")?,
                 Some(_) if effect == Effect::Write && !matches!(args[key], Expr::Literal(_)) => {
-                    return Err(Error::denied("Dynamic write targets are forbidden"));
+                    return Err(Error::denied(
+                        "Dynamic write targets are forbidden. Use a literal workspace-relative path in args.path",
+                    ));
                 }
-                Some(Origin::Literal(s)) => s,
+                Some(Origin::Literal(s)) => check(s)?,
                 Some(Origin::ConfinedPath(options))
                     if matches!(effect, Effect::Read | Effect::Blood) =>
                 {
                     for path in options.iter() {
-                        self.manifest
-                            .static_paths
-                            .insert(self.paths.check(name, path, deep)?);
+                        check(path)?;
                     }
-                    continue;
                 }
-                _ => return Err(Error::denied(format!("Step {id}: untrusted dynamic path"))),
+                _ => {
+                    return Err(Error::denied(format!(
+                        "Untrusted dynamic args.{key}. For read or blood use a literal or paths from ls, find, fuzzy or grep. Other calls require literal paths"
+                    )));
+                }
             };
-            self.manifest
-                .static_paths
-                .insert(self.paths.check(name, path, deep)?);
         }
         Ok(match name {
             "ls" | "find" | "fuzzy" => Origin::Listing,

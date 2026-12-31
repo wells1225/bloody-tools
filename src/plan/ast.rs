@@ -81,12 +81,29 @@ impl Plan {
         // Bound recursion before deserializing nested tagged enums or expressions.
         let value = crate::document::parse(bytes)?;
         check_depth(&value, 40)?;
-        serde_json::from_value(value).map_err(|e| Error::invalid(e.to_string()))
+        for (field, min, max) in [
+            ("max_calls", 1, 64),
+            ("max_output_bytes", 1, MAX_TEXT as u64),
+            ("timeout_ms", 100, 30000),
+        ] {
+            if let Some(v) = value["limits"].get(field)
+                && !v.as_u64().is_some_and(|n| (min..=max).contains(&n))
+            {
+                return Err(Error::limit(format!(
+                    "limits.{field} is {:.64}. Use an integer in {min}..={max}",
+                    v.to_string()
+                )));
+            }
+        }
+        serde_json::from_value(value)
+            .map_err(|e| Error::invalid(super::excerpt(&e.to_string(), 480)))
     }
 }
 pub(super) fn check_depth(v: &Value, depth: usize) -> Result<()> {
     if depth == 0 {
-        return Err(Error::limit("Plan JSON nesting is too deep"));
+        return Err(Error::limit(
+            "JSON nesting exceeds the depth limit. Flatten nested arrays or objects",
+        ));
     }
     match v {
         Value::Array(a) => a.iter().try_for_each(|v| check_depth(v, depth - 1)),
@@ -169,6 +186,13 @@ fn optional_expr<'de, D: serde::Deserializer<'de>>(
     Expr::deserialize(d).map(Some)
 }
 impl Step {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Call { id, tool, .. } => format!("Step {id} ({})", super::excerpt(tool, 80)),
+            _ => format!("Step {}", self.id()),
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Call { id, .. }
@@ -194,7 +218,7 @@ pub enum Selector {
     Key(String),
     Index(usize),
 }
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Get,
@@ -249,7 +273,10 @@ impl TryFrom<Value> for Expr {
                 }
                 let (name, v) = m.into_iter().next().unwrap();
                 if name == "$ref" {
-                    return reference(v.as_str().ok_or("Expected a reference string")?);
+                    return reference(
+                        v.as_str()
+                            .ok_or("$ref expects a string such as step.data[0]")?,
+                    );
                 }
                 let op: Op = serde_json::from_value(Value::String(name[1..].into()))
                     .map_err(|_| format!("Unknown expression {name:.80}"))?;
@@ -264,7 +291,7 @@ impl TryFrom<Value> for Expr {
                 let args = match v {
                     _ if *arity.end() == 1 => vec![Self::try_from(v)?],
                     Value::Array(a) if arity.contains(&a.len()) => items(a)?,
-                    _ => return Err(format!("Invalid operands for {name}")),
+                    _ => return Err(format!("{name} expects an array of {arity:?} operands")),
                 };
                 Self::Apply(op, args)
             }
@@ -279,23 +306,28 @@ impl TryFrom<Value> for Expr {
 }
 fn reference(mut s: &str) -> std::result::Result<Expr, String> {
     let root = &s[..s.find(['.', '[']).unwrap_or(s.len())];
+    if root.is_empty() {
+        return Err("$ref requires a nonempty root identifier, for example step.data[0]".into());
+    }
     s = &s[root.len()..];
     let mut parts = Vec::new();
     while !s.is_empty() {
         if let Some(rest) = s.strip_prefix('.') {
             let end = rest.find(['.', '[']).unwrap_or(rest.len());
             if end == 0 {
-                return Err("Empty reference key".into());
+                return Err("Empty $ref key. Supply a field name after each dot".into());
             }
             parts.push(Selector::Key(rest[..end].into()));
             s = &rest[end..];
         } else if let Some((index, rest)) = s.strip_prefix('[').and_then(|s| s.split_once(']')) {
             parts.push(Selector::Index(
-                index.parse().map_err(|_| "Invalid reference index")?,
+                index
+                    .parse()
+                    .map_err(|_| "$ref index must be a nonnegative integer")?,
             ));
             s = rest;
         } else {
-            return Err("Invalid reference syntax".into());
+            return Err("Invalid $ref syntax. Use binding.key[index]".into());
         }
     }
     Ok(Expr::Ref(root.into(), parts))

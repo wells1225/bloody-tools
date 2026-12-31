@@ -360,7 +360,7 @@ fn paths_require_explicit_coverage_for_defaults_and_traversal() {
     f.file("dir/file", "text");
     let config = PlanConfig::new(f.0.path(), None).unwrap();
     for (tool, args, paths) in [
-        ("ls", json!({}), json!(["*"])),
+        ("ls", json!({}), json!(["."])),
         ("stat", json!({}), json!(["dir/**"])),
         ("grep", json!({"pattern":"text"}), json!(["dir/**"])),
         ("find", json!({}), json!(["dir/**"])),

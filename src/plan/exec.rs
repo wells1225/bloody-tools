@@ -3,7 +3,7 @@ use super::{
     ast::{Effect, Step},
     expr::{Eval, MAX_BINDING_JSON_BYTES, check_time},
     hooks::PlanHooks,
-    paths::Paths,
+    paths::{PathMode, Paths},
 };
 use crate::{Args, Error, Reply, Result, Workspace, catalog, encoded_len, execute};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ pub fn execute_plan(
             deadline: start + Duration::from_millis(p.limits.timeout_ms),
             ops: 0,
         },
+        max_calls: p.limits.max_calls,
         loops: 0,
         exit: None,
         stats: Stats {
@@ -45,10 +46,17 @@ pub fn execute_plan(
     run.stats.early_exit = run.exit.is_some();
     let output = match run.exit {
         Some(v) => v,
-        None => run.eval.eval(&p.output)?,
+        None => run
+            .eval
+            .eval(&p.output)
+            .map_err(|e| super::context(e, "plan.output"))?,
     };
-    if encoded_len(&output) > p.limits.max_output_bytes {
-        return Err(Error::limit("Plan output exceeds max_output_bytes"));
+    let size = encoded_len(&output);
+    if size > p.limits.max_output_bytes {
+        return Err(Error::limit(format!(
+            "Output is {size} JSON bytes, above limits.max_output_bytes ({}). Return fewer fields",
+            p.limits.max_output_bytes
+        )));
     }
     check_time(run.eval.deadline)?;
     run.stats.exec_us = start.elapsed().as_micros() as u64;
@@ -63,6 +71,7 @@ struct Run<'a> {
     paths: &'a Paths,
     hooks: &'a mut dyn PlanHooks,
     eval: Eval,
+    max_calls: usize,
     loops: usize,
     exit: Option<Value>,
     stats: Stats,
@@ -82,7 +91,12 @@ impl Call<'_> {
         let reply = if matches!(self.effect, Effect::Backend(_)) {
             let data = ws.backends.call(&ws.root, self.name, self.args.0)?;
             if data["isError"] == true {
-                return Err(Error::new("backend_error", "Backend reported isError"));
+                let detail = data["content"][0]["text"]
+                    .as_str()
+                    .map(|s| super::excerpt(s, 240))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Backend returned isError without a text diagnostic".into());
+                return Err(Error::new("backend_error", detail));
             }
             Reply::new(data)
         } else {
@@ -101,9 +115,8 @@ impl Call<'_> {
         Ok(v)
     }
 }
-fn at(id: &str, mut e: Error) -> Error {
-    e.message = format!("Step {id}: {}", e.message);
-    e
+fn at(step: &Step, e: Error) -> Error {
+    super::context(e, step.label())
 }
 
 impl Run<'_> {
@@ -121,14 +134,33 @@ impl Run<'_> {
             t.validate(&args)?;
             for key in ["path", "left", "right"] {
                 if t.field(key).is_some() {
-                    let path = self.paths.check(
+                    let (path, mode) = self.paths.check(
                         tool,
                         args.get(key).unwrap_or("."),
                         args.num("depth", 1) > 1,
                     )?;
-                    file_only = tool == "grep" && self.paths.file_only(&path);
-                    if self.paths.directory_only(&path) && !self.ws.path(&path, false)?.is_dir() {
-                        return Err(Error::denied("A dir/** grant requires a directory root"));
+                    match mode {
+                        PathMode::FileOnly => {
+                            if self.ws.path(&path, false)?.is_dir() {
+                                let grant = if tool == "ls" {
+                                    "dir/* or dir/**"
+                                } else {
+                                    "dir/**"
+                                };
+                                return Err(Error::denied(format!(
+                                    "{tool} path {:.160} is a directory. Grant {grant} in scope.paths",
+                                    path
+                                )));
+                            }
+                            file_only = matches!(tool.as_str(), "grep" | "ls");
+                        }
+                        PathMode::DirectoryOnly if !self.ws.path(&path, false)?.is_dir() => {
+                            return Err(Error::denied(format!(
+                                "{tool} path {:.160} must be a directory for this scope.paths grant. Grant the file explicitly",
+                                path
+                            )));
+                        }
+                        _ => {}
                     }
                     paths.push(path);
                 }
@@ -144,7 +176,13 @@ impl Run<'_> {
             file_only,
         })
     }
-    fn start(&mut self, c: &Call<'_>) {
+    fn start(&mut self, c: &Call<'_>) -> Result<()> {
+        if self.stats.tool_calls >= self.max_calls {
+            return Err(Error::limit(format!(
+                "Step {} ({}) exceeds limits.max_calls ({})",
+                c.id, c.name, self.max_calls
+            )));
+        }
         self.hooks.on_step_start(
             c.id,
             Some(c.name),
@@ -153,11 +191,15 @@ impl Run<'_> {
         );
         self.stats.steps_executed += 1;
         self.stats.tool_calls += 1;
+        Ok(())
     }
-    fn finish(&mut self, id: &str, start: Instant, result: Result<()>) -> Result<()> {
-        self.hooks
-            .on_step_finish(id, result.is_ok(), start.elapsed().as_micros() as u64);
-        result.map_err(|e| at(id, e))
+    fn finish(&mut self, step: &Step, start: Instant, result: Result<()>) -> Result<()> {
+        self.hooks.on_step_finish(
+            step.id(),
+            result.is_ok(),
+            start.elapsed().as_micros() as u64,
+        );
+        result.map_err(|e| at(step, e))
     }
     fn block(&mut self, steps: &[Step]) -> Result<()> {
         for step in steps {
@@ -170,11 +212,11 @@ impl Run<'_> {
     }
     fn step(&mut self, step: &Step) -> Result<()> {
         let id = step.id();
-        check_time(self.eval.deadline).map_err(|e| at(id, e))?;
+        check_time(self.eval.deadline).map_err(|e| at(step, e))?;
         let start = Instant::now();
         let result = if matches!(step, Step::Call { .. }) {
-            let c = self.prepare(step).map_err(|e| at(id, e))?;
-            self.start(&c);
+            let c = self.prepare(step).map_err(|e| at(step, e))?;
+            self.start(&c)?;
             c.invoke(self.ws, self.eval.deadline)
                 .and_then(|v| self.eval.env.bind(id, v))
         } else {
@@ -182,7 +224,7 @@ impl Run<'_> {
             self.stats.steps_executed += 1;
             self.control(step)
         };
-        self.finish(id, start, result)
+        self.finish(step, start, result)
     }
     fn control(&mut self, step: &Step) -> Result<()> {
         match step {
@@ -218,8 +260,15 @@ impl Run<'_> {
                 collect,
                 break_if,
             } => {
-                let Value::Array(items) = self.eval.eval(over)? else {
-                    return Err(Error::new("type_error", "for_each requires an array"));
+                let source = self.eval.eval(over)?;
+                let Value::Array(items) = source else {
+                    return Err(Error::new(
+                        "type_error",
+                        format!(
+                            "for_each.over requires an array, got {}",
+                            super::expr::kind(&source)
+                        ),
+                    ));
                 };
                 let mut out = Vec::new();
                 let mut size = 0;
@@ -294,11 +343,11 @@ impl Run<'_> {
         let mut next = 0;
         let jobs = steps
             .iter()
-            .map(|s| self.prepare(s).map_err(|e| at(s.id(), e)))
+            .map(|s| self.prepare(s).map_err(|e| at(s, e)))
             .collect::<Result<Vec<_>>>()?;
         let start = Instant::now();
         for (i, call) in jobs.into_iter().enumerate() {
-            self.start(&call);
+            self.start(&call)?;
             if call.effect == Effect::Read {
                 lanes[next].push((i, call));
                 next = 1 - next;
@@ -338,7 +387,7 @@ impl Run<'_> {
         for (step, result) in steps.iter().zip(results) {
             let id = step.id();
             let result = result.and_then(|v| self.eval.env.bind(id, v));
-            status = status.and(self.finish(id, start, result));
+            status = status.and(self.finish(step, start, result));
         }
         status
     }

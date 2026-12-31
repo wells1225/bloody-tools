@@ -75,16 +75,34 @@ pub fn emit_blood_module(plan: &Plan, allowed_effects: &BTreeSet<Effect>) -> Str
         .map(|e| services[e].as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    writeln!(
-        module,
-        "\npub fn plan_main(branch_flag: bool) -> str needs {{ {row} }} {{"
-    )
-    .unwrap();
+    module.push_str("\npub fn plan_main(branch_flag: bool) -> str");
+    if !row.is_empty() {
+        write!(module, " needs {{ {row} }}").unwrap();
+    }
+    module.push_str(" {\n");
     for (i, e) in sites.iter().enumerate() {
         writeln!(module, "    let _s{i} = {}.invoke(\"call\")", services[e]).unwrap();
     }
     module.push_str("    \"ok\"\n}\n");
     module
+}
+
+fn diagnostic(bytes: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(bytes);
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw);
+    let detail = match &parsed {
+        Ok(report) => report["diagnostics"]
+            .as_str()
+            .or_else(|| report["diagnostics"][0].as_str())
+            .or_else(|| report["diagnostics"][0]["message"].as_str()),
+        Err(_) => Some(raw.as_ref()),
+    };
+    let message = detail
+        .and_then(|s| s.lines().find(|line| !line.trim().is_empty()))
+        .unwrap_or(
+            "Blood rejected the effect witness without a diagnostic. Check --plan-blood-check FILE",
+        );
+    super::excerpt(message, 480)
 }
 
 pub fn verify_with_blood(
@@ -117,7 +135,7 @@ pub fn verify_with_blood(
         || Error::new("timeout", "Blood check timed out"),
     )? {
         Captured::Complete(status, _) if status.success() => Ok(()),
-        Captured::Complete(_, out) => Err(Error::new("blood_check", String::from_utf8_lossy(&out))),
+        Captured::Complete(_, out) => Err(Error::new("blood_check", diagnostic(&out))),
         Captured::Truncated(_) => Err(Error::limit("Blood diagnostic exceeds 128 KiB")),
     }
 }

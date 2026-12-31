@@ -15,12 +15,12 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{path::Path, time::Instant};
 
-/// Read-only embedding for the feasibility spike.
+/// Read-only workspace for embedded plan verification and execution.
 pub struct PlanConfig(Workspace);
 impl PlanConfig {
     pub fn new(root: &Path, compiler: Option<&Path>) -> Result<Self> {
         let permissions = Permissions {
-            experimental_plans: true,
+            plans: true,
             ..Default::default()
         };
         let mut ws = Workspace::new(
@@ -72,7 +72,19 @@ pub fn check_only<'a>(verified: &'a VerifiedPlan<'_>) -> &'a PlanManifest {
     verified.manifest()
 }
 
-pub(crate) const DISABLED: &str = "plan requires --experimental-plans at process startup";
+fn excerpt(s: &str, limit: usize) -> String {
+    s.chars()
+        .take(limit)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn context(mut error: Error, label: impl std::fmt::Display) -> Error {
+    error.message = format!("{label}: {}", error.message);
+    error
+}
+
+pub(crate) const DISABLED: &str = "plan requires --allow-plans at process startup";
 
 pub(crate) fn run(ws: &Workspace, bytes: &[u8], check: bool) -> Result<Value> {
     let verified = compile(ws, bytes)?;
@@ -85,7 +97,7 @@ pub(crate) fn run(ws: &Workspace, bytes: &[u8], check: bool) -> Result<Value> {
 }
 
 fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
-    if !ws.permissions.experimental_plans {
+    if !ws.permissions.plans {
         return Err(Error::denied(DISABLED));
     }
     let start = Instant::now();

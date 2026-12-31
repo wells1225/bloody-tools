@@ -1031,6 +1031,10 @@ impl Backends {
             })
         })
     }
+    pub(crate) fn has_any(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
     pub(crate) fn has_server(&self, alias: &str) -> bool {
         self.servers.contains_key(alias)
     }
