@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
 use support::Fixture;
 
-const FLAG: &str = "--experimental-plans";
+const FLAG: &str = "--allow-plans";
+const ALIAS: &str = "--experimental-plans";
 fn plan(steps: Value, output: Value) -> Value {
     json!({"version":1,"needs":["read"],"steps":steps,"output":output})
 }
@@ -48,6 +49,233 @@ fn mcp(f: &Fixture, flags: &[&str], p: &Value) -> Vec<Value> {
     )
 }
 
+#[test]
+fn cli_accepts_either_input_order_and_reports_capability_exit_code() {
+    let f = Fixture::new();
+    let p = plan(json!([]), json!(42));
+    f.file("p.json", p.to_string());
+    for words in [
+        vec!["--check", "p.json"],
+        vec!["p.json", "--check"],
+        vec!["--check", "--stdin"],
+        vec!["--stdin", "--check"],
+        vec!["--check"],
+        vec!["p.json"],
+        vec!["--stdin"],
+        vec![],
+    ] {
+        let mut args = vec![FLAG, "plan"];
+        args.extend(&words);
+        let out = f.run(
+            &args,
+            if words.contains(&"p.json") {
+                b""
+            } else {
+                b"{\"version\":1,\"needs\":[\"read\"],\"steps\":[],\"output\":42}"
+            },
+        );
+        assert!(out.status.success(), "{out:?}");
+        let wire: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if words.contains(&"--check") {
+            assert_eq!(wire["data"]["worst_case_calls"], 0);
+        } else {
+            assert_eq!(wire["data"]["output"], 42);
+        }
+    }
+    for words in [
+        ["--check", "--check"],
+        ["p.json", "--stdin"],
+        ["p.json", "p.json"],
+    ] {
+        assert_eq!(
+            f.value(&[FLAG, "plan", words[0], words[1]])["error"]["code"],
+            "invalid_argument"
+        );
+    }
+    let help = frames(&f, &["--json", ALIAS, "help", "plan"], &[]).remove(0);
+    assert!(help["usage"].as_str().unwrap().contains(FLAG));
+    assert!(!help.to_string().contains(ALIAS));
+    assert_eq!(f.value(&[ALIAS, "plan", "p.json"])["data"]["output"], 42);
+    let p = plan(
+        json!([call("save", "write", json!({"path":"out","content":"x"}))]),
+        Value::Null,
+    );
+    for mode in ["call", "plan"] {
+        let input = if mode == "call" {
+            request(&p)
+        } else {
+            p.clone()
+        };
+        let out = f.run(&[FLAG, mode], input.to_string().as_bytes());
+        assert_eq!(out.status.code(), Some(4));
+        let wire: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            wire["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Step \"save\" calls \"write\"")
+        );
+        assert!(
+            wire["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("capability \"write\" in plan.needs")
+        );
+    }
+}
+
+#[test]
+fn mcp_plan_hints_reflect_available_tools() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.file(
+        "catalog.json",
+        json!({"version":1,"servers":{"demo":{
+            "command":env::current_exe().unwrap(),"server_name":"demo","allow":["echo"],
+            "tools":{"echo":{"name":"echo","inputSchema":{"type":"object"}}}
+        }}})
+        .to_string(),
+    );
+    let catalog = outside.0.path().join("catalog.json");
+    for (mut flags, read_only, open) in [
+        (vec![], true, false),
+        (vec!["--allow-write"], false, false),
+        (vec!["--allow-git"], true, true),
+        (vec!["--catalog", catalog.to_str().unwrap()], false, true),
+    ] {
+        flags.extend([FLAG, "mcp"]);
+        let r = mcp(&f, &flags, &plan(json!([]), Value::Null));
+        let tools = r[1]["result"]["tools"].as_array().unwrap();
+        let t = tools
+            .iter()
+            .find(|t| t["name"] == "bloody_tools_plan")
+            .unwrap();
+        assert_eq!(
+            t["annotations"],
+            json!({"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":open})
+        );
+    }
+}
+
+fn scoped(tool: &str, args: Value, grant: &str) -> Value {
+    let mut p = plan(
+        json!([call("inspect", tool, args)]),
+        json!({"$ref":"inspect.data"}),
+    );
+    p["scope"] = json!({"paths":[grant]});
+    if tool == "git" {
+        p["needs"] = json!(["git"]);
+    }
+    p
+}
+
+#[test]
+fn listing_grants_separate_files_children_and_subtrees() {
+    let f = Fixture::new();
+    f.file("dir/child", "one");
+    f.file("file", "two");
+    let ls = |path: &str, depth: Value, grant: &str| {
+        scoped("ls", json!({"path":path,"depth":depth}), grant)
+    };
+    for grant in ["dir", "*"] {
+        let r = run(&f, &ls("dir", json!(1), grant));
+        assert_eq!(r["error"]["code"], "denied", "{r}");
+        assert!(r["error"]["message"].as_str().unwrap().contains("dir/*"));
+        assert!(!r.to_string().contains("child"));
+    }
+    for grant in ["file", "*"] {
+        assert_eq!(
+            run(&f, &ls("file", json!(1), grant))["data"]["output"],
+            json!(["file"])
+        );
+    }
+    for grant in ["file/*", "file/**"] {
+        assert_eq!(
+            run(&f, &ls("file", json!(1), grant))["error"]["code"],
+            "denied"
+        );
+    }
+    assert_eq!(
+        run(&f, &ls("dir", json!(1), "dir/*"))["data"]["output"],
+        json!(["dir/child"])
+    );
+    assert_eq!(
+        run(&f, &ls("dir", json!(2), "dir/*"))["error"]["code"],
+        "denied"
+    );
+    assert_eq!(
+        run(&f, &ls("dir", json!({"$add":[0,1]}), "dir/*"))["error"]["code"],
+        "denied"
+    );
+    assert_eq!(
+        run(&f, &ls(".", json!(1), "*"))["data"]["output"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        run(&f, &ls(".", json!(1), "*/*"))["error"]["code"],
+        "denied"
+    );
+}
+
+#[test]
+fn git_requires_recursive_grants_for_directory_pathspecs() {
+    let f = Fixture::new();
+    f.file("dir/file", "one\n");
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "dir/file"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(f.0.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    f.file("dir/file", "two\n");
+    let git = |args: Value, grant: &str| {
+        frames(
+            &f,
+            &[FLAG, "--allow-git", "plan"],
+            &[scoped("git", args, grant)],
+        )
+        .remove(0)
+    };
+    assert_eq!(git(json!({}), ".")["error"]["code"], "denied");
+    assert_eq!(
+        git(json!({"path":"dir","action":"log"}), "dir")["error"]["code"],
+        "denied"
+    );
+    for (action, path, grant, expected) in [
+        ("log", "dir/file", "dir/file", "fixture"),
+        ("diff", "dir", "dir/**", "+two"),
+        ("status", ".", "**", "dir/file"),
+    ] {
+        let r = git(json!({"path":path,"action":action}), grant);
+        assert!(
+            r["data"]["output"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{r}"
+        );
+    }
+}
 #[test]
 fn startup_flag_isolates_cli_call_rpc_and_both_mcp_modes() {
     let f = Fixture::new();
@@ -127,6 +355,7 @@ fn cli_file_dry_run_and_session_policy_never_prompt() {
     assert_eq!(replies[0]["data"]["output"], true);
     assert_eq!(fs::read(f.0.path().join("sentinel")).unwrap(), b"ok");
     for mode in ["setup", "switch"] {
+        assert_eq!(f.value(&[mode, ALIAS])["error"]["code"], "invalid_argument");
         assert_eq!(f.value(&[mode, FLAG])["error"]["code"], "invalid_argument");
         assert_eq!(
             f.value(&[mode, "--plan-blood-check=x"])["error"]["code"],
@@ -646,6 +875,309 @@ fn check_only_names_indexed_servers_and_blood_utilities_without_starting_them() 
     assert_eq!(frames(&f, &flags, &[p])[0]["error"]["code"], "denied");
 }
 
+fn sentinel() -> Value {
+    call(
+        "save",
+        "write",
+        json!({"path":"sentinel","content":"unexpected","apply":true}),
+    )
+}
+
+fn rejected(f: &Fixture, p: &Value, code: &str) -> String {
+    let r = frames(f, &[FLAG, "--allow-write", "plan"], std::slice::from_ref(p)).remove(0);
+    assert!(!f.0.path().join("sentinel").exists(), "{p}");
+    assert_eq!(r["error"]["code"], code, "{p} => {r}");
+    r["error"]["message"].as_str().unwrap().into()
+}
+
+#[test]
+fn every_path_alternative_is_checked_before_the_first_write() {
+    let f = Fixture::new();
+    f.file("a.txt", "A");
+    f.file("b.txt", "B");
+    let mut p = plan(
+        json!([
+            call("source","read",json!({"path":"a.txt"})),
+            {"id":"names","op":"let","expr":["a.txt","b.txt"]},
+            call("first","read",json!({"path":{"$ref":"names[0]"}})),
+            {"id":"rows","op":"for_each","over":{"$ref":"names"},"item":"file","max_iters":2,
+            "steps":[call("r","read",json!({"path":{"$ref":"file"}}))],"collect":{"$ref":"r.data.text"}}
+        ]),
+        json!([{"$ref":"first.data.text"},{"$ref":"rows"}]),
+    );
+    p["scope"] = json!({"paths":["sentinel","a.txt","b.txt"]});
+    assert_eq!(run(&f, &p)["data"]["output"], json!(["A", ["A", "B"]]));
+    p["needs"] = json!(["read", "write"]);
+    p["steps"].as_array_mut().unwrap().insert(0, sentinel());
+    for names in [
+        json!(["a.txt", "../escape"]),
+        json!(["a.txt", "outside.txt"]),
+        json!([{"$ref":"source.data.text"}]),
+    ] {
+        p["steps"][2]["expr"] = names;
+        assert!(rejected(&f, &p, "denied").contains("first"));
+        let mut loop_only = p.clone();
+        loop_only["steps"].as_array_mut().unwrap().remove(3);
+        loop_only["output"] = Value::Null;
+        assert!(rejected(&f, &loop_only, "denied").contains("rows"));
+    }
+}
+
+#[test]
+fn filtered_grep_hits_keep_path_provenance() {
+    let f = Fixture::new();
+    f.file("logs/a", "needle");
+    f.file("logs/b", "needle two");
+    let mut p = plan(
+        json!([
+            call("g","grep",json!({"path":"logs","pattern":"needle"})),
+            {"op":"let","id":"hits","expr":{"$filter_eq":[{"$ref":"g.data"},"path","logs/b"]}},
+            call("r","read",json!({"path":{"$ref":"hits[0].path"}}))
+        ]),
+        json!({"$ref":"r.data.text"}),
+    );
+    p["scope"] = json!({"paths":["logs/**"]});
+    assert_eq!(run(&f, &p)["data"]["output"], "needle two");
+}
+
+#[test]
+fn invalid_field_combinations_precede_any_writes_or_external_tools() {
+    let f = Fixture::new();
+    for (tool, args, field) in [
+        ("jsonl", json!({"path":"a","count":true,"skip":1}), "skip"),
+        ("jsonl", json!({"path":"a","count":true,"limit":1}), "limit"),
+        (
+            "jsonl",
+            json!({"path":"a","count":true,"pointer":"/x"}),
+            "pointer",
+        ),
+        ("jsonl", json!({"path":"a","eq":"1"}), "where"),
+        ("jsonl", json!({"path":"a","equals_json":"1"}), "where"),
+        (
+            "jsonl",
+            json!({"path":"a","where":"/x","eq":"1","equals_json":"1"}),
+            "equals_json",
+        ),
+        (
+            "jsonl",
+            json!({"path":"a","where":"/x","equals_json":"[oops"}),
+            "equals_json",
+        ),
+        ("csv", json!({"path":"a","action":"stats"}), "column"),
+        ("csv", json!({"path":"a","action":"select"}), "column"),
+        ("csv", json!({"path":"a","action":"filter"}), "column"),
+        (
+            "csv",
+            json!({"path":"a","action":"filter","column":"x","op":"=="}),
+            "value",
+        ),
+        (
+            "csv",
+            json!({"path":"a","action":"filter","column":"x","value":"1"}),
+            "op",
+        ),
+        (
+            "markdown",
+            json!({"path":"a","action":"section"}),
+            "heading",
+        ),
+        ("array", json!({"path":"a","action":"group"}), "field"),
+        ("array", json!({"path":"a","action":"pluck"}), "field"),
+        ("edit", json!({"path":"a","old":"","new":"x"}), "old"),
+        ("scrape", json!({"url":"file:///x"}), "url"),
+        (
+            "browse",
+            json!({"url":"https://example.invalid/a b"}),
+            "url",
+        ),
+        (
+            "scrape",
+            json!({"url":"https://example.invalid/\u{7f}"}),
+            "url",
+        ),
+    ] {
+        let mut p = plan(json!([sentinel(), call("bad", tool, args)]), Value::Null);
+        p["needs"] = json!(["read", "write", "net", "blood"]);
+        let msg = rejected(&f, &p, "invalid_argument");
+        assert!(
+            msg.contains("bad") && msg.contains(tool) && msg.contains(field),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn diagnostics_name_the_repair_and_comparisons_keep_unsigned_precision() {
+    let f = Fixture::new();
+    let error = |p: &Value| run(&f, p)["error"]["message"].as_str().unwrap().to_owned();
+    for (field, value, range) in [
+        ("timeout_ms", 10, "100..=30000"),
+        ("max_calls", 65, "1..=64"),
+        ("max_output_bytes", 131073, "1..=131072"),
+    ] {
+        let mut p = plan(json!([]), Value::Null);
+        p["limits"] = json!({(field):value});
+        let msg = error(&p);
+        assert!(
+            msg.contains(&format!("limits.{field}"))
+                && msg.contains(&value.to_string())
+                && msg.contains(range),
+            "{msg}"
+        );
+    }
+    for (cap, flag) in [
+        ("write", "--allow-write"),
+        ("git", "--allow-git"),
+        ("system", "--allow-system"),
+        ("net", "--firecrawl FILE"),
+        ("backend:none", "--catalog FILE"),
+    ] {
+        let mut p = plan(json!([]), Value::Null);
+        p["needs"] = json!([cap]);
+        assert!(error(&p).contains(flag));
+        p["needs"] = json!([cap, cap]);
+        assert!(error(&p).contains(&format!("Duplicate capability \"{cap}\"")));
+    }
+    let msg = error(&plan(
+        json!([{"id":"compute","op":"let","expr":{"$ref":"later"}}]),
+        Value::Null,
+    ));
+    assert!(msg.contains("compute") && msg.contains("later") && msg.contains("out of scope"));
+    for root in ["", ".a", "[0]"] {
+        assert!(error(&plan(json!([]), json!({"$ref":root}))).contains("nonempty root"));
+    }
+    for (expr, op, hint) in [
+        (json!({"$trim":1}), "$trim", "string, got integer"),
+        (json!({"$div":[3,0]}), "$div", "Division by zero"),
+        (json!({"$mod":[3,0]}), "$mod", "Modulo by zero"),
+        (json!({"$add":[i64::MAX,1]}), "$add", "overflow"),
+    ] {
+        let msg = error(&plan(json!([]), expr));
+        assert!(msg.contains(op) && msg.contains(hint), "{msg}");
+    }
+    let max = u64::MAX;
+    let p = plan(
+        json!([]),
+        json!([{"$lt":[max-1,max]},{"$lte":[max,max-1]},{"$gt":[max,max-1]},{"$gte":[max-1,max]}]),
+    );
+    assert_eq!(
+        run(&f, &p)["data"]["output"],
+        json!([true, false, true, false])
+    );
+}
+
+#[test]
+fn paths_follow_host_separator_and_name_rules() {
+    let f = Fixture::new();
+    let config = PlanConfig::new(f.0.path(), None).unwrap();
+    let check = |path: &str, grant: &str| {
+        parse_and_verify(
+            &config,
+            scoped("read", json!({"path":path}), grant)
+                .to_string()
+                .as_bytes(),
+        )
+        .is_ok()
+    };
+    for path in [
+        "/outside",
+        r"\outside",
+        "C:relative",
+        "../file",
+        ".GIT/config",
+        "a\0b",
+        "a\rb",
+        "a\nb",
+    ] {
+        assert!(!check(path, "**"));
+    }
+    #[cfg(windows)]
+    {
+        for path in [
+            "LPT1",
+            "dir/CON.txt",
+            "file:stream",
+            "dir/trailing ",
+            "trailing.",
+        ] {
+            assert!(!check(path, "**"));
+        }
+        assert!(check(r"DÍR\File", "dír/file"));
+        assert!(check(r"DÍR\File", "dír/*"));
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(!check(r"dir\file", "**"));
+        assert!(!check("dir/File", "dir/file"));
+    }
+}
+
+#[test]
+fn backend_errors_include_only_a_bounded_single_line_excerpt() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    let dir = outside.0.path();
+    let exe = dir.join(format!("peer{}", env::consts::EXE_SUFFIX));
+    let tool = json!({"name":"check","inputSchema":{"type":"object"}});
+    let replies = [
+        json!({"serverInfo":{"name":"fixture","version":"1"},"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+        json!({"tools":[tool]}),
+        json!({"isError":true,"content":[{"type":"text","text":format!("Missing\ncolumn {} END","é".repeat(300))}]}),
+    ];
+    let mut peer = String::from("fn main() { let mut lines = std::io::stdin().lines();");
+    for (i, result) in replies.iter().enumerate() {
+        let response = json!({"jsonrpc":"2.0","id":i+1,"result":result}).to_string();
+        peer.push_str(&format!(
+            "lines.next().unwrap().unwrap(); println!(\"{{}}\", {response:?});"
+        ));
+        if i == 0 {
+            peer.push_str("lines.next().unwrap().unwrap();");
+        }
+    }
+    peer.push('}');
+    outside.file("peer.rs", peer);
+    assert!(
+        std::process::Command::new("rustc")
+            .current_dir(dir)
+            .arg("peer.rs")
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    outside.file(
+        "catalog.json",
+        json!({"version":1,"servers":{"demo":{
+            "server_name":"fixture","command":exe,"cwd":dir,"allow":["check"],"tools":{"check":tool}
+        }}})
+        .to_string(),
+    );
+    let mut p = plan(
+        json!([call("inspect", "demo__check", json!({}))]),
+        Value::Null,
+    );
+    p["needs"] = json!(["backend:demo"]);
+    let r = frames(
+        &f,
+        &[
+            FLAG,
+            "--catalog",
+            dir.join("catalog.json").to_str().unwrap(),
+            "plan",
+        ],
+        &[p],
+    )
+    .remove(0);
+    assert_eq!(r["error"]["code"], "backend_error", "{r}");
+    let msg = r["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("Missing column") && !msg.contains("END") && !msg.contains('\n'),
+        "{msg}"
+    );
+    assert_eq!(msg[msg.find("Missing").unwrap()..].chars().count(), 240);
+}
+
 fn witness_plan(tool: &str) -> Value {
     let args = match tool {
         "scrape" => json!({"url":"https://example.invalid/"}),
@@ -708,6 +1240,23 @@ fn real_blood_agrees_on_effect_rows_when_available() {
         "--check",
         "--stdin",
     ];
+    let pure = json!({"version":1,"needs":[],"steps":[],"output":42});
+    let module = emit_blood_module(
+        &Plan::parse(pure.to_string().as_bytes()).unwrap(),
+        &Default::default(),
+    );
+    assert!(module.contains("plan_main(branch_flag: bool) -> str {"));
+    assert_eq!(
+        frames(&f, &flags, &[pure])[0]["data"]["inferred_needs"],
+        json!([])
+    );
+    let hidden = Plan::parse(safe.to_string().as_bytes()).unwrap();
+    let err = verify_with_blood(&exe, &hidden, &Default::default()).unwrap_err();
+    assert!(
+        err.message.contains("service_wiring") && err.message.contains("plan.blood:"),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("peak_rss_bytes") && err.message.chars().count() <= 480);
     let r = frames(&f, &flags, &[safe]);
     assert_eq!(r[0]["data"]["inferred_needs"], json!(["read"]), "{r:?}");
     for tool in ["scrape", "write"] {
