@@ -1,5 +1,37 @@
 # Bloody Tools performance
 
+## Speculative pre-warming
+
+A correct guess saved 370.0 ms (95.3%) of waiting on the slow server and 68.1 ms (79.6%) on the faster one. These are medians of paired differences. The [benchmark](../examples/prewarm.rs) uses synthetic peers. The faster case approximates a prepared server's startup delay.
+
+Each case alternated eight lazy and eight pre-warmed sessions on Windows 11 with a Ryzen 7 9800X3D. Both sides used the same release binary, one live slot and the same catalog. Each session asked for help by name, paused, then called the tool once. Times are medians in milliseconds. Brackets show the minimum and maximum. Session time runs from launch through EOF and exit, including the pause. Launches count peers across eight sessions. Windows Job Objects measure peak commit and combined user and kernel CPU for the worker and peers.
+
+| Case | Help | Blocked call | Session | Launches | Peak MiB | CPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Slow, lazy | 0.055 | 389.0 [386.0, 395.5] | 897.4 [894.7, 904.1] | 8 | 50.9 | 85.9 |
+| Slow, pre-warmed | 0.053 | 18.3 [17.0, 23.7] | 530.6 [525.7, 544.6] | 8 | 50.9 | 117.2 |
+| Faster, lazy | 0.045 | 85.6 [85.1, 90.0] | 296.8 [291.3, 302.8] | 8 | 26.9 | 78.1 |
+| Faster, pre-warmed | 0.045 | 17.8 [17.0, 20.5] | 227.8 [223.2, 236.2] | 8 | 26.9 | 109.4 |
+| Wrong server, lazy | 0.049 | 390.1 [385.0, 398.1] | 501.7 [492.6, 522.5] | 8 | 50.9 | 93.8 |
+| Wrong server, pre-warmed | 0.052 | 386.1 [383.6, 396.0] | 497.0 [490.8, 507.5] | 16 | 51.0 | 125.0 |
+
+The slow peer touched 48 MiB and slept 350 ms during initialization. The faster peer touched 24 MiB and slept 50 ms. The pauses of 450 and 150 ms let both finish startup. Savings depend on how much startup fits in that pause. The real call still checks the launch and waits for the reply.
+
+For a wrong guess, help selected A and the call needed B after 50 ms. Both peers used the slow profile. Evicting A cost an extra launch per session. The paired savings ranged from -7.5 to 11.8 ms, so the run showed no clear latency benefit.
+
+The 5 ms peer touched 4 MiB. With four help requests separated by idle expiry, it launched twice at the default `min_cold_ms` of 20. Startup includes process creation, so counts vary. At 150 ms it launched once. Both tests set the miss limit to 10. With the slow peer, a 150 ms idle limit and the default three-miss limit, the fourth request started nothing.
+
+All 48 calls returned the expected input and PID. The run found no errors or leftover peers. With four synthetic servers, all 12 backend queries ranked the intended server first and started it. None of the 32 native or negative queries started a server. Repeating the physical memory and source search queries produced no launches. Neither did `echo`, which matched two servers for one slot.
+
+To repeat on Windows, run these commands from the repository root.
+
+```powershell
+cargo build --release --locked -j 2 --bin bloody-tools --example prewarm
+.\target\release\examples\prewarm.exe .\target\release\bloody-tools.exe 8
+```
+
+On Linux and macOS, use the same build command and run `./target/release/examples/prewarm ./target/release/bloody-tools 8`. These platforms report elapsed time without Windows job counters. The optional pair count defaults to 8 and accepts even numbers from 4 to 32.
+
 ## Bloody Tools 0.4.0 on Windows
 
 Set [`max_live`](backends.md#lifecycle-and-trust-boundaries) to 2 if you switch often between Gateway and Warden. After both servers started, switching took about as long as calling the same server again. Grouped calls showed little difference.
