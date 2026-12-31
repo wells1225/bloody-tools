@@ -14,6 +14,7 @@ mod firecrawl;
 mod git;
 mod health;
 mod protocol;
+mod sandbox;
 mod search;
 mod workspace;
 

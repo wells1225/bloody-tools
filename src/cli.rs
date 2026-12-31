@@ -28,6 +28,7 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
        brisk --browser FILE browse URL    Use a specific absolute browser path
        brisk --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
+       brisk --sandbox-web-tools ...      Require Linux Landlock for browse and scrape (off by default)
        brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).
@@ -72,6 +73,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
+            "--sandbox-web-tools" => o.permissions.web_sandbox = crate::sandbox::Policy::Web,
             _ if matches!(
                 (o.words.first().map(String::as_str), s.as_str()),
                 (Some("csv"), "--value")
@@ -453,10 +455,17 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(0);
     }
-    if matches!(name, "switch" | "setup") && !o.help && o.firecrawl.is_some() {
-        return Err(Error::invalid(format!(
-            "brisk {name} does not use --firecrawl"
-        )));
+    if matches!(name, "switch" | "setup") && !o.help {
+        if o.firecrawl.is_some() {
+            return Err(Error::invalid(format!(
+                "brisk {name} does not use --firecrawl"
+            )));
+        }
+        if matches!(o.permissions.web_sandbox, crate::sandbox::Policy::Web) {
+            return Err(Error::invalid(format!(
+                "brisk {name} does not use --sandbox-web-tools"
+            )));
+        }
     }
     if name == "switch" && !o.help {
         let unsupported = [
@@ -522,6 +531,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         ));
     }
     let mut permissions = o.permissions;
+    permissions.web_sandbox.check()?;
     permissions.trust_workspace_programs = o.trust_workspace_programs;
     permissions.direct = !session;
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));

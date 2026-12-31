@@ -10,6 +10,7 @@ pub(crate) struct Permissions {
     pub git: bool,
     pub system: bool,
     pub trust_workspace_programs: bool,
+    pub web_sandbox: crate::sandbox::Policy,
 }
 
 pub(crate) struct Workspace {

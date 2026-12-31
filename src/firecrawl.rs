@@ -120,7 +120,8 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
     cmd.args(["scrape", url, "--public-only", "--timeout"])
         .arg(timeout.to_string())
         .args(["--concurrency", "1", "--format", "markdown,links"]);
-    let _scratch = external::isolate(&mut cmd, "brisk-scrape-")?;
+    let scratch = external::isolate(&mut cmd, "brisk-scrape-")?;
+    ws.permissions.web_sandbox.apply(&mut cmd, scratch.path())?;
     cmd.env("FIRECRAWL_CLOUD", "off");
     ws.backends.disconnect_if_exclusive();
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 1000);

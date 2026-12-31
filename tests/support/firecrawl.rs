@@ -22,7 +22,11 @@ pub(super) fn peer() {
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
     let url = args[1].as_str();
-    let timeout = if url == URL { "10000" } else { "100" };
+    let timeout = if matches!(url, URL | super::web_sandbox::URL) {
+        "10000"
+    } else {
+        "100"
+    };
     assert_eq!(
         args,
         [
@@ -44,6 +48,7 @@ pub(super) fn peer() {
                     "contentType":"text/html","engine":"local-fetch","creditsUsed":0}
     }});
     match url {
+        super::web_sandbox::URL => result["data"]["markdown"] = super::web_sandbox::probe().into(),
         URL | "https://example.org/ok" => (),
         "https://example.org/blocked" => {
             result["data"]["blocked"] = true.into();

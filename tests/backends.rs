@@ -11,6 +11,8 @@ mod gateway;
 #[path = "support/live.rs"]
 mod live;
 mod support;
+#[path = "support/web_sandbox.rs"]
+mod web_sandbox;
 #[cfg(windows)]
 use fixture::hidden_console_with;
 use fixture::{event, peer};
@@ -1149,6 +1151,7 @@ fn main() {
     browser::test();
     println!("ok: isolated browser, startup flags, budget, timeout and specialist switching");
     firecrawl::test();
+    web_sandbox::test();
     println!("ok: isolated public scrape, cloud disabled, output limits and timeout");
     pinned_node_profile();
     println!("ok: prepared program and source changes block launch and indexing");
