@@ -224,6 +224,11 @@ impl<'a> Walk<'a> {
     ) -> Result<()> {
         let path = self.ws.path(input, false)?;
         if path.is_dir() {
+            if self.ws.permissions.file_only {
+                return Err(Error::denied(
+                    "Recursive traversal needs dir/** in scope.paths",
+                ));
+            }
             for dir in path
                 .ancestors()
                 .skip(1)

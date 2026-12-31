@@ -1,0 +1,95 @@
+//! Opt-in, bounded tool plans. A verified plan borrows its originating session.
+mod ast;
+pub mod blood_witness;
+mod exec;
+mod expr;
+pub mod hooks;
+mod paths;
+mod verify;
+
+use crate::{Error, Result, Workspace, external, workspace::Permissions};
+pub use ast::{Effect, Expr, Limits, Plan, Scope, Step};
+pub use exec::execute_plan;
+pub use hooks::{NoopHooks, PlanHooks, PlanManifest, TraceHooks};
+use serde::Serialize;
+use serde_json::Value;
+use std::{path::Path, time::Instant};
+
+/// Read-only embedding for the feasibility spike.
+pub struct PlanConfig(Workspace);
+impl PlanConfig {
+    pub fn new(root: &Path, compiler: Option<&Path>) -> Result<Self> {
+        let permissions = Permissions {
+            experimental_plans: true,
+            ..Default::default()
+        };
+        let mut ws = Workspace::new(
+            root,
+            permissions,
+            Default::default(),
+            &Default::default(),
+            None,
+            None,
+        )?;
+        ws.plan_blood_check = compiler
+            .map(|p| external::resolve(p, &ws.root, true))
+            .transpose()?;
+        Ok(Self(ws))
+    }
+}
+
+pub struct VerifiedPlan<'a> {
+    ws: &'a Workspace,
+    plan: Plan,
+    paths: paths::Paths,
+    manifest: PlanManifest,
+    verify_us: u64,
+}
+impl VerifiedPlan<'_> {
+    pub fn manifest(&self) -> &PlanManifest {
+        &self.manifest
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct PlanResponse {
+    pub output: Value,
+    pub stats: Stats,
+}
+#[derive(Serialize, Debug)]
+pub struct Stats {
+    pub steps_executed: usize,
+    pub tool_calls: usize,
+    pub early_exit: bool,
+    pub verify_us: u64,
+    pub exec_us: u64,
+}
+
+pub fn parse_and_verify<'a>(config: &'a PlanConfig, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
+    compile(&config.0, bytes)
+}
+pub fn check_only<'a>(verified: &'a VerifiedPlan<'_>) -> &'a PlanManifest {
+    verified.manifest()
+}
+
+pub(crate) fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
+    if !ws.permissions.experimental_plans {
+        return Err(Error::denied(
+            "plan requires --experimental-plans at process startup",
+        ));
+    }
+    let start = Instant::now();
+    let plan = Plan::parse(bytes)?;
+    let paths = paths::Paths::compile(plan.scope.paths.as_deref())?;
+    let manifest = verify::verify(ws, &plan, &paths)?;
+    if let Some(exe) = &ws.plan_blood_check {
+        blood_witness::verify_with_blood(exe, &plan, &manifest.declared_needs)?;
+    }
+    Ok(VerifiedPlan {
+        ws,
+        plan,
+        paths,
+        manifest,
+        verify_us: start.elapsed().as_micros() as u64,
+    })
+}

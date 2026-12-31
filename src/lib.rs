@@ -13,6 +13,7 @@ mod files;
 mod firecrawl;
 mod git;
 mod health;
+pub mod plan;
 mod protocol;
 mod search;
 mod workspace;
@@ -38,9 +39,9 @@ fn without_bom(bytes: &[u8]) -> &[u8] {
 }
 
 #[derive(Debug)]
-struct Error {
-    code: &'static str,
-    message: String,
+pub struct Error {
+    pub code: &'static str,
+    pub message: String,
     outcome_unknown: bool,
 }
 
