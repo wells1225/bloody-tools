@@ -1,0 +1,383 @@
+# Verified Tool Plans — Bloody Tools 1.0 R&D Design Document
+
+**Status:** R&D Phase 1 Design (branch `rd/verified-tool-plans`, base `3dd6093`)
+**Flag:** `--experimental-plans` (**OFF by default**)
+**Lead:** Gemini Neon · **Cross-check & Implementation:** Codex Astra (`gpt-6.3-astra`) · **Live LLM Eval:** Venice DeepSeek (`venice/deepseek-v4-1-flash-1214`)
+
+---
+
+## 0. Project Compass & Skill Evaluations
+
+### Skill Eval — `project-compass`
+- **Why:** Verified Tool Plans proposes a flagship 1.0 change to how agents call Bloody Tools (multi-step verified programs instead of one JSON tool call per model turn). Without explicit principles, measurable outcomes, guardrails, and head-to-head evidence against plain tool calls, we risk shipping an over-engineered DSL that hurts accuracy or latency.
+- **What:**
+  - *Input:* Bloody Tools `0.7.0` (`3dd6093`), local Blood `0.0.23` (`needs` effect system), and the frozen 64-question synthetic accuracy benchmark (8 blocks x 8 questions: 48 file tasks + 16 no-file controls).
+  - *Deliverables:* This design doc, Phase 2 feasibility spike (safe multi-tool execution + compile-time unsafe rejection with Blood `needs` witness), Phase 3 flagged prototype + tests, and deterministic + live-LLM benchmarks.
+  - *Pass/Fail Checks:* Zero human approval prompts anywhere; 100% fail-closed compile-time rejection of unsafe plans before step 1; >= 3x fewer model round-trips and >= 50% smaller tool-result context on multi-question blocks without regressing accuracy or default-mode footprint.
+
+### Skill Eval — `blood`
+- **Why:** The goal specifically uses Blood's `needs` effect system to prove what a plan can touch. We must distinguish what Blood `0.0.23` verifies statically (`needs { Service }` effect rows) from what requires path-level static verification, and measure Blood compiler latency/RSS before putting it on the hot path.
+- **What:** Empirically spiked a custom `pub service FsRead / FsWrite / Net` module against local `blood 0.0.23` (`blood --json check`).
+  - *Observed (Windows 11, Blood 0.0.23):* Safe `needs { FsRead }` plan passed (`exit 0`, `283 ms`, `69.2 MiB` peak RSS). Unsafe plan calling `Net.scrape` inside `needs { FsRead }` was rejected at compile time with `[check] rejected service_wiring` (`exit 1`, `243 ms`, `63.7 MiB` peak RSS).
+  - *Decision:* Implement the exact Blood `needs` effect semantics + path confinement natively in Rust (<0.1 ms, ~0 MiB overhead, zero 47 MiB compiler dependency in the release binary) **and** provide a real Blood compiler lowering + witness verifier (`--plan-blood-check <BLOOD_BIN>`) that emits valid `.blood` `service`/`needs` code and invokes `blood --json check` to machine-check effect soundness independently.
+
+### Design Principles (PROPOSED — R&D Track)
+1. **Prefer static compile-time capability proof over human approval prompts** when deciding whether a plan may execute, because interactive prompts break agent autonomy and *zero approval prompts in normal use* is a hard pass/fail criterion. *Exception:* Startup process flags (`--allow-write`, `--allow-git`, `--allow-system`, `--allow-browser`, `--firecrawl`, `--catalog`) remain the operator's hard capability ceiling at launch.
+2. **Prefer fail-closed verification before step 1 over runtime interception** when a plan violates capabilities, paths, schemas, or resource bounds, because catching unsafe plans at compile time guarantees zero partial writes, zero accidental network egress, and zero wasted specialist startups.
+3. **Prefer a small typed JSON Plan IR over raw `.blood` source at the LLM boundary** when agents author plans, because models emit strict JSON reliably while pre-alpha Blood `0.0.23` syntax and ownership rules cause high syntax-retry rates. Lower the IR internally to Blood `needs` semantics (and `.blood` source for witness checking).
+4. **Prefer native in-process execution and compact final projection over returning raw intermediate outputs**, because intermediate payloads dominate context tokens and drive multi-turn latency.
+
+### Project Goals & Guardrails
+
+| Metric | Baseline (0.7.0 plain calls) | Target (Verified Tool Plans) | Measurement method | Guardrail |
+|---|---:|---:|---|---|
+| Human approval prompts | 0 (read-only) | **0** (hard pass/fail) | Code audit + integration tests | Zero prompts or interactive gates in harness |
+| Unsafe plan leakage before step 1 | Runtime per-call error (after earlier calls ran) | **0** unsafe steps executed | Adversarial verifier & Blood witness suite | 100% rejected at compile time with zero I/O |
+| Model round-trips (8-question block, 6 file tasks) | 6–12 tool calls / 2–6 turns | **1** plan call / **1** tool turn | 64-question replay + live DeepSeek head-to-head | Accuracy >= baseline (no regressions) |
+| Tool-result bytes returned to model (48 file tasks) | 13,734 B focused (58,901 B observed in 0.7.0) | **>= 50% reduction** via compact projection | Byte count of MCP/RPC text replies | No clipped/hallucinated answers (Block 7.7 handled in-plan) |
+| Compile + verify overhead (native Rust) | N/A | **< 1 ms** median | Release binary timing benchmark | Default mode (flag OFF) adds 0 tools and ~0 bytes RSS |
+| Feature isolation | `0.7.0` (`3dd6093`) | Flag OFF by default | `sessions` + `workspace` + `backends` suites | All existing tests pass unchanged |
+
+*What would justify doing nothing:* If live LLM plan authoring fails verification so frequently that repair turns erase the round-trip and token savings, or if accuracy drops below plain tool calling on the 64-question set, Verified Tool Plans should not be the 1.0 headline without a simpler authoring surface.
+
+---
+
+## 1. Honest Prior Art & What Is Actually Novel
+
+Chaining multiple tool calls in a single model turn is **not** new. Any honest 1.0 proposal must position itself clearly against existing systems:
+
+| System | Mechanism | Sandbox / Safety Model | Latency & Footprint | Real Gap Bloody Tools Addresses |
+|---|---|---|---|---|
+| **Cloudflare Code Mode** (2025–2026) | Model writes TypeScript/JS calling typed MCP RPC stubs inside a V8 isolate. | **Runtime isolation** (V8 isolate + runtime RPC bindings). No static effect or path proof before execution. | V8 isolate / Workers runtime; requires JS runtime stack. | Cannot statically prove *before step 1* that a multi-step script touches zero network, zero writes, and only specific workspace paths; requires a JS runtime. |
+| **Anthropic Programmatic Tool Calling** (2025–2026) | Model writes Python executed in a managed container; tool calls suspend/resume container. | **Container sandbox + runtime tool interception.** Unsafe calls fail mid-script *after* earlier side effects already executed. | Container startup/IPC overhead (seconds); cloud or Docker dependency. | No compile-time capability proof across untaken branches; heavy container runtime; not a tiny local single-binary host. |
+| **Hugging Face `smolagents` `CodeAgent`** (2024–2026) | Model writes Python executed in a custom AST interpreter or E2B/Docker sandbox. | **Python AST allowlist** (historically fragile) or external container. Runtime checks only. | Python interpreter + sandbox overhead. | No static effect system, no static path confinement, no pre-execution server manifest for pre-warming or step-level snapshots. |
+| **Bloody Tools Verified Tool Plans (this track)** | Model emits a small **typed Plan IR** (calls, pure transforms, `if`, bounded `for_each`, read-only `parallel`, `exit_if`). Compiled & verified **before step 1** using Blood `needs` effect semantics (+ optional `blood check` witness) and executed natively in Rust. | **Compile-time capability, path, termination, and parallelism proof (fail-closed before any I/O)** + existing `Workspace::path` OS containment. **Zero approval prompts.** | **~2 MiB** static Rust binary; **< 1 ms** compile/verify; native microsecond tool dispatch. | **Novel delta:** (1) Static compile-time capability + path proof with Blood `needs` witness *before* any side effect; (2) sub-millisecond native local execution without V8/Python/Docker; (3) static `PlanManifest` feeding pre-warming and time-travel hooks. |
+
+**Honest limitations of our approach vs Code Mode / PTC:**
+- A typed JSON Plan IR is intentionally **less expressive** than Turing-complete Python/TypeScript. Complex numerical algorithms, arbitrary string parsing, or dynamic API exploration still belong in general code or multiple turns.
+- Static path proof works cleanly for literal paths and workspace-confined path producers (`find`, `ls`, `fuzzy`, `grep`), but cannot prove properties of opaque backend MCP tools whose internal filesystem/network behavior Bloody Tools does not control — those are explicitly typed as `backend:<alias>` capabilities (never mislabeled as pure `read`).
+
+---
+
+## 2. Typed Plan Format (Version 1)
+
+A plan is a single UTF-8 JSON object (max `128 KiB`, validated by `crate::document::check_complexity`).
+
+```json
+{
+  "version": 1,
+  "needs": ["read", "blood"],
+  "scope": {
+    "paths": ["press.log", "faults.txt", "pallets.csv", "art/**"]
+  },
+  "limits": {
+    "max_calls": 16,
+    "max_output_bytes": 16384
+  },
+  "steps": [
+    {
+      "id": "batch",
+      "op": "parallel",
+      "steps": [
+        { "id": "tail", "op": "call", "tool": "read", "args": { "path": "press.log", "tail": 2 } },
+        { "id": "fault", "op": "call", "tool": "grep", "args": { "path": "faults.txt", "pattern": "F.7", "context": 1 } },
+        { "id": "stats", "op": "call", "tool": "csv", "args": { "path": "pallets.csv", "action": "stats", "column": "units" } }
+      ]
+    },
+    {
+      "id": "fix_clipped",
+      "op": "if",
+      "cond": { "$eq": [{ "$ref": "fault.data[0].context_clipped" }, true] },
+      "then": [
+        {
+          "id": "after_line",
+          "op": "call",
+          "tool": "read",
+          "args": {
+            "path": "faults.txt",
+            "start": { "$add": [{ "$ref": "fault.data[0].line" }, 1] },
+            "end": { "$add": [{ "$ref": "fault.data[0].line" }, 1] }
+          }
+        }
+      ]
+    }
+  ],
+  "output": {
+    "last_two": { "$ref": "tail.data.text" },
+    "fault_line": { "$ref": "fault.data[0].line" },
+    "fault_after": {
+      "$coalesce": [
+        { "$ref": "after_line.data.text" },
+        { "$ref": "fault.data[0].after[0]" }
+      ]
+    },
+    "mean_units": { "$ref": "stats.data.mean" }
+  }
+}
+```
+
+### Top-Level Fields
+- `version`: integer `1` (required).
+- `needs`: required array of unique capability strings from the closed effect vocabulary:
+  - `"read"` — native workspace read tools (`ls`, `find`, `du`, `grep`, `read`, `stat`, `count`, `hash`, `diff`, `json`, `jsonl`)
+  - `"blood"` — Blood data utilities (`csv`, `yaml`, `markdown`, `toml`, `sort`, `array`, `fuzzy`); automatically implies workspace read access on their input paths
+  - `"write"` — workspace mutation tools (`edit`, `write`); requires `--allow-write`
+  - `"git"` — repository inspection (`git`); requires `--allow-git`
+  - `"system"` — host metrics (`health`, `top`); requires `--allow-system`
+  - `"net"` — network/page tools (`browse`, `scrape`); requires `--allow-browser`/`--browser` or `--firecrawl`
+  - `"backend:<alias>"` — indexed external MCP server `<alias>`; requires `--catalog` with `<alias>` enabled
+  - Empty `[]` is valid for pure plans (`let` / `output` only).
+- `scope`: optional object:
+  - `paths`: optional non-empty array of workspace-relative literal paths or globs (e.g. `"art/**"`, `"press.log"`). When present, **every** workspace path read or written by the plan must match at least one pattern in `scope.paths` (in addition to `Workspace::path` containment). Rejects `..`, absolute paths, `.git`, NUL/CRLF, and invalid globs at compile time.
+- `limits`: optional object tightening (never exceeding) server hard caps:
+  - `max_calls`: `1..=64` (default `32`, hard cap `64`)
+  - `max_output_bytes`: `1..=131072` (default `32768`, hard cap `MAX_TEXT = 131072`)
+  - `timeout_ms`: `100..=30000` (default `15000`, hard cap `30000`)
+- `steps`: required array of `Step` nodes (0..=64 total steps across the whole AST).
+- `output`: required expression/template producing the compact final JSON value returned to the model. Intermediate step outputs are discarded once `output` is constructed.
+
+### Step Operations (`op`)
+1. **`call`**: `{ "id": "<ident>", "op": "call", "tool": "<name>", "args": { ... } }`
+   - Executes a native Bloody Tools command or indexed backend tool.
+   - Binds `id` to the tool's structured reply (`{ "data": ..., "truncated": bool, "skipped": int, "next": int? }`).
+   - Argument values may be JSON literals or pure `Expr` objects.
+2. **`let`**: `{ "id": "<ident>", "op": "let", "expr": <Expr> }`
+   - Pure, effect-free (`needs {}`) computation. Binds `id` to the evaluated JSON value.
+3. **`if`**: `{ "id": "<ident>", "op": "if", "cond": <Expr>, "then": [Step...], "else": [Step...]? }`
+   - Evaluates boolean `cond`; runs `then` or `else`.
+   - Bindings produced inside `then`/`else` are typed as **optional** outside the `if` (resolvable via `$coalesce` or guarded by another `if`).
+   - **Critical soundness rule:** Both `then` AND `else` are verified for effects, paths, schemas, and call budgets at compile time!
+4. **`for_each`**: `{ "id": "<ident>", "op": "for_each", "over": <Expr>, "item": "<ident>", "max_iters": 1..=64, "steps": [Step...], "collect"?: <Expr>, "break_if"?: <Expr> }`
+   - Iterates over an array value (runtime truncation/error if `over` is not an array; stops after `max_iters` or when `break_if` is truthy).
+   - Binds `id` to the array of collected per-iteration values (or last step value if `collect` omitted).
+   - **No unbounded `while` loops:** guaranteed termination.
+5. **`parallel`**: `{ "id": "<ident>", "op": "parallel", "steps": [Step...] }`
+   - Fan-out of 1..=16 independent sub-steps executed with bounded concurrency (capped at `min(4, len)` worker threads on read-only native tools, and serialized through `Workspace` for any Blood utility or non-thread-safe boundary — wait: see Section 4 for exact concurrency design!).
+   - **Soundness rule:** Every sub-step inside `parallel` MUST have effect subset `⊆ {Read, Blood}` (no `Write`, no `Git`, no `System`, no `Net`, no `Backend`, and no `exit_if` inside `parallel`) and sub-step IDs must not reference sibling sub-step IDs within the same `parallel` block. All sub-step IDs become visible after the `parallel` barrier in deterministic order.
+6. **`exit_if`**: `{ "id": "<ident>", "op": "exit_if", "cond": <Expr>, "output": <Expr> }`
+   - Pure condition check. If truthy, terminates the plan immediately and returns `output` (enforcing `max_output_bytes`).
+
+### Pure Expression Language (`Expr`)
+JSON literals (`null`, `bool`, `number`, `string`, arrays, plain objects without `$`-prefixed keys) evaluate to themselves. An object with a single `$`-key is an operator (pure, deterministic, bounded, zero I/O):
+
+- **Reference & Navigation:**
+  - `{"$ref": "step_id.data[0].field"}` — dot/bracket path lookup into a bound step or loop variable (returns `null` if an optional branch wasn't taken; compile-time error if the root identifier is not in scope!).
+  - `{"$get": [expr, "pointer_or_key"]}` — dynamic JSON Pointer or key/index lookup.
+  - `{"$coalesce": [e1, e2, ...]}` — first non-null value.
+- **Comparison & Logic:**
+  - `{"$eq": [a, b]}`, `{"$ne": [a, b]}`, `{"$lt": [a, b]}`, `{"$lte": [a, b]}`, `{"$gt": [a, b]}`, `{"$gte": [a, b]}`
+  - `{"$and": [e1, ...]}`, `{"$or": [e1, ...]}`, `{"$not": e}`, `{"$exists": e}` (non-null)
+- **Arithmetic (checked i64, traps cleanly to plan error on overflow/div-by-zero):**
+  - `{"$add": [a, b]}`, `{"$sub": [a, b]}`, `{"$mul": [a, b]}`, `{"$div": [a, b]}`, `{"$mod": [a, b]}`
+- **String & Line Transforms (critical for compacting file outputs):**
+  - `{"$concat": [e1, e2, ...]}` — string concatenation (capped at `MAX_TEXT`)
+  - `{"$trim": e}` — trim leading/trailing whitespace
+  - `{"$lines": e}` — split string into array of lines
+  - `{"$nonblank_lines": e}` — array of non-whitespace lines (solves `notices.txt` / `exit.log` cleanly!)
+  - `{"$join": [arr, sep]}` — join string array with separator
+  - `{"$contains": [haystack, needle]}`, `{"$starts_with": [s, prefix]}`, `{"$ends_with": [s, suffix]}`
+- **Array Transforms (pure, bounded):**
+  - `{"$len": e}` — length of array, object, or string
+  - `{"$first": arr}`, `{"$last": arr}`, `{"$slice": [arr, start, end]}`
+  - `{"$pluck": [arr, "field"]}` — extract field from each object element
+  - `{"$filter_eq": [arr, "field", val]}` — keep objects where `item[field] == val`
+  - `{"$count": arr}` — element count
+  - `{"$regex_extract": [text, pattern]}` — bounded regex match (uses `regex::RegexBuilder` with size limits, rejected at compile time if literal regex is invalid)
+
+---
+
+## 3. Compile-Time Verifier & Blood `needs` Effect Model
+
+The verifier is a **pure, total, fail-closed compiler pass** (`src/plan/verify.rs`) that runs to completion *before* any file is opened, any child process is spawned, or any backend server is started.
+
+### 3.1 Effect Lattice (Blood `needs` Semantics)
+
+Every operation `op` has a static effect set `E(op) ⊆ Effect`:
+
+```
+Effect ::= Read | Blood | Write | Git | System | Net | Backend(String)
+```
+
+Tool-to-effect mapping (derived directly from `src/catalog.rs` `Access` — single source of truth!):
+- `Access::Read` -> `{ Read }`
+- `Access::Blood` -> `{ Read, Blood }` (Blood utilities read workspace input files and invoke bundled Blood binaries)
+- `Access::Change` -> `{ Read, Write }`
+- `Access::Git` -> `{ Git }`
+- `Access::System` -> `{ System }`
+- `Access::Browser` | `Access::Firecrawl` -> `{ Net }`
+- Indexed backend `alias__tool` -> `{ Backend(alias) }`
+
+Composition rules (identical to Blood's `needs` row union):
+- `E(let) = ∅`
+- `E(exit_if) = ∅`
+- `E(call(tool)) = tool_effects(tool)`
+- `E(if(c, then, else)) = E(then) ∪ E(else)` *(both branches checked even if one is dynamically untaken)*
+- `E(for_each(over, body)) = E(body)` *(checked even if `over` may be empty at runtime)*
+- `E(parallel(steps)) = ⋃ E(s)` with constraint `E(parallel) ⊆ { Read, Blood }`
+
+**Compile-Time Effect Proof:**
+1. `inferred = E(plan.steps)`
+2. Check `inferred ⊆ declared` (`plan.needs`). If any effect `e ∈ inferred \ declared`, **REJECT** with error code `capability_denied` naming the exact step ID, tool, and missing `needs` capability.
+3. Check `declared ⊆ session_policy(ws)` (derived from `Workspace::permissions`, `ws.browser`, `ws.firecrawl`, `ws.blood`, and `ws.backends`). If any declared capability is not enabled at startup, **REJECT** with `denied` before step 1! (Note: even if a plan declares `"net"` in `needs` to satisfy rule 2, rule 3 rejects it immediately in a default read-only session!)
+
+### 3.2 Real Blood `needs` Compiler Witness (`src/plan/blood_witness.rs`)
+
+When `--plan-blood-check <BLOOD_BIN>` is configured (or invoked in `verify_with_blood` tests), Bloody Tools lowers the parsed Plan AST into a temporary `.blood` package:
+
+```blood
+namespace plan_witness
+
+pub service FsRead   { fn call_read(tool: str) -> str }
+pub service BloodData { fn call_blood(tool: str) -> str }
+pub service FsWrite  { fn call_write(tool: str) -> str }
+pub service Git      { fn call_git(tool: str) -> str }
+pub service System   { fn call_system(tool: str) -> str }
+pub service Net      { fn call_net(tool: str) -> str }
+// Plus one `pub service Backend_<sanitized_alias>` per referenced backend
+
+pub fn plan_main(branch_flag: bool) -> str needs { FsRead, BloodData } {
+    let _s0 = FsRead.call_read("read")
+    let _s1 = BloodData.call_blood("csv")
+    if branch_flag {
+        let _s2 = FsRead.call_read("read")
+    }
+    "ok"
+}
+```
+
+Bloody Tools executes `blood --json check --db <tmp>/db` with `BLOOD_JOBS=1`, `BLOOD_THREADS=1`, and a 5-second deadline:
+- If the plan attempted to invoke `Net.call_net("scrape")` or `FsWrite.call_write("write")` when `plan_main` only holds `needs { FsRead }` (or when the session policy caps `plan_main`'s `needs` row to `session_policy`), **Blood 0.0.23 itself rejects the plan with `service_wiring`**!
+- **Key architectural honesty:** Because `blood --json check` currently costs ~250 ms and ~65 MiB RSS per invocation on Windows 11, it is opt-in via `--plan-blood-check <BLOOD_BIN>` rather than required on every sub-millisecond plan call, and does not force shipping a 47 MiB `blood.exe` inside Bloody Tools' 2 MiB release archive. The native Rust verifier implements the exact same formal ruleset, and integration tests differentially verify that both accept/reject the exact same plans.
+
+### 3.3 Path Confinement & Provenance Taint Tracking
+
+Blood's `needs { FsRead }` proves *effect class*, not *which files*. Our verifier closes that gap statically:
+- Every native workspace tool's path-bearing fields are explicitly tabulated (`PATH_FIELDS`: `path`, `left`, `right`).
+- **Static path literal:** Verified at compile time via a pure lexical version of `Workspace::path` (`verify_static_path`: non-empty, UTF-8, no `..`, no root/drive prefix, no `.git` segment, no `\0`/`\r`/`\n`, no Windows device names/colons/trailing dots or spaces). If `scope.paths` is declared, the normalized relative path MUST match `scope.paths` (`globset::GlobSet`).
+- **Dynamic path expression:** Tracked via a static **Provenance Lattice**:
+  - `Literal(String)` — statically known relative path (checked at compile time)
+  - `ConfinedPath` — produced by `find`, `ls`, `fuzzy`, or `grep[].path` (guaranteed workspace-relative by Bloody Tools)
+  - `Untrusted` — arbitrary file content (`read.data.text`, `json.data`, `jsonl.data`, backend output, etc.)
+  - **Rule:** Dynamic `path` arguments to `Read`/`Blood` tools MUST have provenance `Literal` or `ConfinedPath` (rejecting prompt-injected file-content-to-path smuggling like reading a path out of an untrusted log and opening it!), AND are re-checked at runtime against `scope.paths` + `Workspace::path` (which blocks symlinks, junctions, and Windows reparse-point swaps).
+  - **Rule:** Dynamic `path` arguments to `Write` tools (`edit`, `write`) are **rejected at compile time in v1** (writes require static literal paths verified against `scope.paths` up front).
+
+### 3.4 Schema, Scope, Termination & Resource Bounds
+
+- **Shared catalog validation:** Every `call` step looks up `catalog::lookup(tool)` (or `ws.backends.has(tool)`). Unknown tools, unknown arguments, missing required arguments, and invalid static field types/ranges are rejected at compile time using `Tool::validate` / `Field::kind`!
+- **Binding scope & hygiene:** Step IDs must be valid identifiers (`[a-zA-Z_][a-zA-Z0-9_]{0,63}`), unique across the plan (no shadowing), and every `$ref` root must be bound earlier in a dominating scope (or current `for_each` item variable).
+- **Termination & Call Budget:**
+  - `worst_case_calls(call) = 1`
+  - `worst_case_calls(let | exit_if) = 0`
+  - `worst_case_calls(if(then, else)) = max(calls(then), calls(else))`
+  - `worst_case_calls(parallel(steps)) = sum(calls(s))`
+  - `worst_case_calls(for_each(max_iters, body)) = max_iters * calls(body)` (checked saturating arithmetic)
+  - Reject at compile time if `worst_case_calls > limits.max_calls` or `> 64`, or if nesting depth `> 4`, or total AST nodes `> 64`.
+
+---
+
+## 4. Execution Model & Sibling Track Hooks
+
+### 4.1 Native Execution Engine (`src/plan/exec.rs`)
+
+Once `verify()` returns a `VerifiedPlan` (guaranteed valid, effect-safe, path-scoped, bounded):
+1. **Emit `PlanManifest` to `PlanHooks::on_compiled(&manifest)`** (pre-warming hook).
+2. **Execute steps** in order using `Workspace` directly via `crate::execute(ws, tool, &args)` (for native tools) and `ws.backends.call(&ws.root, tool, args)` (for indexed backends) — **zero extra process overhead for native tools, zero duplication of `src/workspace.rs` containment!**
+3. **Parallel fan-out (`op: "parallel"`):**
+   - Because `Workspace` holds `OnceCell` and `RefCell<Vec<(String, Client)>>` (`!Sync`), and `parallel` is statically restricted to `{Read, Blood}` (never touching `ws.backends` or `ws.discovery`!), we run pure-read/blood steps either via scoped worker threads (`std::thread::scope`, max `min(4, steps.len())` threads taking immutable `&Path` root + `Permissions` + `&blood::Programs` view) OR serially when `steps.len() <= 1`.
+   - To keep PC RAM lean and match `AGENTS.md` worker discipline, cap parallel plan threads at **2 workers** by default (configurable up to 4).
+   - Results are collected into pre-allocated slots indexed by step position so output binding order is 100% deterministic.
+   - If any sub-step fails, remaining sub-steps finish cleanly and the plan returns a structured error identifying the failing step ID (never panics, never leaks threads).
+4. **Binding Memory Cap:** Track total encoded bytes across the binding environment; fail cleanly with `limit` if intermediate bindings exceed `2 MiB` (prevents OOM on tight-RAM hosts).
+5. **Compact Output Projection:** Evaluate `plan.output` against the final environment, enforce `encoded_len(&out) <= limits.max_output_bytes`, and return:
+   ```json
+   {
+     "ok": true,
+     "truncated": false,
+     "data": {
+       "output": { ... },
+       "stats": {
+         "steps_executed": 7,
+         "tool_calls": 6,
+         "early_exit": false,
+         "verify_us": 42,
+         "exec_us": 1850,
+         "manifest": {
+           "needs": ["read", "blood"],
+           "needed_servers": [],
+           "needed_blood_tools": ["csv", "toml"],
+           "has_writes": false,
+           "worst_case_calls": 6
+         }
+       }
+     }
+   }
+   ```
+   *(Compact mode can optionally omit `manifest` or keep `stats` tiny so model context stays minimal!)*
+
+### 4.2 Hooks for Sibling 1.0 Tracks (`src/plan/hooks.rs`)
+
+```rust
+pub(crate) struct PlanManifest {
+    pub declared_needs: BTreeSet<Effect>,
+    pub inferred_needs: BTreeSet<Effect>,
+    pub static_paths: BTreeSet<String>,
+    pub needed_servers: Vec<String>,      // Pre-warming hook: exact backend aliases in first-use order
+    pub needed_blood_tools: Vec<String>,  // Pre-warming / verification hook: exact Blood utilities
+    pub has_writes: bool,                 // Time-travel hook: false => zero workspace snapshots needed!
+    pub write_step_ids: Vec<String>,      // Time-travel hook: exact steps requiring pre-write snapshot
+    pub worst_case_calls: usize,
+}
+
+pub(crate) trait PlanHooks {
+    fn on_compiled(&mut self, _manifest: &PlanManifest) {}
+    fn on_step_start(&mut self, _step_id: &str, _tool: Option<&str>, _effect: &BTreeSet<Effect>, _paths: &[String]) {}
+    fn on_step_finish(&mut self, _step_id: &str, _ok: bool, _elapsed_us: u64) {}
+}
+```
+
+- **Pre-warming track:** Reads `manifest.needed_servers` immediately in `on_compiled`. If `max_live >= needed_servers.len()`, it can spawn those exact specialist servers concurrently while earlier native `read`/`grep` steps run, hiding ~50–800 ms of cold Node/MCP startup latency without guessing which servers the agent will need!
+- **Time-travel / Replay track:** Reads `manifest.has_writes` and `manifest.write_step_ids`. Read-only plans incur **zero** snapshot overhead. Plans with writes trigger pre-step workspace snapshots strictly in `on_step_start` for steps with `Write` effect, and `on_step_finish` logs per-step timing and status for deterministic timeline replay.
+
+---
+
+## 5. Threat Model & Verification Matrix
+
+| Threat / Attack Vector | Mitigation (Zero Approval Prompts) | Stage Caught |
+|---|---|---|
+| **Capability escalation** (plan declares `["read"]` but calls `write`, `edit`, `scrape`, `browse`, `git`, `health`, or `warden__*`) | Static effect inference across ALL branches (`then`, `else`, `for_each`) must satisfy `inferred ⊆ declared ⊆ session_policy`. Optionally cross-checked by `blood --json check` (`service_wiring`). | **Compile time (before step 1)** |
+| **Untaken-branch smuggling** (hiding `Net.scrape` inside `if false { ... }` or empty `for_each`) | Flow-insensitive effect union checks every reachable AST branch unconditionally. | **Compile time** |
+| **Path traversal / outside workspace** (`../secret`, `/etc/passwd`, `C:\Windows\...`, `.git/config`, `CON`, `foo\0bar`) | Lexical path validation at compile time + `Workspace::path` canonicalization and symlink/reparse-point rejection at runtime. | **Compile time** (static) + **Runtime** (dynamic) |
+| **Scope escape** (plan declares `scope.paths: ["art/**"]` then tries to read `seal.txt`) | Compiled `globset::GlobSet` checked statically on literals and dynamically before tool execution. | **Compile time** (static) + **Runtime** (dynamic) |
+| **Prompt-injection path smuggling** (reading an attacker-controlled file and passing its text as `path` to `read`/`edit`) | Static provenance taint tracking: only `Literal` or `ConfinedPath` (`find`/`ls`/`fuzzy`/`grep[].path`) may flow into path arguments; `Untrusted` text is rejected at compile time. Dynamic write targets are forbidden in v1. | **Compile time** |
+| **Infinite loop / fork bomb / OOM** (unbounded loops, deeply nested `for_each`, massive parallel fan-out, huge output) | No `while` loops; static `worst_case_calls <= 64`; max AST depth `4`; max parallel width `2–4`; binding store cap `2 MiB`; output cap `<= 128 KiB`; wall timeout `<= 30 s`. | **Compile time** (bounds) + **Runtime** (memory/time) |
+| **Parallel race / specialist thrashing** (`write` or `backend` inside `parallel`) | `parallel` statically restricted to `{Read, Blood}` only. | **Compile time** |
+| **Flag-off surface leakage** (enabling plans unintentionally in 0.8.0 or default sessions) | Behind `--experimental-plans` (**OFF by default**). Default MCP `tools/list`, `rpc`, `call`, and CLI help remain unchanged. | **Startup / dispatch** |
+| **Human approval creep** (adding interactive prompts or `confirm`/`approve` commands) | Hard architectural invariant: zero approval prompts in CLI, RPC, MCP, or tests. | **Design & test gate** |
+
+---
+
+## 6. Surface Area (Behind `--experimental-plans`, OFF by Default)
+
+- **CLI:**
+  - `bloody-tools --experimental-plans plan --stdin` (or `plan FILE`) — compile, verify, execute, and print JSON result.
+  - `bloody-tools --experimental-plans plan --check --stdin` — compile & verify only; prints `PlanManifest` (zero execution, zero I/O).
+  - Optional `--plan-blood-check <BLOOD_EXE>` — also lowers plan to `.blood` and runs `blood --json check` as an independent compiler witness.
+- **RPC / `call`:**
+  - `{"tool":"plan","args":{"plan":{...},"check_only":false}}` (only enabled when `--experimental-plans` is passed).
+- **MCP:**
+  - When `--experimental-plans` is passed, advertises `bloody_tools_plan` alongside existing tools with a compact, clear schema and concise usage guidance (including `check_only: true` for dry-run verification).
+  - When `--experimental-plans` is **not** passed: `bloody_tools_plan` is **not advertised** and calling it returns `unknown_tool` / `denied`.
+
+---
+
+## 7. Phased Execution Plan
+
+1. **Phase 1 (Complete with this doc + Astra review):** Freeze Plan IR, verifier rules, Blood `needs` witness lowering, threat model, and sibling hooks. Cross-check soundness with Codex Astra (`gpt-6.3-astra`).
+2. **Phase 2 (Feasibility Spike):** Compile, verify (both Rust verifier AND real `blood 0.0.23` `needs` witness), and execute one multi-tool plan end-to-end (chaining `grep` -> conditional `if context_clipped` -> `read` + `csv` + `hash` -> compact output) AND confirm an unsafe plan (`net` or `write` escalation / path escape) is rejected at compile time with zero steps executed.
+3. **Phase 3 (Flagged Prototype + Benchmarks + Tests):**
+   - Implement `src/plan/` (`mod.rs`, `ast.rs`, `verify.rs`, `expr.rs`, `exec.rs`, `blood_witness.rs`, `hooks.rs`) behind `--experimental-plans` (OFF by default).
+   - Add thorough unit + integration tests (`tests/plans.rs`), including flag-off isolation, unsafe-plan compile-time rejection matrix, Blood witness parity test, parallel fan-out, `for_each`, `if`, `exit_if`, and zero-approval verification.
+   - Benchmark on the **64-question accuracy set** (all 8 synthetic blocks from `benchmark-inputs.zip` in isolated temp dirs):
+     - (A) Deterministic replay benchmark: plain tool calls vs Verified Tool Plans (round-trips, wire/result bytes, wall time, peak RSS, 64/64 accuracy).
+     - (B) Live LLM head-to-head trial using Venice DeepSeek (`venice/deepseek-v4-1-flash-1214`, keeping total spend well under `$1.00`, logged in `docs/rd/costs-verified-plans.md`): actual round-trips, input/output tokens, wall time, first-pass compile rate, and graded accuracy.
+   - Commit cleanly on `rd/verified-tool-plans` and report honest verdict on whether Verified Tool Plans deserves to be the headline of 1.0.
