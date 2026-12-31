@@ -10,4 +10,6 @@ Tool discovery now gives more focused suggestions. Reads and searches report wha
 
 Close Claude Code and Codex, then run the [installer](README.md#in-a-terminal). It copies existing settings and data to the new locations and updates matching MCP entries. The old installation stays available for recovery. If a destination conflicts, the installer leaves it alone and reports the problem.
 
+The upgrade checks the default configuration and data folders, including Memory. It skips old program versions, managed installations and switch backups. It preserves custom catalog locations. On portable installs, run `bloody-tools switch --upgrade` from the unpacked archive.
+
 The installer saves a private backup before changing a client file. Run `bloody-tools switch --undo` to undo the most recent switch. This restores the client entries and leaves copied data in place.

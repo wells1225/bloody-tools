@@ -80,6 +80,15 @@ install_bloody_tools() {
     fi
     printf 'Bloody Tools does not add itself to PATH. To run it in a terminal, use: "%s/bloody-tools"\n' "$dest"
 
+    if ! upgrade=$("$dest/bloody-tools" switch --upgrade); then
+        echo 'Bloody Tools is installed. Resolve the upgrade issue and rerun the installer.'
+        exit 1
+    fi
+    if [ -n "$upgrade" ]; then
+        printf '%s\n' "$upgrade"
+        return 0
+    fi
+
     if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
         "$dest/bloody-tools" setup </dev/tty && return 0
     else

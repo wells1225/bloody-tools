@@ -38,7 +38,7 @@ pub(super) struct Entries {
     warnings: Vec<String>,
 }
 
-fn default_dir() -> Result<PathBuf> {
+pub(super) fn default_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     let dir = env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Bloody Tools"));
     #[cfg(not(windows))]

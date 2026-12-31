@@ -74,6 +74,15 @@
     else { Write-Output "Bloody Tools $version is already installed." }
     Write-Output ('Bloody Tools does not add itself to PATH. To run it in PowerShell, use: & "' + $dest + '\bloody-tools.exe"')
     try {
+        $upgrade = & "$dest\bloody-tools.exe" switch --upgrade
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output 'Bloody Tools is installed. Resolve the upgrade issue and rerun the installer.'
+            return
+        }
+        if ($upgrade) {
+            Write-Output $upgrade
+            return
+        }
         & "$dest\bloody-tools.exe" setup
         if ($LASTEXITCODE -eq 0) { return }
     } catch {

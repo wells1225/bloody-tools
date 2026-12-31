@@ -328,7 +328,10 @@ impl Entry {
         }
         env.sort();
         env.dedup();
-        if base(Path::new(&self.command)).eq_ignore_ascii_case("bloody-tools") {
+        if ["bloody-tools", "brisk"]
+            .iter()
+            .any(|name| base(Path::new(&self.command)).eq_ignore_ascii_case(name))
+        {
             return Err(SELF_LAUNCH);
         }
         let official = match_official(&self.command, &self.args);
