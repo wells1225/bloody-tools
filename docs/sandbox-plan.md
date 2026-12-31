@@ -46,9 +46,9 @@ The flag grants no tool access. The usual executable selection and workspace
 checks still apply. It works for direct commands, `call`, `rpc`, and `mcp`.
 Requests cannot change the policy. `setup` and `switch` reject the flag.
 macOS and Linux without Landlock ABI 3 or newer return `unsupported` at startup.
-Windows checks the internet capability SID at startup. Profile creation, ACL
-checks and process creation happen on each web call. A failure returns an
-error. Brisk never retries with isolation turned off.
+Windows checks the internet capability SID at startup. Each web call requires
+a fresh profile, scratch permissions, and a new process. If any of these fail,
+Brisk returns an error. It never retries with isolation turned off.
 
 | Child | Network | File access requested by Brisk |
 | --- | --- | --- |
@@ -132,11 +132,12 @@ for each request. It asks for `internetClient` only. It does not request private
 network or inbound server capabilities. Windows network isolation can prevent
 access to loopback and LAN services. Do not assume a local development URL works.
 
-1. Create a disposable profile. A derived SID without a profile failed to
-   launch the tools on the tested Windows 11 host.
-2. Grant the new SID file operations in scratch. Pin that directory through
-   child creation. Leave executable and installation permissions alone.
-   Windows redirects `TMP` and `TEMP` into a package subdirectory inside scratch.
+1. Register a disposable profile with a random 128-bit suffix. A derived SID
+   without a profile failed to launch the tools on the tested Windows 11 host.
+2. Pin the empty scratch directory through child creation. Grant the new SID
+   file access there, then create the package subdirectory so it inherits
+   that grant. Windows redirects `TMP` and `TEMP` there. Leave executable and
+   installation permissions alone.
 3. Pass the explicit Unicode environment, the [security capabilities and handle list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
    and a [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
    to `CreateProcessW`. The child starts suspended, already in a kill-on-close
@@ -145,6 +146,21 @@ access to loopback and LAN services. Do not assume a local development URL works
 4. Delete the profile registration before resuming the child. A setup failure
    discards the suspended child. A crash during setup can leave a profile
    behind. A parent crash at any time can leave scratch files on disk.
+
+In a sandboxed RPC or MCP session, Brisk prepares one unused registration
+on a worker thread while the current child runs. It starts only after Brisk
+has removed the current registration. The worker receives no request data
+and grants no scratch access. The next web call takes ownership of that
+registration once. Each child still gets its own identity, job, and directory.
+Direct commands and `call` create the profile synchronously.
+
+The worker waits up to two seconds after registration. A slow current request
+can consume the whole interval. On timeout or normal session exit, the worker
+deletes the unused profile. If preparation was unavailable, the next call
+creates a fresh profile before launch. A failed deletion or worker panic
+blocks that launch. Brisk never retries a tool request. A forced exit during
+the wait can leave an empty registration on disk with no scratch grant.
+Brisk never reuses it.
 
 Windows still permits system resources and files whose ACLs already grant
 access to the container, including files shared with all application packages.
@@ -183,8 +199,10 @@ checks that a sibling file is readable by default. With the flag, reads and writ
 must fail with `PermissionDenied`. Scratch must stay readable and writable.
 Direct commands, `call`, RPC and MCP exercise this policy. One RPC session
 alternates a browser request, a native read of the same file and a scrape.
-Only the native read should succeed in reading that file. A refusal on macOS
-or a kernel without Landlock tests the unsupported path only.
+Only the native read should succeed in reading that file. The Windows test
+also checks six distinct AppContainer namespaces across three browser calls
+each in RPC and MCP. Each child must pass the scratch and sibling checks.
+A refusal on macOS or a kernel without Landlock tests the unsupported path only.
 
 On Windows 11, the release executable passed these checks. A separate RPC
 session rendered JavaScript, returned a PNG and fetched a public HTTPS page
@@ -198,9 +216,11 @@ that browser. Its scratch files remained on disk.
 The [benchmark](../examples/bench_sandbox.rs) measures paired calls with the
 flag off and on. Each pair reverses the previous order. CLI time includes the
 Brisk process. RPC time runs from the request write through the response line
-in two persistent sessions. Both include tool startup and cleanup. Warmups
-are verified and excluded. An error, unexpected reply or missing marker fails
-the run. Discard partial output if the command exits unsuccessfully.
+in two persistent sessions. Both include tool startup and scratch cleanup.
+RPC excludes session shutdown and profile preparation outside the timed
+request. Warmups are verified and excluded. An error, unexpected reply or
+missing marker fails the run. Discard partial output if the command exits
+unsuccessfully.
 
 ```sh
 target/release/examples/bench_sandbox target/release/brisk --fixture --trials 101 --warmup 5
@@ -229,32 +249,67 @@ reports p95 only at 100 or more measured pairs.
 
 ## Measured cost
 
-The [Windows results](results/sandbox-windows-x64.jsonl) come from release
-build `d8353a1` on Windows 11 x64 (build 26300), Ryzen 7 9800X3D, Rust 1.100.1
-and Blood Browser 0.1.12. Each of five runs used 101 measured pairs per
-workload after five warmup pairs. All 2,020 measured pairs passed. The scraper
-fixture avoids network variability. It cannot predict a real site's fetch time.
+### Windows 11 x64
 
-All times below are milliseconds. Each column reports the median across runs
-except the range, which spans all five differences in medians. Calculate each
-difference within a run before summarizing it. The last column compares the
-two p95s within each run. It does not measure the p95 of paired differences.
+Preparing one unused profile cut the median overhead of back-to-back RPC
+calls by about half. The first call still pays for registration. Long gaps
+can erase the saving. No browser process, page state, or scratch contents
+carry over to the next request.
 
-| Workload | Off median | On median | Median difference | Range of differences | p95 difference |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scraper fixture, CLI | 22.220 | 41.781 | +19.557 | 18.464–25.641 | +25.600 |
-| Scraper fixture, RPC | 13.865 | 28.219 | +13.797 | 12.916–17.640 | +20.279 |
-| Blood Browser inline HTML, CLI | 24.506 | 45.343 | +19.758 | 18.346–26.466 | +25.898 |
-| Blood Browser inline HTML, RPC | 17.301 | 33.024 | +14.912 | 13.405–19.147 | +19.813 |
+The [matched runs](results/sandbox-windows-prefetch.jsonl) compare release
+builds `77ebafb` and `ad8a1fe` on Windows 11 build 26300, a Ryzen 7 9800X3D,
+Rust 1.100.1, and Blood Browser 0.1.12. Use the same benchmark executable
+and the PowerShell command above for both builds. Alternate which build goes
+first in each of five sets. Each row covers 101 measured pairs after five
+warmup pairs. All 4,040 pairs passed. The scraper fixture measures local
+launch and file access. It cannot predict a real site's fetch time.
 
-For a possible default, this plan proposes measuring the difference against
-2 ms at the median and 5 ms at p95. These are provisional targets for keeping
-overhead small relative to an inline page. Windows exceeded both targets in
-every run. A persistent RPC session saves Brisk startup time, but each web
-request still launches a child. In an earlier instrumented build,
-creating and removing the Windows profile took a combined median of about
-11 ms across 30 calls. Reusing an identity could expose state between pages.
-Keep disposable profiles until an alternative proves the same isolation.
+The table shows milliseconds added by isolation. For each run, subtract the
+off value from the on value at the same percentile. Take the median of the
+five results. The p95 columns use the same calculation.
+
+| Workload | Median before | Median after | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: |
+| RPC, inline browser | 16.036 | 7.077 | 21.031 | 9.682 |
+| RPC, scraper fixture | 13.889 | 6.159 | 18.564 | 8.547 |
+| CLI, inline browser | 19.729 | 19.309 | 24.187 | 22.417 |
+| CLI, scraper fixture | 18.336 | 18.908 | 22.167 | 23.616 |
+
+With isolation on, the browser RPC response arrived 9.382 ms sooner across
+matched runs, with savings of 7.177 to 11.836 ms. The scraper fixture saved
+8.280 ms, with a range of 7.341 to 9.770 ms. These are medians of the
+within-set differences in response time. The PC also ran other workloads.
+With isolation off, the browser and fixture medians also fell by 1.263 ms
+and 0.167 ms respectively. Treat the figures as measurements on this host.
+
+A separate trace of 41 inline calls after five warmups put the median cost
+of profile registration at 6.668 ms. Creating the suspended child took
+3.620 ms and deleting the registration took 2.820 ms. Both still happen
+before each tool runs. The next registration runs while the current tool
+works. Granting scratch access before creating subdirectories also avoids
+a recursive permission update.
+
+The [session check](results/sandbox-windows-sessions.jsonl) measured process
+start through exit, including the last profile cleanup. Each of five sets
+alternated builds for 21 pairs per session length after two warmup pairs.
+The client checked every inline browser response ID, both page markers,
+and scratch cleanup. For a single page, first response times overlapped.
+Closing the session took about 3 ms longer. Four-page sessions finished sooner in
+all five sets, with savings of 21.8 to 54.4 ms including cleanup.
+
+One-shot CLI measurements showed no consistent speedup. The scraper fixture
+looked slower in the main comparison, so a [second check](results/sandbox-windows-cli.jsonl)
+alternated builds within each trial. Each of five runs covered 101 trials
+after five warmups, with both flag settings on each build. The client timed
+process start through exit and checked each sibling read. The new sandboxed
+CLI median ranged from 0.157 ms slower to 0.814 ms faster across runs.
+
+The [initial measurements](results/sandbox-windows-x64.jsonl) cover the
+earlier build `d8353a1`. Both Windows builds in the new comparison exceed
+the provisional targets of 2 ms added at the median and 5 ms at p95.
+Keep isolation opt-in while evaluating compatibility and latency.
+
+### Linux x86-64
 
 A separate Linux x86-64 probe on Ubuntu 26.04, kernel 7.0.0-44 with Landlock
 ABI 8, ran the Linux module from `40bbdf8` with a native file probe.
