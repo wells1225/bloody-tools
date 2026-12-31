@@ -1,0 +1,366 @@
+[
+  {
+    "id": "tool_search",
+    "name": "gateway__tool_search",
+    "description": "Search the on-demand tool catalog for backend tools matching a natural-language query.",
+    "parameters": [
+      "query",
+      "category",
+      "limit",
+      "riskMax"
+    ]
+  },
+  {
+    "id": "tool_describe",
+    "name": "gateway__tool_describe",
+    "description": "Fetch the full input schema, risk tier, permissions and examples for one backend tool id.",
+    "parameters": [
+      "toolId"
+    ]
+  },
+  {
+    "id": "tool_call",
+    "name": "gateway__tool_call",
+    "description": "Execute a backend tool by id through the gateway policy engine and process supervisor.",
+    "parameters": [
+      "toolId",
+      "args",
+      "reason",
+      "timeoutMs"
+    ]
+  },
+  {
+    "id": "tool_status",
+    "name": "gateway__tool_status",
+    "description": "Inspect gateway health, approval switch mode, OS capabilities, leases and lazy MCP servers.",
+    "parameters": [
+      "includeCapabilities"
+    ]
+  },
+  {
+    "id": "tool_request",
+    "name": "gateway__tool_request",
+    "description": "Request a timed session lease for a gated tool pack so repeated calls need no separate prompts.",
+    "parameters": [
+      "packId",
+      "reason",
+      "durationMinutes"
+    ]
+  },
+  {
+    "id": "screen.displays",
+    "name": "gateway__screen.displays",
+    "description": "Enumerate attached monitors with bounds, scale factor and primary flag.",
+    "parameters": [
+      "format"
+    ]
+  },
+  {
+    "id": "screen.record_start",
+    "name": "gateway__screen.record_start",
+    "description": "Start capturing the screen or a region to a video file.",
+    "parameters": [
+      "display",
+      "region",
+      "fps",
+      "audio",
+      "output"
+    ]
+  },
+  {
+    "id": "screen.record_status",
+    "name": "gateway__screen.record_status",
+    "description": "Report whether a screen recording is active, elapsed time and output path.",
+    "parameters": [
+      "recordingId"
+    ]
+  },
+  {
+    "id": "screen.record_stop",
+    "name": "gateway__screen.record_stop",
+    "description": "Stop the active screen capture and finalize the video file.",
+    "parameters": [
+      "recordingId"
+    ]
+  },
+  {
+    "id": "screen.screenshot",
+    "name": "gateway__screen.screenshot",
+    "description": "Capture a PNG of a display or rectangle and return its path or image data.",
+    "parameters": [
+      "display",
+      "region",
+      "format"
+    ]
+  },
+  {
+    "id": "desktop.capabilities",
+    "name": "gateway__desktop.capabilities",
+    "description": "List installed desktop input, accessibility and capture drivers on this host.",
+    "parameters": []
+  },
+  {
+    "id": "desktop.scroll",
+    "name": "gateway__desktop.scroll",
+    "description": "Scroll a window or the pointer horizontally or vertically by a number of steps.",
+    "parameters": [
+      "x",
+      "y",
+      "deltaX",
+      "deltaY",
+      "window",
+      "locator"
+    ]
+  },
+  {
+    "id": "desktop.snapshot_tree",
+    "name": "gateway__desktop.snapshot_tree",
+    "description": "Read the accessibility control tree of the focused window or one element subtree.",
+    "parameters": [
+      "window",
+      "locator",
+      "maxDepth",
+      "includeImage"
+    ]
+  },
+  {
+    "id": "desktop.hotkey",
+    "name": "gateway__desktop.hotkey",
+    "description": "Send a keyboard shortcut with modifier keys to the focused window.",
+    "parameters": [
+      "keys",
+      "modifiers",
+      "window"
+    ]
+  },
+  {
+    "id": "desktop.type",
+    "name": "gateway__desktop.type",
+    "description": "Type literal text, including Unicode characters, into the focused field.",
+    "parameters": [
+      "text",
+      "clear",
+      "window",
+      "locator"
+    ]
+  },
+  {
+    "id": "desktop.click",
+    "name": "gateway__desktop.click",
+    "description": "Click, double-click or right-click at a screen point or accessibility locator.",
+    "parameters": [
+      "x",
+      "y",
+      "locator",
+      "button",
+      "clickCount",
+      "modifiers"
+    ]
+  },
+  {
+    "id": "ocr.capture_and_read",
+    "name": "gateway__ocr.capture_and_read",
+    "description": "Capture the screen and run OCR to read all visible text.",
+    "parameters": [
+      "display",
+      "region",
+      "language"
+    ]
+  },
+  {
+    "id": "ocr.extract",
+    "name": "gateway__ocr.extract",
+    "description": "Extract text from an existing image file such as a PNG or JPEG.",
+    "parameters": [
+      "path",
+      "language",
+      "region"
+    ]
+  },
+  {
+    "id": "window.move_resize",
+    "name": "gateway__window.move_resize",
+    "description": "Move, resize or position a window to given bounds or a screen edge.",
+    "parameters": [
+      "window",
+      "x",
+      "y",
+      "width",
+      "height",
+      "state"
+    ]
+  },
+  {
+    "id": "window.focus",
+    "name": "gateway__window.focus",
+    "description": "Bring a window or application to the foreground and give it focus.",
+    "parameters": [
+      "window",
+      "title",
+      "app"
+    ]
+  },
+  {
+    "id": "window.list",
+    "name": "gateway__window.list",
+    "description": "Enumerate open windows with ids, titles, process names and bounds.",
+    "parameters": [
+      "filter",
+      "includeHidden"
+    ]
+  },
+  {
+    "id": "notify.send",
+    "name": "gateway__notify.send",
+    "description": "Show a desktop notification with a title, body and priority.",
+    "parameters": [
+      "title",
+      "body",
+      "urgency",
+      "timeoutMs"
+    ]
+  },
+  {
+    "id": "clipboard.read",
+    "name": "gateway__clipboard.read",
+    "description": "Read the current text or image content from the system clipboard.",
+    "parameters": [
+      "format"
+    ]
+  },
+  {
+    "id": "clipboard.write",
+    "name": "gateway__clipboard.write",
+    "description": "Put text or an image onto the system clipboard.",
+    "parameters": [
+      "text",
+      "path",
+      "format"
+    ]
+  },
+  {
+    "id": "media.clip",
+    "name": "gateway__media.clip",
+    "description": "Trim or cut a time segment out of an audio or video recording.",
+    "parameters": [
+      "input",
+      "startMs",
+      "endMs",
+      "output"
+    ]
+  },
+  {
+    "id": "media.keyframes",
+    "name": "gateway__media.keyframes",
+    "description": "Split a movie into still frames at fixed intervals or keyframe positions.",
+    "parameters": [
+      "input",
+      "intervalMs",
+      "count",
+      "outputDir",
+      "format"
+    ]
+  },
+  {
+    "id": "warden_pr_command",
+    "name": "warden__warden_pr_command",
+    "description": "Parse and run a Repo Warden PR command such as review, walkthrough, diagram, learn or explain.",
+    "parameters": [
+      "repoPath",
+      "commentText",
+      "baseRef",
+      "diffSource"
+    ]
+  },
+  {
+    "id": "warden_t3_threads",
+    "name": "warden__warden_t3_threads",
+    "description": "Inspect live T3 Code server connection status and recent project threads.",
+    "parameters": [
+      "repoPath"
+    ]
+  },
+  {
+    "id": "warden_delta_scan",
+    "name": "warden__warden_delta_scan",
+    "description": "Run an incremental security delta scan over changed files and stale attack-surface lanes.",
+    "parameters": [
+      "repoPath",
+      "baseRef",
+      "changedFiles",
+      "hunters"
+    ]
+  },
+  {
+    "id": "warden_list_learnings",
+    "name": "warden__warden_list_learnings",
+    "description": "Read stored team review rules and path-scoped instructions for a repository.",
+    "parameters": [
+      "repoPath",
+      "baseRef",
+      "files"
+    ]
+  },
+  {
+    "id": "memory.search_nodes",
+    "name": "memory__search_nodes",
+    "description": "Search the knowledge graph for entities whose name, type or observations match a query.",
+    "parameters": [
+      "query"
+    ]
+  },
+  {
+    "id": "memory.read_graph",
+    "name": "memory__read_graph",
+    "description": "Dump the entire knowledge graph of entities and relations.",
+    "parameters": []
+  },
+  {
+    "id": "memory.delete_relations",
+    "name": "memory__delete_relations",
+    "description": "Remove one or more relations between existing entities in the knowledge graph.",
+    "parameters": [
+      "relations"
+    ]
+  },
+  {
+    "id": "memory.add_observations",
+    "name": "memory__add_observations",
+    "description": "Attach new text observations to existing entities in the knowledge graph.",
+    "parameters": [
+      "observations"
+    ]
+  },
+  {
+    "id": "everything.get-resource-links",
+    "name": "everything__get-resource-links",
+    "description": "Return resource link objects that point at concatenated readable resources.",
+    "parameters": [
+      "count",
+      "prefix"
+    ]
+  },
+  {
+    "id": "everything.get-sum",
+    "name": "everything__get-sum",
+    "description": "Add two numbers together and return their sum.",
+    "parameters": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "id": "everything.get-roots-list",
+    "name": "everything__get-roots-list",
+    "description": "List the workspace roots the client has exposed to the server.",
+    "parameters": []
+  },
+  {
+    "id": "everything.echo",
+    "name": "everything__echo",
+    "description": "Echo a message back with an optional structured form field.",
+    "parameters": [
+      "message"
+    ]
+  }
+]

@@ -1,0 +1,64 @@
+{"query": "enumerate my displays", "expect": ["screen.displays"], "server": "gateway", "split": "tune"}
+{"query": "which UI drivers are installed", "expect": ["desktop.capabilities"], "server": "gateway", "split": "tune"}
+{"query": "scroll a window sideways", "expect": ["desktop.scroll"], "server": "gateway", "split": "tune"}
+{"query": "read the text currently visible on my monitor", "expect": ["ocr.capture_and_read"], "server": "gateway", "split": "tune"}
+{"query": "end screen capture and finalize the video", "expect": ["screen.record_stop"], "server": "gateway", "split": "tune"}
+{"query": "set the position of a window", "expect": ["window.move_resize"], "server": "gateway", "split": "tune"}
+{"query": "pop up a notification", "expect": ["notify.send"], "server": "gateway", "split": "tune"}
+{"query": "inspect accessibility controls on screen", "expect": ["desktop.snapshot_tree"], "server": "gateway", "split": "tune"}
+{"query": "invoke a tool from a pack", "expect": ["tool_call"], "server": "gateway", "split": "tune"}
+{"query": "send a keyboard shortcut", "expect": ["desktop.hotkey"], "server": "gateway", "split": "tune"}
+{"query": "bring an app to the front", "expect": ["window.focus"], "server": "gateway", "split": "tune"}
+{"query": "ask permission to use a pack for ten minutes", "expect": ["tool_request"], "server": "gateway", "split": "tune"}
+{"query": "run a pull request command", "expect": ["warden_pr_command"], "server": "warden", "split": "tune"}
+{"query": "look up matching nodes", "expect": ["memory.search_nodes"], "server": "memory", "split": "tune"}
+{"query": "show links for resources", "expect": ["everything.get-resource-links"], "server": "everything", "split": "tune"}
+{"query": "add a pair of numbers", "expect": ["everything.get-sum"], "server": "everything", "split": "tune"}
+{"query": "inspect recent project threads", "expect": ["warden_t3_threads"], "server": "warden", "split": "tune"}
+{"query": "incremental review of changed files", "expect": ["warden_delta_scan"], "server": "warden", "split": "tune"}
+{"query": "enumerate open windwos", "expect": ["window.list"], "server": "gateway", "split": "tune"}
+{"query": "desktop notificaton", "expect": ["notify.send"], "server": "gateway", "split": "tune"}
+{"query": "begin recording the desktop", "expect": ["screen.record_start"], "server": "gateway", "split": "held-out"}
+{"query": "are we still recording", "expect": ["screen.record_status"], "server": "gateway", "split": "held-out"}
+{"query": "what parameters does the backend expect", "expect": ["tool_describe"], "server": "gateway", "split": "held-out"}
+{"query": "what did I copy to my clipboard", "expect": ["clipboard.read"], "server": "gateway", "split": "held-out"}
+{"query": "enter Unicode characters", "expect": ["desktop.type"], "server": "gateway", "split": "held-out"}
+{"query": "pull words out of a jpg", "expect": ["ocr.extract"], "server": "gateway", "split": "held-out"}
+{"query": "cut a segment out of a recording", "expect": ["media.clip"], "server": "gateway", "split": "held-out"}
+{"query": "split movie into still frames", "expect": ["media.keyframes"], "server": "gateway", "split": "held-out"}
+{"query": "discover available tools in the gateway", "expect": ["tool_search"], "server": "gateway", "split": "held-out"}
+{"query": "put text on the clipboard", "expect": ["clipboard.write"], "server": "gateway", "split": "held-out"}
+{"query": "current approval mode", "expect": ["tool_status"], "server": "gateway", "split": "held-out"}
+{"query": "click at a point", "expect": ["desktop.click"], "server": "gateway", "split": "held-out"}
+{"query": "dump the whole knowledge graph", "expect": ["memory.read_graph"], "server": "memory", "split": "held-out"}
+{"query": "remove links between entities", "expect": ["memory.delete_relations"], "server": "memory", "split": "held-out"}
+{"query": "what team rules are saved", "expect": ["warden_list_learnings"], "server": "warden", "split": "held-out"}
+{"query": "what are the workspace roots", "expect": ["everything.get-roots-list"], "server": "everything", "split": "held-out"}
+{"query": "attach observations to a node", "expect": ["memory.add_observations"], "server": "memory", "split": "held-out"}
+{"query": "repeat my message", "expect": ["everything.echo"], "server": "everything", "split": "held-out"}
+{"query": "retrieve clipbaord", "expect": ["clipboard.read"], "server": "gateway", "split": "held-out"}
+{"query": "screnshot of my display", "expect": ["screen.screenshot"], "server": "gateway", "split": "held-out"}
+{"query": "mean of a column in tab separated input", "expect": ["csv"], "server": null, "split": "tune"}
+{"query": "show staged modifications", "expect": ["git"], "server": null, "split": "tune"}
+{"query": "search source code for an exact phrase", "expect": ["grep"], "server": null, "split": "tune"}
+{"query": "What's inside this folder including dotfiles?", "expect": ["ls"], "server": null, "split": "tune"}
+{"query": "When was this path changed last?", "expect": ["stat"], "server": null, "split": "tune"}
+{"query": "who's using the most resident memory", "expect": ["top"], "server": null, "split": "tune"}
+{"query": "what changed between these two text files", "expect": ["diff"], "server": null, "split": "tune"}
+{"query": "check available physical memory", "expect": ["health"], "server": null, "split": "tune"}
+{"query": "inspect the keys on this JSON object", "expect": ["json"], "server": null, "split": "tune"}
+{"query": "get the version from Cargo.toml", "expect": ["toml"], "server": null, "split": "held-out"}
+{"query": "substitute all instances of a name", "expect": ["edit"], "server": null, "split": "held-out"}
+{"query": "print the final 20 lines", "expect": ["read"], "server": null, "split": "held-out"}
+{"query": "find all files under src using wildcards", "expect": ["find"], "server": null, "split": "held-out"}
+{"query": "Only events where level equals debug", "expect": ["jsonl"], "server": null, "split": "held-out"}
+{"query": "grab the markdown from this site", "expect": ["browse"], "server": null, "split": "held-out"}
+{"query": "which files are eating all the space", "expect": ["du"], "server": null, "split": "held-out"}
+{"query": "how long is my essay in words", "expect": ["count"], "server": null, "split": "held-out"}
+{"query": "Get a file's SHA-256", "expect": ["hash"], "server": null, "split": "held-out"}
+{"query": "solve a quadratic equation", "expect": [], "server": null, "split": "tune"}
+{"query": "forecast tomorrow's weather", "expect": [], "server": null, "split": "tune"}
+{"query": "translate this to Arabic", "expect": [], "server": null, "split": "tune"}
+{"query": "buy tickets to a concert", "expect": [], "server": null, "split": "held-out"}
+{"query": "schedule a dentist appointment", "expect": [], "server": null, "split": "held-out"}
+{"query": "compose an email", "expect": [], "server": null, "split": "held-out"}
