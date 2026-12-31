@@ -125,8 +125,15 @@ For an existing project, pass the root once. Paths inside a request are relative
 | Existing specialist tools | `bloody-tools mcp --catalog /etc/bloody-tools/catalog.json` | One open server by default. [Set `max_live`](docs/backends.md#lifecycle-and-trust-boundaries) to keep up to eight open until idle. |
 | Tabular data, configuration, and sorting | `bloody-tools mcp` | One session. Each utility exits after its reply |
 | Trusted pages | `bloody-tools mcp --allow-browser` | One session. The renderer exits after each page |
+| [Recorded tool calls](docs/time-travel.md) | `bloody-tools replay list STORE` | Nothing after the reply |
 
 Start with [the agent setup guide](docs/agents.md). The [sample request stream](examples/requests.jsonl) works from this folder. A session starts with workspace reads enabled. Add native Git, host metrics, and changes separately. An optional catalog grants additional powers independently of these flags.
+
+## Time-travel tool calls
+
+Recording is off by default. Start a session with `bloody-tools --root project --record history mcp` to save calls in a private folder outside the project. After the session ends, run `bloody-tools replay ui history` to export an offline timeline.
+
+You can inspect a call, rewind file changes, or retry with different arguments on a new branch. External calls never run again. [Set a storage limit and try a replay](docs/time-travel.md).
 
 ## What Bloody Tools can replace
 
