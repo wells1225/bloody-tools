@@ -128,28 +128,28 @@ On Windows, use the MSVC build above. Replace `py -3.11` with your Python 3.11 i
 
 ```powershell
 py -3.11 scripts/package.py inputs windows-x64 --own-tools target/own-tools
-py -3.11 scripts/smoke.py dist/0.7.0/bloody-tools-0.7.0-windows-x64.zip
+py -3.11 scripts/smoke.py dist/0.8.0/bloody-tools-0.8.0-windows-x64.zip
 ```
 
 On Linux, run these commands.
 
 ```sh
 python3 scripts/package.py inputs linux-x86_64 --own-tools target/own-tools
-python3 scripts/smoke.py dist/0.7.0/bloody-tools-0.7.0-linux-x86_64.tar.gz
+python3 scripts/smoke.py dist/0.8.0/bloody-tools-0.8.0-linux-x86_64.tar.gz
 ```
 
 On a Mac, run these commands.
 
 ```sh
 python3 scripts/package.py inputs macos-arm64 --own-tools target/own-tools
-python3 scripts/smoke.py dist/0.7.0/bloody-tools-0.7.0-macos-arm64.tar.gz
+python3 scripts/smoke.py dist/0.8.0/bloody-tools-0.8.0-macos-arm64.tar.gz
 ```
 
 Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
 
 Use only a trusted build. The smoke test serves the release on localhost and runs the README command in a temporary home. It checks downloads, repeat installs, the printed commands, browser consent, MCP access to a second project, and process exit. It registers Bloody Tools in temporary settings for each installed client. Choose one with `--client claude` or `--client codex`. Without either client it skips registration. No model request or login is needed.
 
-The output directory includes both installers and their checksums. Use a fresh directory for each build. To try a local build, unpack the archive and run the executable directly. For a local install from disk, run `.\install.ps1 -Source .\dist\0.7.0` where scripts are allowed or `sh install.sh dist/0.7.0`. Supplying the directory keeps the installer offline. Both installers reuse a complete installation of the same version and leave earlier versions alone.
+The output directory includes both installers and their checksums. Use a fresh directory for each build. To try a local build, unpack the archive and run the executable directly. For a local install from disk, run `.\install.ps1 -Source .\dist\0.8.0` where scripts are allowed or `sh install.sh dist/0.8.0`. Supplying the directory keeps the installer offline. Both installers reuse a complete installation of the same version and leave earlier versions alone.
 
 ## Check a package
 

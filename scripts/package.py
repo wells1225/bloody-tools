@@ -79,12 +79,12 @@ def parse_checksums(path):
 def upstream(folder, suffix, ext):
     sums = parse_checksums(folder / "SHA256SUMS")
     files = {"THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_bytes()}
-    for name in ("bloody-tools-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
+    for name in ("brisk-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
         path = folder / f"{name}-{suffix}"
         if sums.get(path.name) != digest(path):
             raise ValueError(f"Missing, repeated or incorrect checksum for {path.name}")
         for entry, data in read_archive(path).items():
-            if name == "bloody-tools-0.4.0":
+            if name == "brisk-0.4.0":
                 if not entry.startswith("licenses/"):
                     continue
                 dest = entry
