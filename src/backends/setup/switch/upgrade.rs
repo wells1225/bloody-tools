@@ -58,14 +58,18 @@ impl Upgrade {
     fn arguments(&self, args: &mut [String]) -> Result<()> {
         for i in 1..args.len() {
             let path = Path::new(&args[i]);
-            if args[i - 1] == "--catalog" && path.parent() == Some(&self.old_config) {
+            if args[i - 1] == "--catalog"
+                && path
+                    .parent()
+                    .is_some_and(|p| same_path(p, &self.old_config))
+            {
                 let name = path.file_name().ok_or_else(conflict)?;
                 let dest = self.config.join(name);
                 if !path.is_file() || is_link(&fs::symlink_metadata(path)?) {
                     return Err(conflict());
                 }
                 args[i] = output::path_arg(&dest)?.to_owned();
-            } else if args[i - 1] == "--blood" && path == self.old_install.join("blood") {
+            } else if args[i - 1] == "--blood" && same_path(path, &self.old_install.join("blood")) {
                 args[i] = output::path_arg(&self.exe.with_file_name("blood"))?.to_owned();
             }
         }
@@ -83,32 +87,40 @@ impl Upgrade {
             let Some(command) = server["command"].as_str().map(Path::new) else {
                 continue;
             };
-            if command.parent() != Some(&self.old_install.join("blood")) {
-                continue;
-            }
-            for name in ["memory", "time", "thinking"] {
+            for tool in bundled::BUNDLED {
+                let old_name = tool.program.replacen("bloody-tools-", "brisk-", 1);
                 let suffix = env::consts::EXE_SUFFIX;
-                if command.file_name()
-                    != Some(std::ffi::OsStr::new(&format!("brisk-{name}{suffix}")))
-                {
+                if !same_path(
+                    command,
+                    &self
+                        .old_install
+                        .join("blood")
+                        .join(format!("{old_name}{suffix}")),
+                ) {
                     continue;
+                }
+                if server["server_name"].as_str() != Some(old_name.as_str()) {
+                    return Err(conflict());
                 }
                 let dest = self
                     .exe
                     .with_file_name("blood")
-                    .join(format!("bloody-tools-{name}{suffix}"));
+                    .join(format!("{}{suffix}", tool.program));
                 if !dest.is_file() {
                     return Err(Error::invalid(
                         "This upgrade needs the full Bloody Tools archive",
                     ));
                 }
                 server["command"] = json!(output::path_arg(&dest)?);
-                if name == "memory"
+                server["server_name"] = json!(tool.server_name);
+                if tool.id == bundled::ToolId::Memory
                     && let Some(args) = server["args"].as_array_mut()
                 {
                     for i in 1..args.len() {
                         if args[i - 1] == "--file"
-                            && args[i].as_str().map(Path::new) == Some(&self.old_memory)
+                            && args[i]
+                                .as_str()
+                                .is_some_and(|p| same_path(Path::new(p), &self.old_memory))
                         {
                             args[i] = json!(output::path_arg(&self.memory)?);
                         }
@@ -125,15 +137,20 @@ impl Upgrade {
         }
     }
 
-    fn copy_tree(&self, old: &Path, new: &Path, depth: u8) -> Result<usize> {
+    fn stage_tree(
+        &self,
+        old: &Path,
+        new: &Path,
+        depth: u8,
+        pending: &mut Vec<Pending>,
+    ) -> Result<()> {
         if !directory(old)? {
-            return Ok(0);
+            return Ok(());
         }
         if depth > 12 {
             return Err(Error::limit("Earlier data has too many nested directories"));
         }
         directory(new)?;
-        let mut count = 0;
         for entry in fs::read_dir(old)? {
             let entry = entry?;
             let file = entry.path();
@@ -157,7 +174,7 @@ impl Upgrade {
                 return Err(conflict());
             }
             if meta.is_dir() {
-                count += self.copy_tree(&file, &dest, depth + 1)?;
+                self.stage_tree(&file, &dest, depth + 1, pending)?;
             } else {
                 let mut bytes = limited(regular(&file)?, LIMIT)?;
                 if old == self.old_config
@@ -166,26 +183,31 @@ impl Upgrade {
                 {
                     bytes = self.catalog(bytes)?;
                 }
-                count += copy_new(&dest, &bytes)?;
+                stage(dest, &bytes, pending)?;
             }
         }
-        Ok(count)
+        Ok(())
     }
 
-    fn copy_data(&self) -> Result<usize> {
-        let mut count = self.copy_tree(&self.old_config, &self.config, 0)?;
+    fn stage_data(&self) -> Result<Vec<Pending>> {
+        let mut pending = Vec::new();
+        self.stage_tree(&self.old_config, &self.config, 0, &mut pending)?;
         #[cfg(not(windows))]
         {
             let data = self.memory.parent().unwrap().with_file_name("brisk");
             if data != self.old_config {
-                count += self.copy_tree(&data, &data.with_file_name("bloody-tools"), 0)?;
+                self.stage_tree(&data, &data.with_file_name("bloody-tools"), 0, &mut pending)?;
             }
         }
         let old = self.old_memory.parent().unwrap();
         let new = self.memory.parent().unwrap();
-        count += self.copy_tree(old, new, 0)?;
-        Ok(count)
+        self.stage_tree(old, new, 0, &mut pending)?;
+        Ok(pending)
     }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_str().is_some_and(|s| sources::matches_root(s, b))
 }
 
 fn conflict() -> Error {
@@ -204,20 +226,32 @@ fn directory(path: &Path) -> Result<bool> {
     }
 }
 
-fn copy_new(dest: &Path, bytes: &[u8]) -> Result<usize> {
+struct Pending {
+    temp: tempfile::TempPath,
+    dest: PathBuf,
+}
+
+fn stage(dest: PathBuf, bytes: &[u8], pending: &mut Vec<Pending>) -> Result<()> {
     let parent = dest.parent().unwrap();
-    output::private_folder(parent)?;
-    if dest.try_exists()? {
-        if is_link(&fs::symlink_metadata(dest)?) || limited(regular(dest)?, LIMIT)? != bytes {
-            return Err(conflict());
+    match fs::symlink_metadata(&dest) {
+        Ok(meta) => {
+            if is_link(&meta) || limited(regular(&dest)?, LIMIT)? != bytes {
+                return Err(conflict());
+            }
+            return Ok(());
         }
-        return Ok(0);
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
+    output::private_folder(parent)?;
     let mut temp = tempfile::Builder::new().make_in(parent, journal::create_private)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(dest).map_err(|e| e.error)?;
-    Ok(1)
+    pending.push(Pending {
+        temp: temp.into_temp_path(),
+        dest,
+    });
+    Ok(())
 }
 
 impl Upgrade {
@@ -361,15 +395,30 @@ pub(super) fn run(root: &Path, w: &mut impl Write) -> Result<u8> {
     if changes.is_empty() && done.is_file() {
         return Ok(0);
     }
-    let count = upgrade.copy_data()?;
+    let mut pending = upgrade.stage_data()?;
+    let count = pending.len();
+    if count > 0 || !changes.is_empty() {
+        stage(done, b"0.8.0\n", &mut pending)?;
+    }
+    for copy in pending {
+        copy.temp
+            .persist_noclobber(copy.dest)
+            .map_err(|e| e.error)?;
+    }
     if count > 0 {
         writeln!(
             w,
             "Copied {count} files to Bloody Tools. The originals remain in place."
         )?;
-    }
-    if count > 0 || !changes.is_empty() {
-        copy_new(&done, b"0.8.0\n")?;
+        if changes.is_empty() {
+            let connection = super::super::Connection {
+                root: None,
+                blood: None,
+                browser: &crate::blood::Browser::Off,
+            };
+            output::entries(&connection, None, &Default::default(), &Default::default())?
+                .print(w)?;
+        }
     }
     if !changes.is_empty() {
         let applied = journal::apply(&upgrade.config, changes)?;
@@ -382,6 +431,10 @@ pub(super) fn run(root: &Path, w: &mut impl Write) -> Result<u8> {
             w,
             "To restore the previous connections, run {} switch --undo",
             output::shell_command()?
+        )?;
+        writeln!(
+            w,
+            "Review any client rules that refer to the previous server or tool names."
         )?;
         if let Some(warning) = applied.warning {
             writeln!(w, "{warning}")?;

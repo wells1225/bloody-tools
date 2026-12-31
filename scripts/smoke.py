@@ -136,11 +136,28 @@ def upgrade(line, shell, work, env, exe):
     old.mkdir(exist_ok=True)
     memory = home / "brisk-memory/memory.jsonl"
     memory.parent.mkdir()
-    memory.write_bytes(b"example\n")
+    memory.write_bytes(b'{"type":"entity","name":"Ada","entityType":"person","observations":[]}\n')
     catalog = old / "catalog-1.json"
-    bundled = legacy / "blood" / ("brisk-memory" + exe.suffix)
-    catalog.write_text(json.dumps({"servers": {"notes": {
-        "command": str(bundled), "args": ["--file", str(memory)]}}}), encoding="utf-8")
+    manifest = old / "manifest-1.json"
+    calls = {
+        "memory": ("read_graph", {}),
+        "thinking": ("sequentialthinking", {"thought": "test", "nextThoughtNeeded": False,
+                                            "thoughtNumber": 1, "totalThoughts": 1}),
+        "time": ("get_current_time", {"timezone": "UTC"}),
+    }
+    servers = {}
+    for name, (tool, _) in calls.items():
+        program = "bloody-tools-" + name
+        servers[name] = {"server_name": program, "command": str(exe.parent / "blood" / (program + exe.suffix)),
+                         "allow": [tool], "args": ["--file", str(memory)] if name == "memory" else []}
+    manifest.write_text(json.dumps({"version": 1, "servers": servers}), encoding="utf-8")
+    run([exe, "index", manifest, catalog], work, env)
+    for path in (manifest, catalog):
+        data = json.loads(path.read_bytes())
+        for name, server in data["servers"].items():
+            server["server_name"] = "brisk-" + name
+            server["command"] = str(legacy / "blood" / ("brisk-" + name + exe.suffix))
+        path.write_text(json.dumps(data), encoding="utf-8")
     claude = home / "upgrade-claude/.claude.json"
     codex = home / "upgrade-codex/config.toml"
     claude.parent.mkdir()
@@ -157,13 +174,22 @@ def upgrade(line, shell, work, env, exe):
     entry = json.loads(claude.read_bytes())["mcpServers"]["bloody-tools"]
     assert Path(entry["command"]) == exe and Path(entry["args"][1]) == new / catalog.name
     assert Path(tomllib.loads(codex.read_text())["mcp_servers"]["bloody-tools"]["command"]) == exe
-    notes = json.loads((new / catalog.name).read_bytes())["servers"]["notes"]
+    for path in (manifest, catalog):
+        migrated = json.loads((new / path.name).read_bytes())["servers"]
+        for name, original in servers.items():
+            assert migrated[name]["server_name"] == original["server_name"]
+            assert Path(migrated[name]["command"]) == Path(original["command"])
+    notes = migrated["memory"]
     assert Path(notes["command"]) == exe.parent / "blood" / ("bloody-tools-memory" + exe.suffix)
     assert Path(notes["args"][1]) == home / "bloody-tools-memory/memory.jsonl"
     assert Path(notes["args"][1]).read_bytes() == memory.read_bytes()
+    for name, (tool, args) in calls.items():
+        output = run([exe, "--catalog", new / catalog.name, "--json", name + "__" + tool,
+                      json.dumps(args)], work, env).stdout
+        assert json.loads(output)["ok"] and (name != "memory" or "Ada" in output)
     run([exe, "switch", "--undo"], work, env)
     assert claude.read_bytes() == settings.encode() and codex.read_bytes() == config.encode()
-    print("OK  previous client entries, catalog, Memory and exact undo")
+    print("OK  previous client entries, live Memory, Thinking, Time and exact undo")
 
 
 def install(archive, shell, work, env):

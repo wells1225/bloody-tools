@@ -110,7 +110,7 @@ Two builds of the Windows executable from different extraction paths on the test
 
 ## Assemble and test a release
 
-For a signed release, follow [Sign and verify native packages](signing.md) after preparing the inputs below. The default packaging commands produce unsigned builds. Keep each native output in its own directory.
+For publication, follow [Sign and verify native packages](signing.md) after preparing the inputs below. Apple Silicon releases require Developer ID signatures and notarization for all twelve programs. Release assembly rejects a missing or unsigned Mac receipt. Keep each native output in its own directory.
 
 Use Python 3.11 or later. Run these commands from the source root. Put the [0.4.0 core, data and browser archives](downloads.md#bloody-tools-040) for your system and their original `SHA256SUMS` in `inputs`. The packaging script verifies each archive before reading it. It uses [THIRD-PARTY.txt](../THIRD-PARTY.txt) from this checkout and the Rust standard library notices in `licenses/` from the old core.
 
@@ -138,12 +138,7 @@ python3 scripts/package.py inputs linux-x86_64 --own-tools target/own-tools
 python3 scripts/smoke.py dist/0.8.0/bloody-tools-0.8.0-linux-x86_64.tar.gz
 ```
 
-On a Mac, run these commands.
-
-```sh
-python3 scripts/package.py inputs macos-arm64 --own-tools target/own-tools
-python3 scripts/smoke.py dist/0.8.0/bloody-tools-0.8.0-macos-arm64.tar.gz
-```
+On a Mac, use the [Apple Silicon signing and smoke commands](signing.md#apple-silicon). Verify the notarization tickets before assembling the release.
 
 Each packaging run writes a checksum list for the systems named in that invocation. To assemble one directory, collect the three builds under their respective targets and pass `windows-x64 linux-x86_64 macos-arm64` together. Use `--verify-only` to check inputs before building. The packager compares every file in the finished archive with the source bytes.
 
