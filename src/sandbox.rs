@@ -26,6 +26,8 @@ impl Policy {
             Self::Web if linux::supported() => Ok(()),
             #[cfg(windows)]
             Self::Web if windows::supported() => Ok(()),
+            // TODO(macOS): verify a signed child policy on Apple Silicon before
+            // accepting the flag. Never silently launch without confinement.
             Self::Web => Err(Error::new(
                 "unsupported",
                 "--sandbox-web-tools requires Linux with Landlock ABI 3+ or Windows AppContainer",

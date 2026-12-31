@@ -128,31 +128,40 @@ pub(super) fn test() {
         assert!(!output.status.success());
         assert_eq!(reply["error"]["code"], "timeout", "{reply}");
 
-        let mut session = command()
-            .args([
-                "--sandbox-web-tools",
-                "--browser",
-                path,
-                "--firecrawl",
-                path,
-                "rpc",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = session.stdin.take().unwrap();
-        for request in [
-            json!({"tool":"browse","args":{"html":"sandbox-probe"}}),
-            json!({"tool":"read","args":{"path":"outside"}}),
-            json!({"tool":"scrape","args":{"url":URL}}),
-        ] {
-            writeln!(input, "{request}").unwrap();
-        }
-        drop(input);
-        let output = session.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let replies = frames(&output.stdout);
+        let session = |mode: &str, requests: &[Value]| {
+            let mut child = command()
+                .args([
+                    "--sandbox-web-tools",
+                    "--browser",
+                    path,
+                    "--firecrawl",
+                    path,
+                    mode,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            for request in requests {
+                writeln!(input, "{request}").unwrap();
+            }
+            drop(input);
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            frames(&output.stdout)
+        };
+        let scrape = json!({"tool":"scrape","args":{"url":URL}});
+        let reply = session("call", std::slice::from_ref(&scrape));
+        assert_eq!(reply[0]["data"]["markdown"], "denied", "{reply:?}");
+        let replies = session(
+            "rpc",
+            &[
+                json!({"tool":"browse","args":{"html":"sandbox-probe"}}),
+                json!({"tool":"read","args":{"path":"outside"}}),
+                scrape,
+            ],
+        );
         assert_eq!(replies.len(), 3);
         assert_eq!(replies[0]["data"]["content"], "denied", "{replies:?}");
         assert_eq!(replies[1]["data"]["text"], "readable", "{replies:?}");
@@ -160,6 +169,25 @@ pub(super) fn test() {
         let page_dir = replies[0]["data"]["title"].as_str().unwrap();
         let scrape_dir = replies[2]["data"]["metadata"]["title"].as_str().unwrap();
         assert_ne!(page_dir, scrape_dir);
+        let replies = session(
+            "mcp",
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"brisk_scrape","arguments":{"url":URL}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"brisk_browse","arguments":{"html":"sandbox-probe"}}}),
+            ],
+        );
+        assert_eq!(replies.len(), 3);
+        for (reply, field) in replies[1..].iter().zip(["markdown", "content"]) {
+            let result = &reply["result"];
+            assert_eq!(result["isError"], false, "{reply}");
+            let page: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(page["data"][field], "denied", "{page}");
+        }
         assert_eq!(
             fs::read_dir(f.0.path()).unwrap().count(),
             1,
@@ -171,7 +199,7 @@ pub(super) fn test() {
             "Landlock"
         };
         println!(
-            "ok: {engine} denied browser and scraper access outside scratch and cleaned up after timeout"
+            "ok: {engine} denied browser and scraper access outside scratch and removed scratch after timeout"
         );
     } else {
         println!("ok: unsupported web sandbox refused before launch");

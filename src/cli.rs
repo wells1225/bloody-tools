@@ -29,6 +29,7 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk --browser FILE browse URL    Use a specific absolute browser path
        brisk --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
        brisk --sandbox-web-tools ...      Require Linux Landlock or Windows AppContainer for browse and scrape (off by default)
+                                          Windows can block localhost and LAN pages in this mode.
        brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).

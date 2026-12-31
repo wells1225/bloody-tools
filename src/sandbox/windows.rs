@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    child::{Captured, Suspended},
+    child::{Captured, Suspended, kill_on_close_job},
 };
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File};
@@ -38,8 +38,9 @@ use windows_sys::Win32::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
             InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+            UpdateProcThreadAttribute,
         },
     },
 };
@@ -88,12 +89,12 @@ pub(super) fn capture(
         CapabilityCount: 1,
         Reserved: 0,
     };
-    let child = spawn(&cmd, scratch, &security, writer);
+    let child = spawn(&cmd, scratch, &security, writer)?;
     // The suspended child already has its token. Remove registration before
     // running any tool code, even if the tool later hangs or spawns children.
     profile.delete()?;
     drop(directory);
-    child?.capture(out, bytes, deadline, timeout)
+    child.capture(out, bytes, deadline, timeout)
 }
 
 // On Windows 11 a derived SID alone makes CreateProcessW fail with
@@ -222,11 +223,16 @@ impl<'a> Attributes<'a> {
         let mut bytes = 0;
         // The sizing call intentionally fails and supplies the required byte count.
         unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes);
+            const COUNT: u32 = 3;
+            InitializeProcThreadAttributeList(null_mut(), COUNT, 0, &mut bytes);
             let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
             if bytes == 0
-                || InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut bytes)
-                    == 0
+                || InitializeProcThreadAttributeList(
+                    storage.as_mut_ptr().cast(),
+                    COUNT,
+                    0,
+                    &mut bytes,
+                ) == 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -284,7 +290,12 @@ fn spawn(
             return Err(io::Error::last_os_error());
         }
     }
+    // Join the job at process creation so a parent crash during profile
+    // deletion cannot orphan a suspended child.
+    let job = kill_on_close_job()?;
+    let jobs = [job.as_raw_handle()];
     let mut attributes = Attributes::new()?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
     attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
     let startup = STARTUPINFOEXW {
@@ -322,6 +333,7 @@ fn spawn(
         Ok(Suspended {
             process: OwnedHandle::from_raw_handle(info.hProcess),
             thread: OwnedHandle::from_raw_handle(info.hThread),
+            _job: job,
         })
     }
 }

@@ -240,12 +240,30 @@ fn assign_job_and_resume(
     process: BorrowedHandle<'_>,
     thread: BorrowedHandle<'_>,
 ) -> io::Result<OwnedHandle> {
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    let job = kill_on_close_job()?;
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    resume(thread)?;
+    Ok(job)
+}
+
+#[cfg(windows)]
+fn resume(thread: BorrowedHandle<'_>) -> io::Result<()> {
     use windows_sys::Win32::System::Threading::ResumeThread;
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn kill_on_close_job() -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // A fresh unnamed job belongs to this invocation. Its only owned handle closes on drop.
@@ -261,8 +279,6 @@ fn assign_job_and_resume(
             std::ptr::from_ref(&limits).cast(),
             size_of_val(&limits) as u32,
         ) == 0
-            || AssignProcessToJobObject(handle, process.as_raw_handle()) == 0
-            || ResumeThread(thread.as_raw_handle()) == u32::MAX
         {
             return Err(io::Error::last_os_error());
         }
@@ -297,6 +313,7 @@ fn wait_for_process(
 pub(crate) struct Suspended {
     pub process: OwnedHandle,
     pub thread: OwnedHandle,
+    pub _job: OwnedHandle,
 }
 
 #[cfg(windows)]
@@ -312,7 +329,7 @@ impl Suspended {
             return Err(timeout());
         }
         let process = self.process.as_handle();
-        let _job = assign_job_and_resume(process, self.thread.as_handle())?;
+        resume(self.thread.as_handle())?;
         capture_output(out, bytes, deadline, timeout, |end| {
             wait_for_process(process, end)
         })
