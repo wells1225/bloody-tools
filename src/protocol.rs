@@ -1,4 +1,5 @@
 use crate::catalog::{self, Access, Args, TOOLS};
+use crate::timetravel::{Invocation, record_invocation};
 use crate::workspace::{Line, limited, line};
 use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, discovery::Index, execute};
 use serde_json::{Map, Value, json};
@@ -45,12 +46,44 @@ fn invoke(ws: &Workspace, mut v: Value) -> Result<Value> {
     execute(ws, t, &args).map(|r| r.wire())
 }
 
-fn rpc(ws: &Workspace, mut value: Value) -> Value {
-    let id = value.as_object_mut().and_then(|m| m.remove("id"));
-    if id.as_ref().is_some_and(|id| !id_ok(id)) {
-        return Error::invalid("id must be an integer or short string").wire();
+fn record_invalid(ws: &Workspace, mode: &str, error: &Error) {
+    if ws.recorder.is_some() {
+        let _ = record_invocation(
+            ws,
+            (),
+            |_| Invocation::new(mode, "", Value::Null),
+            |_| Err(error.clone()),
+            Value::clone,
+        );
     }
-    let mut response = invoke(ws, value).unwrap_or_else(Error::wire);
+}
+
+fn rpc(ws: &Workspace, mode: &str, mut value: Value) -> Value {
+    let id = value.as_object_mut().and_then(|m| m.remove("id"));
+    let invalid = id.as_ref().is_some_and(|id| !id_ok(id));
+    let mut response = record_invocation(
+        ws,
+        value,
+        |v| {
+            Invocation::new(
+                mode,
+                v["tool"].as_str().unwrap_or(""),
+                v.get("args").cloned().unwrap_or_else(|| json!({})),
+            )
+        },
+        |v| {
+            if invalid {
+                Err(Error::invalid("id must be an integer or short string"))
+            } else {
+                invoke(ws, v)
+            }
+        },
+        Clone::clone,
+    )
+    .unwrap_or_else(Error::wire);
+    if invalid {
+        return response;
+    }
     if let Some(id) = id {
         response["id"] = id
     }
@@ -103,7 +136,7 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
     result
 }
 
-fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
+pub(crate) fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
     if a.0
         .iter()
         .any(|(k, v)| !matches!(k.as_str(), "name" | "query") || !v.is_string())
@@ -312,20 +345,33 @@ impl Mcp<'_> {
             "tools/call" => {
                 let params = frame["params"].take();
                 let Value::Object(mut params) = params else {
+                    record_invalid(self.ws, "mcp", &Error::invalid("Missing params"));
                     return Some(fail(id, -32602, "Missing params"));
                 };
                 let name = params.remove("name").unwrap_or_default();
                 let Some(name) = name.as_str() else {
+                    record_invalid(self.ws, "mcp", &Error::invalid("Missing tool name"));
                     return Some(fail(id, -32602, "Missing tool name"));
                 };
                 let args = params
                     .remove("arguments")
                     .unwrap_or_else(|| Value::Object(Map::new()));
-                let Ok(args) = payload(args) else {
-                    return Some(fail(id, -32602, "Invalid arguments"));
-                };
-                match self.tools.call(self.ws, name, args) {
+                let invalid = !args.is_object();
+                match record_invocation(
+                    self.ws,
+                    args,
+                    |v| {
+                        Invocation::mcp(
+                            name,
+                            v.clone(),
+                            self.ws.backends.has_mcp(name) || self.ws.backends.has(name),
+                        )
+                    },
+                    |v| self.tools.call(self.ws, name, payload(v)?),
+                    Clone::clone,
+                ) {
                     Ok(result) => result,
+                    Err(_) if invalid => return Some(fail(id, -32602, "Invalid arguments")),
                     Err(e) if e.code == "unknown_tool" => {
                         return Some(fail(id, -32602, &e.message));
                     }
@@ -556,8 +602,10 @@ pub(crate) fn serve(
     w: &mut impl Write,
 ) -> Result<u8> {
     if mode == "call" {
-        let request = parse(&limited(input, MAX_FRAME)?)?;
-        let r = rpc(ws, request);
+        let request = limited(input, MAX_FRAME)
+            .and_then(|data| parse(&data))
+            .inspect_err(|e| record_invalid(ws, mode, e))?;
+        let r = rpc(ws, mode, request);
         let exit = if r["ok"] == true { 0 } else { 2 };
         send(w, r, false)?;
         return Ok(exit);
@@ -580,13 +628,16 @@ pub(crate) fn serve(
         };
         let response = match result {
             Ok(v) if mcp => session.request(v),
-            Ok(v) => Some(rpc(ws, v)),
+            Ok(v) => Some(rpc(ws, mode, v)),
             Err(e) if mcp => Some(fail(
                 Value::Null,
                 if e.code == "limit" { -32600 } else { -32700 },
                 &e.message,
             )),
-            Err(e) => Some(e.wire()),
+            Err(e) => {
+                record_invalid(ws, mode, &e);
+                Some(e.wire())
+            }
         };
         if let Some(v) = response {
             send(w, v, mcp)?

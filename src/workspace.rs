@@ -13,6 +13,7 @@ pub(crate) struct Permissions {
 }
 
 pub(crate) struct Workspace {
+    pub recorder: Option<Box<std::cell::RefCell<crate::timetravel::Recorder>>>,
     pub root: PathBuf,
     pub permissions: Permissions,
     pub discovery: std::cell::OnceCell<crate::discovery::Index>,
@@ -99,6 +100,7 @@ impl Workspace {
         let programs_outside =
             permissions.write || (!permissions.direct && !permissions.trust_workspace_programs);
         Ok(Self {
+            recorder: None,
             browser: browser.resolve(&root, programs_outside)?,
             firecrawl: firecrawl
                 .map(|path| crate::external::resolve(path, &root, programs_outside))

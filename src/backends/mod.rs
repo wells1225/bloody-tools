@@ -608,7 +608,7 @@ fn part_starts_root(path: &Path) -> bool {
 
 /// Reports whether a path points into the workspace by any spelling: written text,
 /// collapsed `..`, linked components, canonical form, or file identity of existing ancestors.
-fn path_in_root(root: &Path, path: &Path) -> Result<bool> {
+pub(crate) fn path_in_root(root: &Path, path: &Path) -> Result<bool> {
     let root = plain_path(root);
     let raw = plain_path(path);
     if !raw.is_absolute() {
