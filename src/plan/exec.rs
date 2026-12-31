@@ -127,6 +127,9 @@ impl Run<'_> {
                         args.num("depth", 1) > 1,
                     )?;
                     file_only = tool == "grep" && self.paths.file_only(&path);
+                    if self.paths.directory_only(&path) && !self.ws.path(&path, false)?.is_dir() {
+                        return Err(Error::denied("A dir/** grant requires a directory root"));
+                    }
                     paths.push(path);
                 }
             }

@@ -72,11 +72,21 @@ pub fn check_only<'a>(verified: &'a VerifiedPlan<'_>) -> &'a PlanManifest {
     verified.manifest()
 }
 
-pub(crate) fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
+pub(crate) const DISABLED: &str = "plan requires --experimental-plans at process startup";
+
+pub(crate) fn run(ws: &Workspace, bytes: &[u8], check: bool) -> Result<Value> {
+    let verified = compile(ws, bytes)?;
+    let data = if check {
+        serde_json::json!(check_only(&verified))
+    } else {
+        serde_json::json!(execute_plan(&verified, &mut NoopHooks)?)
+    };
+    Ok(crate::Reply::new(data).wire())
+}
+
+fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
     if !ws.permissions.experimental_plans {
-        return Err(Error::denied(
-            "plan requires --experimental-plans at process startup",
-        ));
+        return Err(Error::denied(DISABLED));
     }
     let start = Instant::now();
     let plan = Plan::parse(bytes)?;

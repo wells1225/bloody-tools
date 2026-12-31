@@ -62,6 +62,7 @@ impl Paths {
             allowed.add(glob(&p)?);
             if let Some(prefix) = p.strip_suffix("/**") {
                 trees.add(glob(prefix)?);
+                trees.add(glob(&p)?);
             }
             if !p.contains(['*', '?', '[', '{']) {
                 exact.insert(fold(&p));
@@ -80,15 +81,16 @@ impl Paths {
         !self.all && !self.covers_tree(path)
     }
     fn covers_tree(&self, path: &str) -> bool {
-        path != "."
-            && (self.trees.is_match(path)
-                || path
-                    .match_indices('/')
-                    .any(|(i, _)| self.trees.is_match(&path[..i])))
+        path != "." && self.trees.is_match(path)
+    }
+    pub fn directory_only(&self, path: &str) -> bool {
+        !self.all && self.covers_tree(path) && !self.allowed.is_match(path)
     }
     pub fn check(&self, tool: &str, path: &str, deep: bool) -> Result<String> {
         let path = normalize(path)?;
-        if self.all || self.covers_tree(&path) {
+        if self.all
+            || (matches!(tool, "ls" | "find" | "du" | "grep" | "fuzzy") && self.covers_tree(&path))
+        {
             return Ok(path);
         }
         let exact = self.exact.contains(&fold(&path));

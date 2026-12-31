@@ -148,8 +148,7 @@ fn tail(ws: &Workspace, a: &Args, n: usize) -> Result<Reply> {
     Ok(reply)
 }
 
-pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
-    let stdin = a.path() == "-" && ws.permissions.direct;
+pub(crate) fn validate_read(a: &Args, stdin: bool) -> Result<()> {
     if a.has("offset") || a.has("tail") {
         if a.has("start") || a.has("end") || a.flag("numbers") || (a.has("offset") && a.has("tail"))
         {
@@ -161,14 +160,20 @@ pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
             return Err(Error::invalid("Tail and offset need a seekable file"));
         }
     }
+    if a.num("end", usize::MAX) < a.num("start", 1) {
+        return Err(Error::invalid("end must be at least start"));
+    }
+    Ok(())
+}
+
+pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
+    let stdin = a.path() == "-" && ws.permissions.direct;
+    validate_read(a, stdin)?;
     if a.has("tail") {
         return tail(ws, a, a.num("tail", 1));
     }
     let start = a.num("start", 1);
     let end = a.num("end", usize::MAX);
-    if end < start {
-        return Err(Error::invalid("end must be at least start"));
-    }
     let (input, offset) = if a.has("offset") {
         let mut file = regular(&ws.path(a.path(), false)?)?;
         let pos = a.num("offset", 0) as u64;

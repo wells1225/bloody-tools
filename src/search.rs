@@ -522,6 +522,15 @@ impl Hits<'_> {
     }
 }
 
+pub(crate) fn validate_search(ws: &Workspace, a: &Args) -> Result<()> {
+    Walk::new(ws, a, 64)?;
+    check_count(a)?;
+    if a.get("pattern").is_some() {
+        Pattern::parse(a)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn grep(ws: &Workspace, a: &Args) -> Result<Reply> {
     let mut hits = Hits {
         pattern: Pattern::parse(a)?,

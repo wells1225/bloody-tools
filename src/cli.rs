@@ -42,6 +42,7 @@ struct Options {
     catalog: Option<PathBuf>,
     browser: crate::blood::Browser,
     firecrawl: Option<PathBuf>,
+    plan_blood_check: Option<PathBuf>,
     blood: Option<PathBuf>,
     json: bool,
     help: bool,
@@ -69,6 +70,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--full" => o.full = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
+            "--experimental-plans" => o.permissions.experimental_plans = true,
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
@@ -84,7 +86,12 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             }
             _ if matches!(
                 name,
-                "--root" | "--catalog" | "--browser" | "--blood" | "--firecrawl"
+                "--root"
+                    | "--catalog"
+                    | "--browser"
+                    | "--blood"
+                    | "--firecrawl"
+                    | "--plan-blood-check"
             ) =>
             {
                 let path = inline
@@ -100,6 +107,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                     "--root" => &mut o.root,
                     "--blood" => &mut o.blood,
                     "--firecrawl" => &mut o.firecrawl,
+                    "--plan-blood-check" => &mut o.plan_blood_check,
                     _ => &mut o.catalog,
                 };
                 if slot.is_some() {
@@ -236,6 +244,20 @@ fn help(
     w: &mut impl Write,
 ) -> Result<()> {
     if let Some(name) = name {
+        if name == "plan" && o.permissions.experimental_plans {
+            let info = protocol::plan_descriptor(false);
+            if o.json {
+                writeln!(w, "{info}")?
+            } else {
+                writeln!(
+                    w,
+                    "{}\n{}",
+                    info["usage"].as_str().unwrap(),
+                    info["description"].as_str().unwrap()
+                )?;
+            }
+            return Ok(());
+        }
         if let Some(t) = backends.describe(name) {
             if o.json {
                 writeln!(w, "{t}")?
@@ -275,7 +297,10 @@ fn help(
         }
     } else {
         let query = query.trim();
-        let rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
+        let mut rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
+        if o.permissions.experimental_plans && (query.is_empty() || query == "plan") {
+            rows.push(protocol::plan_descriptor(false));
+        }
         if o.json {
             let result = if query.is_empty() {
                 Value::Array(rows)
@@ -456,6 +481,23 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(0);
     }
+    if matches!(name, "switch" | "setup")
+        && (o.permissions.experimental_plans || o.plan_blood_check.is_some())
+    {
+        return Err(Error::invalid(format!(
+            "bloody-tools {name} does not use --experimental-plans or --plan-blood-check"
+        )));
+    }
+    if !o.permissions.experimental_plans {
+        if name == "plan" {
+            return Err(Error::denied(crate::plan::DISABLED));
+        }
+        if o.plan_blood_check.is_some() {
+            return Err(Error::invalid(
+                "--plan-blood-check requires --experimental-plans",
+            ));
+        }
+    }
     if matches!(name, "switch" | "setup") && !o.help && o.firecrawl.is_some() {
         return Err(Error::invalid(format!(
             "bloody-tools {name} does not use --firecrawl"
@@ -528,7 +570,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     let mut permissions = o.permissions;
     permissions.trust_workspace_programs = o.trust_workspace_programs;
-    permissions.direct = !session;
+    permissions.direct = !session && name != "plan";
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
     let mut ws = Workspace::new(
         root,
@@ -542,6 +584,9 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         o.blood.as_deref(),
         o.firecrawl.as_deref(),
     )?;
+    if let Some(exe) = &o.plan_blood_check {
+        ws.plan_blood_check = Some(crate::external::resolve(exe, &ws.root, true)?);
+    }
     if name == "switch" {
         return backends::setup::switch::run(words, &ws.root, o.json, w);
     }
@@ -595,8 +640,8 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(if failed { 2 } else { 0 });
     }
-    if session {
-        if !words.is_empty() {
+    if session || name == "plan" {
+        if session && !words.is_empty() {
             return Err(Error::invalid("Session modes take requests from stdin"));
         }
         if let Some(path) = &o.catalog
@@ -604,6 +649,17 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
+        }
+        if name == "plan" {
+            let check = words.first().is_some_and(|w| w == "--check");
+            let input = match &words[usize::from(check)..] {
+                [] => limited(io::stdin().lock(), crate::MAX_TEXT)?,
+                [s] if s == "--stdin" => limited(io::stdin().lock(), crate::MAX_TEXT)?,
+                [s] if !s.starts_with("--") => limited(ws.open(s)?, crate::MAX_TEXT)?,
+                _ => return Err(Error::invalid("Use plan [--check] [--stdin | FILE]")),
+            };
+            writeln!(w, "{}", crate::plan::run(&ws, &input, check)?)?;
+            return Ok(0);
         }
         return protocol::serve(
             name,
@@ -662,7 +718,12 @@ List files, connect your agent, or see all commands.
                 "denied" => 4,
                 _ => 2,
             };
-            if opts.json || opts.words.first().is_some_and(|s| s == "call") {
+            if opts.json
+                || opts
+                    .words
+                    .first()
+                    .is_some_and(|s| matches!(s.as_str(), "call" | "plan"))
+            {
                 let _ = writeln!(out, "{}", e.wire());
             } else {
                 let _ = out.flush();

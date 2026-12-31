@@ -334,6 +334,13 @@ impl Verifier<'_> {
         t.validate_static(&fields, |k| {
             matches!(args[k], Expr::Ref(..) | Expr::Apply(..))
         })?;
+        match name {
+            "read" => crate::files::validate_read(&fields, false)?,
+            "find" | "ls" | "du" | "grep" | "fuzzy" => {
+                crate::search::validate_search(self.ws, &fields)?
+            }
+            _ => {}
+        }
         if name == "browse" && args.contains_key("html") == args.contains_key("url") {
             return Err(Error::invalid("Expected exactly one of url or html"));
         }
