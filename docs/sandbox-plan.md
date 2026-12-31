@@ -150,16 +150,17 @@ access to loopback and LAN services. Do not assume a local development URL works
    discards the suspended child. A crash during setup can leave a profile
    behind. A parent crash at any time can leave scratch files on disk.
 
-In a sandboxed RPC or MCP session, Brisk prepares one unused registration
-on a worker thread while the current child runs. It starts only after Brisk
-has removed the current registration. The worker receives no request data
-and grants no scratch access. The next web call takes ownership of that
-registration once. Each child still gets its own identity, job, and directory.
+In a sandboxed RPC or MCP session, one Brisk thread handles registration
+cleanup and preparation across consecutive web calls. It prepares one unused
+registration while the current child runs. Preparation starts only after
+deletion and scratch setup succeed. The thread receives no page content,
+URL, or scratch handle. The next call takes ownership of the new registration
+once. Each child still gets its own identity, job, and directory.
 Direct commands and `call` create the profile synchronously.
 
 The worker waits up to two seconds after registration. A slow current request
 can consume the whole interval. On timeout or normal session exit, the worker
-deletes the unused profile. If preparation was unavailable, the next call
+deletes the unused profile and exits. If preparation failed, the next call
 creates a fresh profile before launch. A failed deletion at expiry blocks
 the next web call. Shutdown cleanup is best effort. A worker panic aborts
 the entire release process. Brisk never retries a tool request. A forced
@@ -210,8 +211,12 @@ and the Windows restriction on creating child processes. The
 [`package_setup_failure_does_not_run_the_tool` test](../src/sandbox/windows.rs)
 blocks package directory creation with a file. The test child writes a marker
 in the successful control. The failed launch must leave no marker.
+The worker tests simulate deletion errors after a real profile removal.
+They queue a claim during expiry, check that the next launch fails without
+running the tool, then verify recovery on a new request. They also cover
+a scratch conflict and a missing executable after a successful call.
 A separate RPC session checks that the unused profile folder disappears
-after idle expiry and again when the client closes its input.
+after idle expiry. Two more calls verify cleanup after a claim and at EOF.
 A refusal on macOS or a kernel without Landlock tests the unsupported path only.
 
 On Windows 11, the release executable passed these checks. A separate RPC
@@ -267,6 +272,47 @@ reports p95 only at 100 or more measured pairs.
 ## Measured cost
 
 ### Windows 11 x64
+
+#### Reuse the profile worker
+
+On Windows, `fb94008` reuses one trusted Brisk thread during a burst of
+web calls. In `b7ee368`, each sandboxed web call in an RPC or MCP session
+started separate threads for removal and preparation. Both builds start a
+new tool process in a new AppContainer for each call.
+
+The [release comparison](results/sandbox-windows-worker.jsonl) used the
+same Windows host, inline page, and offline scraper fixture as the console
+measurements below. Follow the four-session order in [Cost of isolation](#cost-of-isolation).
+Run five sets with the old build first. Swap the builds for five more sets.
+Keep the labels `before` for `b7ee368` and `after` for `fb94008`. Each set
+has five warmup rounds and 201 measured rounds. All 8,040 pairs passed.
+
+For each set, subtract the new sandboxed median from the old one. Divide that
+saving by the old median for the percentage. Report the median of each
+measure across sets, averaging the middle two values. Both workloads were
+faster in all ten sets.
+
+| Workload | Median time saved per call | Range across sets | Median reduction |
+| --- | ---: | ---: | ---: |
+| RPC, inline browser | 0.326 ms | 0.066 to 0.531 ms | 2.1% |
+| RPC, scraper fixture | 0.184 ms | 0.016 to 0.449 ms | 1.6% |
+
+In [five control sets](results/sandbox-windows-worker-control.jsonl) of 101
+rounds with the same `b7ee368` binary on both sides, the largest absolute
+median differences were 0.522 ms for the browser and 0.276 ms for the fixture.
+In the release comparison, p95 improved in seven browser sets and six fixture
+sets. The [short session check](results/sandbox-windows-worker-sessions.jsonl)
+included startup and shutdown. Across five sets of 21 pairs, one-page sessions
+took a median 0.313 ms longer and four-page sessions saved 0.756 ms. Both
+changes varied in direction. These tests exclude live site latency.
+
+The [matched console comparison](results/sandbox-windows-worker-matched.jsonl)
+used the same order with 101 measured rounds per set. All 4,040 pairs passed.
+Subtract the off median from the on median in each set before comparing
+builds. Median isolation cost fell by 0.072 ms for the browser and 0.261 ms
+for the fixture. The browser improved in eight sets and the fixture in nine.
+The change did not halve isolation cost. The Windows executable grew by
+22 KiB and requires no new dependency.
 
 #### Time to get a result
 
