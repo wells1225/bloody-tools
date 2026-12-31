@@ -1,10 +1,10 @@
 # Sign and verify native packages
 
-Use this procedure for a new release. The [published 0.6.0 downloads](downloads.md#brisk-060) remain unsigned on Windows and lack Apple Developer ID signatures and notarization on macOS. Keep their files and checksums intact.
+Use this procedure for a new release. The [published 0.6.0 downloads](downloads.md#bloody-tools-060) remain unsigned on Windows and lack Apple Developer ID signatures and notarization on macOS. Keep their files and checksums intact.
 
-Start all three hosts from the same reviewed revision. Follow the [build instructions](build.md#assemble-and-test-a-release) for the target-specific Brisk binary, the verified archives in `inputs`, and the six programs in `target/own-tools`. Use Python 3.11 or newer. Match the version in both installers to `Cargo.toml`. Use fresh output and receipt paths for each build.
+Start all three hosts from the same reviewed revision. Follow the [build instructions](build.md#assemble-and-test-a-release) for the target-specific Bloody Tools binary, the verified archives in `inputs`, and the six programs in `target/own-tools`. Use Python 3.11 or newer. Match the version in both installers to `Cargo.toml`. Use fresh output and receipt paths for each build.
 
-The packager signs copies of Brisk and its eleven bundled programs. It updates `blood/SHA256SUMS`, the installed sizes and hashes in `blood/sources.json`, and the browser package note. Upstream archive checksums still describe the original downloads. The packager compares every archived file with its intended bytes and leaves the output path empty on failure.
+The packager signs copies of Bloody Tools and its eleven bundled programs. It updates `blood/SHA256SUMS`, the installed sizes and hashes in `blood/sources.json`, and the browser package note. Upstream archive checksums still describe the original downloads. The packager compares every archived file with its intended bytes and leaves the output path empty on failure.
 
 Keep private keys in the host's certificate store. The 40 hexadecimal digits in the commands identify a public certificate by its SHA-1 fingerprint.
 
@@ -16,19 +16,19 @@ Use a publicly trusted code-signing certificate with an accessible private key i
 $version = py -3.11 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])"
 py -3.11 -B scripts/package.py inputs windows-x64 --own-tools target/own-tools --out dist/native/windows-x64 --sign-windows --win-cert-sha1 $cert --timestamp-url $tsa
 if ($LASTEXITCODE) { throw 'Signing failed' }
-py -3.11 -B scripts/smoke.py "dist/native/windows-x64/brisk-$version-windows-x64.zip" --expect-signed $cert --receipt dist/native/windows-x64.json
+py -3.11 -B scripts/smoke.py "dist/native/windows-x64/bloody-tools-$version-windows-x64.zip" --expect-signed $cert --receipt dist/native/windows-x64.json
 ```
 
 SignTool uses SHA-256 for the file and timestamp digests. The checks cover all twelve executables and the original `install.ps1`. Each must have a valid embedded Authenticode signature, the expected signer and a timestamp. To check the script yourself, save it to disk unchanged and run `Get-AuthenticodeSignature -LiteralPath .\install.ps1`. Check the publisher before running it. Piping a download into `iex` does not perform this check.
 
 ### Windows builds without Authenticode
 
-Brisk 0.7.0 uses a GitHub release attestation for all uploaded files. Windows can still report an unknown publisher. For this release, package on Windows without `--sign-windows`. Choose the checksum policy explicitly during both the smoke test and assembly.
+Bloody Tools 0.7.0 uses a GitHub release attestation for all uploaded files. Windows can still report an unknown publisher. For this release, package on Windows without `--sign-windows`. Choose the checksum policy explicitly during both the smoke test and assembly.
 
 ```powershell
 py -3.11 -B scripts/package.py inputs windows-x64 --own-tools target/own-tools --out dist/native/windows-x64
 if ($LASTEXITCODE) { throw 'Packaging failed' }
-py -3.11 -B scripts/smoke.py dist/native/windows-x64/brisk-0.7.0-windows-x64.zip --allow-unsigned-windows --receipt dist/native/windows-x64.json
+py -3.11 -B scripts/smoke.py dist/native/windows-x64/bloody-tools-0.7.0-windows-x64.zip --allow-unsigned-windows --receipt dist/native/windows-x64.json
 ```
 
 The Windows test verifies the unmodified source installer and records `checksums`. It rejects a simultaneous `--expect-signed`. The Mac still requires the expected signer and notarization tickets.
@@ -47,7 +47,7 @@ state=".audit/notary-$version"
 python3 -B scripts/package.py inputs macos-arm64 --own-tools target/own-tools \
   --out dist/native/macos-arm64 --sign-macos --apple-identity "$identity" \
   --apple-keychain-profile "$profile" --sign-state-dir "$state" &&
-python3 -B scripts/smoke.py "dist/native/macos-arm64/brisk-$version-macos-arm64.tar.gz" \
+python3 -B scripts/smoke.py "dist/native/macos-arm64/bloody-tools-$version-macos-arm64.tar.gz" \
   --expect-signed "$identity" --receipt dist/native/macos-arm64.json
 ```
 
@@ -66,7 +66,7 @@ Linux uses checksums and a native smoke test. It makes no publisher signature cl
 ```sh
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
 python3 -B scripts/package.py inputs linux-x86_64 --own-tools target/own-tools --out dist/native/linux-x86_64 &&
-python3 -B scripts/smoke.py "dist/native/linux-x86_64/brisk-$version-linux-x86_64.tar.gz" \
+python3 -B scripts/smoke.py "dist/native/linux-x86_64/bloody-tools-$version-linux-x86_64.tar.gz" \
   --receipt dist/native/linux-x86_64.json
 ```
 

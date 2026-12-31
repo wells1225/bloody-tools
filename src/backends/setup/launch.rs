@@ -251,7 +251,7 @@ fn is_npx(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("npx") || s.eq_ignore_ascii_case("npx.cmd"))
 }
 
-pub(super) const SELF_LAUNCH: &str = "Brisk cannot launch itself";
+pub(super) const SELF_LAUNCH: &str = "Bloody Tools cannot launch itself";
 
 impl Entry {
     pub fn is_official_memory(&self) -> bool {
@@ -292,7 +292,7 @@ impl Entry {
             return Err("disabled in client");
         }
         if self.url.is_some() || self.transport.as_deref().is_some_and(|t| t != "stdio") {
-            return Err("Brisk runs local stdio servers only");
+            return Err("Bloody Tools runs local stdio servers only");
         }
         if self.command.is_empty() {
             return Err("missing command");
@@ -317,7 +317,7 @@ impl Entry {
                 EnvVar::Table { name, source } => match source.as_deref() {
                     None | Some("local") => env.push(name),
                     Some("remote") => {
-                        return Err("Brisk cannot forward remote environment variables");
+                        return Err("Bloody Tools cannot forward remote environment variables");
                     }
                     _ => return Err("unknown environment variable source"),
                 },
@@ -328,7 +328,7 @@ impl Entry {
         }
         env.sort();
         env.dedup();
-        if base(Path::new(&self.command)).eq_ignore_ascii_case("brisk") {
+        if base(Path::new(&self.command)).eq_ignore_ascii_case("bloody-tools") {
             return Err(SELF_LAUNCH);
         }
         let official = match_official(&self.command, &self.args);

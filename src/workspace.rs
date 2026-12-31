@@ -260,7 +260,7 @@ fn renamed_file_cannot_redirect_an_update_to_the_backup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let requested = root.join("notes");
-    let backup = root.join(".brisk-before-previous");
+    let backup = root.join(".bloody-tools-before-previous");
     fs::write(&requested, "same text").unwrap();
     fs::rename(&requested, &backup).unwrap();
     fs::write(&requested, "same text").unwrap();

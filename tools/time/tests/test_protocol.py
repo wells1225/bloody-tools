@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol parity test: brisk-time vs live mcp-server-time 2026.12.25 over stdio.
+"""Protocol parity test: bloody-tools-time vs live mcp-server-time 2026.12.25 over stdio.
 
 Compares:
 - tools/list across three --local-timezone values (UTC, America/Denver, Asia/Tokyo)
@@ -24,10 +24,10 @@ import threading
 os.environ["PYTHONTZPATH"] = ""
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
-BRISK_TIME_BIN = pathlib.Path(
+BLOODY_TOOLS_TIME_BIN = pathlib.Path(
     os.environ.get(
-        "BRISK_TIME_BIN",
-        str(REPO_ROOT / "target" / ("brisk-time.exe" if os.name == "nt" else "brisk-time")),
+        "BLOODY_TOOLS_TIME_BIN",
+        str(REPO_ROOT / "target" / ("bloody-tools-time.exe" if os.name == "nt" else "bloody-tools-time")),
     )
 )
 
@@ -102,11 +102,11 @@ class McpClient:
 
 
 def start_pair(tz: str) -> tuple[McpClient, McpClient]:
-    ours = McpClient([str(BRISK_TIME_BIN), "--local-timezone", tz])
+    ours = McpClient([str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", tz])
     official = McpClient([sys.executable, "-X", "utf8", "-m", "mcp_server_time", "--local-timezone", tz])
     r_ours = ours.init()
     r_off = official.init()
-    assert r_ours["result"]["serverInfo"] == {"name": "brisk-time", "version": "0.1.0"}, r_ours
+    assert r_ours["result"]["serverInfo"] == {"name": "bloody-tools-time", "version": "0.1.0"}, r_ours
     assert r_off["result"]["serverInfo"]["name"] == "mcp-time", r_off
     return ours, official
 
@@ -175,15 +175,15 @@ def compare_validation_error(ours: McpClient, official: McpClient, name: str, ar
 def test_cli() -> int:
     checks = 0
     # --version
-    r = subprocess.run([str(BRISK_TIME_BIN), "--version"], capture_output=True, text=True, timeout=5)
+    r = subprocess.run([str(BLOODY_TOOLS_TIME_BIN), "--version"], capture_output=True, text=True, timeout=5)
     assert r.returncode == 0
-    assert "brisk-time 0.1.0 (compatible with mcp-server-time 2026.12.25)" in r.stdout
+    assert "bloody-tools-time 0.1.0 (compatible with mcp-server-time 2026.12.25)" in r.stdout
     assert r.stderr == ""
     checks += 1
 
     # Bad --local-timezone matches official error text and exits non-zero
     r_ours = subprocess.run(
-        [str(BRISK_TIME_BIN), "--local-timezone", "Mars/Olympus"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "Mars/Olympus"],
         capture_output=True,
         text=True,
         timeout=5,
@@ -201,7 +201,7 @@ def test_cli() -> int:
 
     # Bad --local-timezone with apostrophe (Python repr double-quotes)
     r_ours2 = subprocess.run(
-        [str(BRISK_TIME_BIN), "--local-timezone", "Bad'Zone"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--local-timezone", "Bad'Zone"],
         capture_output=True,
         text=True,
         timeout=5,
@@ -219,7 +219,7 @@ def test_cli() -> int:
 
     # --transport streamable-http refused with clear line
     r_http = subprocess.run(
-        [str(BRISK_TIME_BIN), "--transport", "streamable-http"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--transport", "streamable-http"],
         capture_output=True,
         text=True,
         timeout=5,
@@ -230,7 +230,7 @@ def test_cli() -> int:
 
     # --transport=stdio accepted
     r_stdio = subprocess.run(
-        [str(BRISK_TIME_BIN), "--transport=stdio", "--local-timezone=UTC"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--transport=stdio", "--local-timezone=UTC"],
         input="",
         capture_output=True,
         text=True,
@@ -241,7 +241,7 @@ def test_cli() -> int:
 
     # Unknown option refused
     r_unk = subprocess.run(
-        [str(BRISK_TIME_BIN), "--no-such-flag"],
+        [str(BLOODY_TOOLS_TIME_BIN), "--no-such-flag"],
         capture_output=True,
         text=True,
         timeout=5,
@@ -253,8 +253,8 @@ def test_cli() -> int:
 
 
 def main() -> int:
-    if not BRISK_TIME_BIN.exists():
-        print(f"FAIL: binary not found: {BRISK_TIME_BIN}", file=sys.stderr)
+    if not BLOODY_TOOLS_TIME_BIN.exists():
+        print(f"FAIL: binary not found: {BLOODY_TOOLS_TIME_BIN}", file=sys.stderr)
         return 1
 
     total_checks = 0

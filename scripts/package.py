@@ -29,14 +29,14 @@ TOOLS = (*DATA_TOOLS, "blood-browser")
 BROWSER_RELEASE = "blood-browser-0.1.12"
 BROWSER_NOTE = f"blood/upstream/{BROWSER_RELEASE}-package.md"
 OWN_TOOLS = (
-    ("brisk-memory", "memory"),
-    ("brisk-thinking", "thinking"),
-    ("brisk-time", "time"),
+    ("bloody-tools-memory", "memory"),
+    ("bloody-tools-thinking", "thinking"),
+    ("bloody-tools-time", "time"),
     ("bfzf", "data"),
-    ("brisk-yaml", "data"),
-    ("brisk-markdown", "data"),
+    ("bloody-tools-yaml", "data"),
+    ("bloody-tools-markdown", "data"),
 )
-FORBIDDEN_TOOLS = ("brisk-memory-lock-test", "brisk-git")
+FORBIDDEN_TOOLS = ("bloody-tools-memory-lock-test", "bloody-tools-git")
 ALL_TOOLS = (*TOOLS, *(p for p, _ in OWN_TOOLS))
 
 
@@ -79,12 +79,12 @@ def parse_checksums(path):
 def upstream(folder, suffix, ext):
     sums = parse_checksums(folder / "SHA256SUMS")
     files = {"THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_bytes()}
-    for name in ("brisk-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
+    for name in ("bloody-tools-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
         path = folder / f"{name}-{suffix}"
         if sums.get(path.name) != digest(path):
             raise ValueError(f"Missing, repeated or incorrect checksum for {path.name}")
         for entry, data in read_archive(path).items():
-            if name == "brisk-0.4.0":
+            if name == "bloody-tools-0.4.0":
                 if not entry.startswith("licenses/"):
                     continue
                 dest = entry
@@ -163,7 +163,7 @@ def own_tools(folder, system, ext, *, allow_flat=True):
         notices_data = notices_path.read_bytes()
         if not notices_data:
             raise ValueError(f"Empty notices file: {notices_path}")
-        if program == "brisk-time":
+        if program == "bloody-tools-time":
             notices_text = notices_data.decode("utf-8")
             for required_notice in ("IANA Time Zone Database", "Public domain", "tzlocal", "Unicode CLDR"):
                 if required_notice not in notices_text:
@@ -196,7 +196,7 @@ def write_archive(path, files, ext):
             for name, data in sorted(files.items()):
                 archive.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED)
     else:
-        executables = {"brisk", *("blood/" + t for t in ALL_TOOLS)}
+        executables = {"bloody-tools", *("blood/" + t for t in ALL_TOOLS)}
         with gzip.GzipFile(str(path), "wb", mtime=0) as stream, tarfile.open(
             fileobj=stream, mode="w"
         ) as archive:
@@ -302,14 +302,14 @@ def assemble(args, out):
         if args.verify_only:
             print(f"Verified {system} inputs")
             continue
-        binary = ROOT / "target" / TARGETS[system] / "release" / ("brisk" + ext)
+        binary = ROOT / "target" / TARGETS[system] / "release" / ("bloody-tools" + ext)
         files[binary.name] = binary.read_bytes()
         for pattern in ("LICENSE", "README.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
                         "examples/*.toml", "examples/*.yaml", "examples/*.md", "examples/switches.rs"):
             for path in ROOT.glob(pattern):
                 if path.is_file():
                     files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
-        path = out / f"brisk-{VERSION}-{suffix}"
+        path = out / f"bloody-tools-{VERSION}-{suffix}"
         if args.sign_windows or args.sign_macos:
             scripts = installer_files()
             members = [binary.name, *(f"blood/{tool}{ext}" for tool in ALL_TOOLS)]

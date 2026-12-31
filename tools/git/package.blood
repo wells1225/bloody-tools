@@ -1,10 +1,10 @@
 Package {
-    name: "brisk_git"
+    name: "bloody_tools_git"
     version: "0.1.0"
-    entry: "brisk_git.main"
+    entry: "bloody_tools_git.main"
     deps: [
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
-        Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
+        Dep { name: "bloody_tools_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
     ]
 }

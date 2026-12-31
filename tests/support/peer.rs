@@ -331,7 +331,7 @@ pub fn peer() {
                     "structuredContent":{"pid":std::process::id(),"repo":repo,
                     "nodeCache":std::env::var("NODE_COMPILE_CACHE").ok(),
                     "systemInherited":std::env::var_os(if cfg!(windows) {"ProgramFiles"} else {"LOGNAME"}).is_some(),
-                    "privateInherited":std::env::var_os("BRISK_TEST_SECRET").is_some()}})
+                    "privateInherited":std::env::var_os("BLOODY_TOOLS_TEST_SECRET").is_some()}})
             }
             _ => panic!("Unexpected message"),
         };

@@ -22,8 +22,8 @@ pub(super) struct Slot {
     pub kind: Kind,
     /// Name and raw text of every entry to take out.
     pub removed: Vec<(String, Hidden)>,
-    pub brisk_before: Option<Hidden>,
-    pub brisk_after: Hidden,
+    pub bloody_tools_before: Option<Hidden>,
+    pub bloody_tools_after: Hidden,
 }
 
 /// Both Claude Code places share one file.
@@ -106,12 +106,14 @@ fn same(kind: &Kind, left: &Hidden, right: &Hidden) -> bool {
 fn settings_changed() -> Error {
     Error::new(
         "conflict",
-        "Your settings changed while Brisk was working. Run the command again.",
+        "Your settings changed while Bloody Tools was working. Run the command again.",
     )
 }
 
 fn edit_error(why: &str) -> Error {
-    Error::invalid(format!("Brisk could not edit the settings because {why}."))
+    Error::invalid(format!(
+        "Bloody Tools could not edit the settings because {why}."
+    ))
 }
 
 fn record_error(dir: &Path) -> Error {
@@ -235,7 +237,7 @@ fn slot_record(slot: &Slot) -> SlotRecord {
         project,
         removed: slot.removed.iter().map(|(n, _)| n.clone()).collect(),
         entry: slot.kind.entry_name().into(),
-        entry_after: sha(meaning(&slot.kind, &slot.brisk_after).expose()),
+        entry_after: sha(meaning(&slot.kind, &slot.bloody_tools_after).expose()),
     }
 }
 
@@ -278,7 +280,7 @@ fn check_slot(slot: &Slot, text: &str) -> Result<()> {
         }
     }
     let existing = listed.iter().find(|(n, _)| n == slot.kind.entry_name());
-    match (&slot.brisk_before, existing) {
+    match (&slot.bloody_tools_before, existing) {
         (Some(before), Some((_, found))) if same(&slot.kind, found, before) => Ok(()),
         (None, None) => Ok(()),
         _ => Err(settings_changed()),
@@ -290,7 +292,7 @@ fn edit_slot(slot: &Slot, text: &str) -> Result<String> {
     let entry = slot.kind.entry_name();
     let edit = super::Edit {
         remove,
-        put: vec![(entry, &slot.brisk_after)],
+        put: vec![(entry, &slot.bloody_tools_after)],
     };
     super::edit(&slot.kind, text, &edit).map_err(edit_error)
 }
@@ -303,7 +305,7 @@ fn verify_after(slot: &Slot, text: &str) -> Result<()> {
         }
     }
     match listed.iter().find(|(n, _)| n == slot.kind.entry_name()) {
-        Some((_, found)) if same(&slot.kind, found, &slot.brisk_after) => Ok(()),
+        Some((_, found)) if same(&slot.kind, found, &slot.bloody_tools_after) => Ok(()),
         _ => Err(settings_changed()),
     }
 }
@@ -556,7 +558,7 @@ fn rollback(dir: &Path, journal: &mut Journal, touched: &[bool], first: Error) -
         }
         let is_entry = |name: &str| rec.slots.iter().any(|slot| slot.entry == name);
         match undo_file(dir, rec, &mut None) {
-            // An edited Brisk entry can still name the new lists.
+            // An edited Bloody Tools entry can still name the new lists.
             Ok((_, left, _)) if left.iter().any(|(name, _)| is_entry(name)) => {
                 stuck = Some((&rec.path, settings_changed()));
             }
@@ -691,22 +693,22 @@ mod tests {
             .iter()
             .map(|n| ((*n).to_string(), take(&mut listed, n)))
             .collect();
-        let brisk_before = listed
+        let bloody_tools_before = listed
             .iter()
             .position(|(n, _)| n == kind.entry_name())
             .map(|i| listed.remove(i).1);
         Slot {
             kind: kind.clone(),
             removed,
-            brisk_before,
-            brisk_after: Hidden::new(after.expose().to_owned()),
+            bloody_tools_before,
+            bloody_tools_after: Hidden::new(after.expose().to_owned()),
         }
     }
 
     fn after(kind: &Kind) -> Hidden {
         match kind {
-            Kind::Codex => Hidden::new("command = \"brisk\"\n".into()),
-            _ => Hidden::new("{\"command\":\"brisk\"}".into()),
+            Kind::Codex => Hidden::new("command = \"bloody-tools\"\n".into()),
+            _ => Hidden::new("{\"command\":\"bloody-tools\"}".into()),
         }
     }
 
@@ -753,13 +755,13 @@ mod tests {
         let folder = apply(&out, changes(&claude, &codex)).unwrap().folder;
         assert!(folder.starts_with(&out));
         let text = fs::read_to_string(&claude).unwrap();
-        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["bloody-tools"]);
         assert_eq!(
             names(&Kind::ClaudeProject("P".into()), &text),
-            vec!["brisk-project"]
+            vec!["bloody-tools-project"]
         );
         let ct = fs::read_to_string(&codex).unwrap();
-        assert_eq!(names(&Kind::Codex, &ct), vec!["brisk"]);
+        assert_eq!(names(&Kind::Codex, &ct), vec!["bloody-tools"]);
         let undone = undo(&out).unwrap().unwrap();
         for name in ["github", "linear", "pj", "docs"] {
             assert!(undone.restored.contains(&name.to_string()));
@@ -781,8 +783,7 @@ mod tests {
     fn an_unsupported_edit_is_not_a_concurrent_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let original =
-            "mcp_servers.brisk.command = 'brisk'\n[mcp_servers.docs]\ncommand = 'docs'\n";
+        let original = "mcp_servers.bloody-tools.command = 'bloody-tools'\n[mcp_servers.docs]\ncommand = 'docs'\n";
         fs::write(&path, original).unwrap();
         let kind = Kind::Codex;
         let change = FileChange {
@@ -814,7 +815,7 @@ mod tests {
         .unwrap();
         let text = fs::read_to_string(&claude).unwrap();
         assert!(text.contains("\"numStartups\": 2"));
-        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["bloody-tools"]);
         let undone = undo(&out).unwrap().unwrap();
         assert!(undone.exact);
         let restored = fs::read_to_string(&claude).unwrap();
@@ -953,8 +954,8 @@ mod tests {
         apply(&out, changes(&claude, &codex)).unwrap();
         let text = fs::read_to_string(&claude).unwrap();
         let mut edited = text.replace(
-            "\"brisk\": {\"command\":\"brisk\"}",
-            "\"brisk\": {\"command\":\"brisk-edited\"}",
+            "\"bloody-tools\": {\"command\":\"bloody-tools\"}",
+            "\"bloody-tools\": {\"command\":\"bloody-tools-edited\"}",
         );
         edited = edited.replacen(
             "\"mcpServers\": {",
@@ -972,16 +973,16 @@ mod tests {
         assert!(
             undone
                 .left
-                .contains(&("brisk".into(), "you changed it".into()))
+                .contains(&("bloody-tools".into(), "you changed it".into()))
         );
         assert!(undone.restored.contains(&"linear".to_string()));
         assert!(undone.restored.contains(&"pj".to_string()));
         let now = fs::read_to_string(&claude).unwrap();
-        assert!(now.contains("brisk-edited"));
+        assert!(now.contains("bloody-tools-edited"));
         assert!(now.contains("SENTINEL-linear"));
         let mut user = names(&Kind::ClaudeUser, &now);
         user.sort();
-        assert_eq!(user, vec!["brisk", "github", "linear"]);
+        assert_eq!(user, vec!["bloody-tools", "github", "linear"]);
         assert_eq!(names(&Kind::ClaudeProject("P".into()), &now), vec!["pj"]);
     }
 
@@ -1124,7 +1125,7 @@ mod tests {
         let third_path = third.clone();
         let result = apply_with(&out, planned, &mut |path| {
             if path == third_path {
-                // Corrupt a file Brisk already changed, and fail the next write.
+                // Corrupt a file Bloody Tools already changed, and fail the next write.
                 fs::write(&codex_path, "[broken").unwrap();
                 fs::write(path, "model = \"m\"\n").unwrap();
             }
@@ -1140,12 +1141,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (claude, codex) = setup(dir.path());
         let out = dir.path().join("private");
-        let with_brisk = format!("{CODEX}\n[mcp_servers.brisk]\ncommand = \"older\"\n");
-        fs::write(&codex, &with_brisk).unwrap();
+        let with_bloody_tools =
+            format!("{CODEX}\n[mcp_servers.bloody-tools]\ncommand = \"older\"\n");
+        fs::write(&codex, &with_bloody_tools).unwrap();
         let mut planned = changes(&claude, &codex);
         planned[1].slots = vec![slot(
             &Kind::Codex,
-            &with_brisk,
+            &with_bloody_tools,
             &["docs"],
             &after(&Kind::Codex),
         )];
@@ -1158,7 +1160,7 @@ mod tests {
             })
         }));
         assert!(stopped.is_err());
-        let saved = with_brisk.replace("\"m\"", "\"other\"");
+        let saved = with_bloody_tools.replace("\"m\"", "\"other\"");
         fs::write(&codex, &saved).unwrap();
         let undone = undo(&out).unwrap().unwrap();
         assert!(undone.left.is_empty(), "{:?}", undone.left);
@@ -1191,7 +1193,7 @@ mod tests {
         apply(&out, change).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         let text = fs::read_to_string(&real).unwrap();
-        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["brisk"]);
+        assert_eq!(names(&Kind::ClaudeUser, &text), vec!["bloody-tools"]);
         let undone = undo(&out).unwrap().unwrap();
         assert!(undone.exact);
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
@@ -1230,7 +1232,7 @@ mod tests {
                 &user,
                 &after_first_claude,
                 &["linear"],
-                &Hidden::new("{\"command\":\"brisk2\"}".into()),
+                &Hidden::new("{\"command\":\"bloody-tools2\"}".into()),
             )],
         }];
         apply(&out, second).unwrap();
@@ -1541,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_names_client_when_only_brisk_changed() {
+    fn undo_names_client_when_only_bloody_tools_changed() {
         let dir = tempfile::tempdir().unwrap();
         let (claude, _) = setup(dir.path());
         let out = dir.path().join("private");

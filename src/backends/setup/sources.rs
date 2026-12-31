@@ -97,7 +97,7 @@ pub(super) fn alias(name: &str) -> String {
     let alias = alias.trim_end_matches('_');
     if alias.is_empty() {
         "server".to_owned()
-    } else if alias.starts_with("brisk") {
+    } else if alias.starts_with("bloody-tools") {
         format!("server-{alias}")
     } else {
         alias.to_owned()
@@ -164,7 +164,7 @@ impl Inventory {
         entry: Result<Entry, &'static str>,
     ) {
         let mut variables = entry.as_ref().map(|e| e.variables()).unwrap_or_default();
-        let entry = if name == "brisk" && scope != Scope::File {
+        let entry = if name == "bloody-tools" && scope != Scope::File {
             self.connections.push((
                 scope,
                 entry.ok().and_then(|e| e.catalog()),

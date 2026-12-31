@@ -12,7 +12,7 @@ pub(super) fn peer() {
         "PATH",
         "FIRECRAWL_API_KEY",
         "HTTPS_PROXY",
-        "BRISK_PRIVATE_MARKER_TEST",
+        "BLOODY_TOOLS_PRIVATE_MARKER_TEST",
     ] {
         assert!(env::var_os(name).is_none(), "{name} leaked");
     }
@@ -86,7 +86,7 @@ pub(super) fn test() {
         .env("FIRECRAWL_CLOUD", "on")
         .env("FIRECRAWL_API_KEY", "synthetic")
         .env("HTTPS_PROXY", "synthetic")
-        .env("BRISK_PRIVATE_MARKER_TEST", "synthetic")
+        .env("BLOODY_TOOLS_PRIVATE_MARKER_TEST", "synthetic")
         .arg(format!("--firecrawl={path}"))
         .args(["scrape", URL])
         .output()
@@ -187,7 +187,7 @@ pub(super) fn test() {
     assert_eq!(trace(&f), "start\necho\nstop\n".repeat(2));
 
     let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-        "params":{"name":"brisk_scrape","arguments":{"url":URL}}});
+        "params":{"name":"bloody_tools_scrape","arguments":{"url":URL}}});
     let input = format!(
         "{}\n{}\n{request}\n",
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),

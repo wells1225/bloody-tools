@@ -92,7 +92,7 @@ fn schema_version(db: &Connection) -> Result<i64> {
     match (app, version, populated) {
         (0, 0, false) => Ok(0),
         (APP_ID, 0..=SCHEMA_VERSION, _) => Ok(version),
-        (APP_ID, _, _) => Err("Unsupported Brisk Recall schema version".into()),
+        (APP_ID, _, _) => Err("Unsupported Bloody Tools Recall schema version".into()),
         _ => Err("Database belongs to another application".into()),
     }
 }

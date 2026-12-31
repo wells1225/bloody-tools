@@ -28,8 +28,8 @@ class ReleaseTest(unittest.TestCase):
             win = system == "windows-x64"
             ext = ".exe" if win else ""
             suffix = ".zip" if win else ".tar.gz"
-            name = f"brisk-{pkg.VERSION}-{system}{suffix}"
-            files = {"brisk" + ext: b"brisk", "README.md": b"test"}
+            name = f"bloody-tools-{pkg.VERSION}-{system}{suffix}"
+            files = {"bloody-tools" + ext: b"bloody-tools", "README.md": b"test"}
             for tool in pkg.ALL_TOOLS:
                 files[f"blood/{tool}{ext}"] = tool.encode()
             sources = {tool: {"filename": tool + ext, "bytes": len(tool),
@@ -238,7 +238,7 @@ class ReleaseTest(unittest.TestCase):
     def test_duplicate_program(self):
         path = self.packages["windows-x64"]
         with zipfile.ZipFile(path, "a") as z:
-            z.writestr("BRISK.exe", b"other")
+            z.writestr("BLOODY-TOOLS.exe", b"other")
         self._refresh("windows-x64")
         self.run_assembler()
 

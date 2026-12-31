@@ -1,4 +1,4 @@
-"""Shared stdio MCP client and isolated temporary Git repo helpers for brisk-git tests."""
+"""Shared stdio MCP client and isolated temporary Git repo helpers for bloody-tools-git tests."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from typing import Any
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
-DEFAULT_BRISK_GIT = ROOT_DIR / "target" / ("brisk-git.exe" if os.name == "nt" else "brisk-git")
+DEFAULT_BLOODY_TOOLS_GIT = ROOT_DIR / "target" / ("bloody-tools-git.exe" if os.name == "nt" else "bloody-tools-git")
 DEFAULT_OFFICIAL_VENV_PY = (
-    Path(tempfile.gettempdir()) / "brisk-official-git-2026.12.25" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    Path(tempfile.gettempdir()) / "bloody-tools-official-git-2026.12.25" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 )
 
 
@@ -134,11 +134,11 @@ def git_run(
     return res
 
 
-def resolve_brisk_git() -> Path:
-    env_bin = os.environ.get("BRISK_GIT_BIN")
-    p = Path(env_bin) if env_bin else DEFAULT_BRISK_GIT
+def resolve_bloody_tools_git() -> Path:
+    env_bin = os.environ.get("BLOODY_TOOLS_GIT_BIN")
+    p = Path(env_bin) if env_bin else DEFAULT_BLOODY_TOOLS_GIT
     if not p.is_file():
-        raise FileNotFoundError(f"brisk-git binary not found at {p}")
+        raise FileNotFoundError(f"bloody-tools-git binary not found at {p}")
     return p
 
 
@@ -255,7 +255,7 @@ class McpStdioClient:
             {
                 "protocolVersion": protocol_version,
                 "capabilities": {},
-                "clientInfo": {"name": "brisk-git-test", "version": "0.1.0"},
+                "clientInfo": {"name": "bloody-tools-git-test", "version": "0.1.0"},
             },
         )
         assert "result" in resp, f"initialize failed: {resp}"

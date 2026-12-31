@@ -1,5 +1,5 @@
-/// Implementations of brisk-git's 8 read-only Git tools.
-namespace brisk_git
+/// Implementations of bloody-tools-git's 8 read-only Git tools.
+namespace bloody_tools_git
 
 priv fn run_guard_target(target: str) fails { GitErr } {
     try {

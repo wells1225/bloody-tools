@@ -14,7 +14,7 @@ fn blood_data_tools_require_explicit_trusted_programs() {
     let disabled = mcp(
         &f,
         &["--full", "--allow-write", "--allow-system", "--allow-git"],
-        &[list.clone(), call("brisk_csv", args.clone())],
+        &[list.clone(), call("bloody_tools_csv", args.clone())],
     );
     assert_eq!(content(&disabled[2])["error"]["code"], "denied");
     assert!(
@@ -22,7 +22,7 @@ fn blood_data_tools_require_explicit_trusted_programs() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "brisk_csv")
+            .any(|t| t["name"] == "bloody_tools_csv")
     );
     for name in ["csv", "toml", "sort", "array", "yaml", "markdown", "fuzzy"] {
         assert_eq!(f.value(&[name, "input"])["error"]["code"], "denied");
@@ -41,18 +41,21 @@ fn blood_data_tools_require_explicit_trusted_programs() {
         &["--blood", folder, "--trust-workspace-programs"],
         &[
             list,
-            call("brisk_run", json!({"tool":"csv","args":args})),
-            call("brisk_help", json!({"name":"csv"})),
-            call("brisk_toml", args),
+            call("bloody_tools_run", json!({"tool":"csv","args":args})),
+            call("bloody_tools_help", json!({"name":"csv"})),
+            call("bloody_tools_toml", args),
         ],
     );
     let tools = enabled[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 3);
-    let csv = tools.iter().find(|t| t["name"] == "brisk_csv").unwrap();
+    let csv = tools
+        .iter()
+        .find(|t| t["name"] == "bloody_tools_csv")
+        .unwrap();
     assert_eq!(csv["annotations"]["readOnlyHint"], true);
     assert_eq!(csv["annotations"]["openWorldHint"], false);
     assert_eq!(content(&enabled[2])["error"]["code"], "denied");
-    assert_eq!(content(&enabled[3])["via"], "brisk_csv");
+    assert_eq!(content(&enabled[3])["via"], "bloody_tools_csv");
     assert_eq!(content(&enabled[3])["inputSchema"], csv["inputSchema"]);
     assert_eq!(content(&enabled[4])["error"]["code"], "denied");
     assert_eq!(
@@ -64,7 +67,13 @@ fn blood_data_tools_require_explicit_trusted_programs() {
 #[test]
 fn blood_schemas_follow_the_configured_subset() {
     let f = Fixture::new();
-    for name in ["bcsv", "bfzf", "brisk-yaml", "brisk-markdown"] {
+    for name in [
+        "bcsv",
+        "bfzf",
+        "bloody-tools-yaml",
+        "bloody-tools-markdown",
+        "bjq",
+    ] {
         f.file(
             &format!("{name}{}", env::consts::EXE_SUFFIX),
             "not executable",
@@ -79,29 +88,32 @@ fn blood_schemas_follow_the_configured_subset() {
         ],
         &[
             message(1, "tools/list", json!({})),
-            call("brisk_help", json!({"name":"yaml"})),
-            call("brisk_help", json!({"name":"markdown"})),
-            call("brisk_run", json!({"tool":"fuzzy","args":{"query":"test"}})),
-            call("brisk_yaml", json!({"path":"missing","doc":1001})),
+            call("bloody_tools_help", json!({"name":"yaml"})),
+            call("bloody_tools_help", json!({"name":"markdown"})),
             call(
-                "brisk_markdown",
+                "bloody_tools_run",
+                json!({"tool":"fuzzy","args":{"query":"test"}}),
+            ),
+            call("bloody_tools_yaml", json!({"path":"missing","doc":1001})),
+            call(
+                "bloody_tools_markdown",
                 json!({"path":"missing","action":"section"}),
             ),
             call(
-                "brisk_csv",
+                "bloody_tools_csv",
                 json!({"path":"missing","action":"filter","op":"==","column":"x"}),
             ),
         ],
     );
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     let schema = |name: &str| {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["annotations"]["openWorldHint"], false);
         &tool["inputSchema"]
     };
-    let csv = &schema("brisk_csv")["properties"];
+    let csv = &schema("bloody_tools_csv")["properties"];
     assert_eq!(
         csv["action"]["enum"],
         json!(["count", "rows", "stats", "select", "filter", "slice"])
@@ -112,18 +124,28 @@ fn blood_schemas_follow_the_configured_subset() {
     );
     assert_eq!(csv["start"]["minimum"], 0);
     assert_eq!(csv["len"]["minimum"], 0);
-    let fuzzy = schema("brisk_fuzzy");
+    let fuzzy = schema("bloody_tools_fuzzy");
     assert_eq!(fuzzy["required"], json!(["query"]));
     assert_eq!(
         fuzzy["properties"]["case"]["enum"],
         json!(["smart", "sensitive", "insensitive"])
     );
     assert_eq!(fuzzy["properties"]["no_ignore"]["type"], "boolean");
-    let yaml = schema("brisk_yaml");
+    let yaml = schema("bloody_tools_yaml");
     assert_eq!(yaml["properties"]["doc"]["maximum"], 1000);
     assert_eq!(content(&replies[2])["inputSchema"], *yaml);
     assert_eq!(content(&replies[2])["arguments"]["pointer"], "/server/port");
-    let md = schema("brisk_markdown");
+    let description = |name: &str| {
+        tools.iter().find(|t| t["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(description("bloody_tools_yaml").contains("pointer=\"/"));
+    let array = schema("bloody_tools_array");
+    for action in array["properties"]["action"]["enum"].as_array().unwrap() {
+        assert!(description("bloody_tools_array").contains(action.as_str().unwrap()));
+    }
+    let md = schema("bloody_tools_markdown");
     assert_eq!(md["properties"]["max_level"]["maximum"], 6);
     assert_eq!(content(&replies[3])["inputSchema"], *md);
     assert_eq!(
@@ -133,6 +155,59 @@ fn blood_schemas_follow_the_configured_subset() {
     assert_eq!(content(&replies[4])["error"]["code"], "denied");
     for reply in &replies[5..] {
         assert_eq!(content(reply)["error"]["code"], "invalid_argument");
+    }
+}
+
+#[test]
+fn data_tool_instructions_alone_do_not_identify_a_command() {
+    let f = Fixture::new();
+    for name in [
+        "bcsv",
+        "bfzf",
+        "bloody-tools-yaml",
+        "bloody-tools-markdown",
+        "bjq",
+        "bsort",
+        "btoml",
+    ] {
+        f.file(&format!("{name}{}", env::consts::EXE_SUFFIX), "");
+    }
+    let queries = [
+        ("How many items are in this list.yaml file?", Some("yaml")),
+        (
+            "Return each SKU from items.json in input order",
+            Some("array"),
+        ),
+        (
+            "Sort the todo entries in tasks.json by category",
+            Some("array"),
+        ),
+        ("Add milk and eggs to the shopping basket", None),
+        ("Add a meeting on Friday", None),
+        ("Add a todo for Friday to call the dentist", None),
+        ("What comments did the reviewer leave on my essay?", None),
+    ];
+    let requests: Vec<_> = queries
+        .iter()
+        .map(|(q, _)| call("bloody_tools_help", json!({"query":q})))
+        .collect();
+    let replies = mcp(
+        &f,
+        &[
+            "--blood",
+            f.0.path().to_str().unwrap(),
+            "--trust-workspace-programs",
+        ],
+        &requests,
+    );
+    assert_eq!(replies.len(), queries.len() + 1);
+    for ((q, expected), reply) in queries.iter().zip(&replies[1..]) {
+        let result = content(reply);
+        if let Some(name) = expected {
+            assert_eq!(result["tools"][0]["name"], *name, "{q}");
+        } else {
+            assert_eq!(result["tools"], json!([]), "{q}");
+        }
     }
 }
 
@@ -163,8 +238,8 @@ fn data_validation_stops_invalid_requests_before_launch() {
         "btoml",
         "bsort",
         "bjq",
-        "brisk-yaml",
-        "brisk-markdown",
+        "bloody-tools-yaml",
+        "bloody-tools-markdown",
         "bfzf",
     ] {
         f.file(
@@ -328,10 +403,10 @@ fn data_validation_stops_invalid_requests_before_launch() {
 }
 
 #[test]
-#[ignore = "set BRISK_TEST_BLOOD to the absolute directory of all seven trusted data tools"]
+#[ignore = "set BLOODY_TOOLS_TEST_BLOOD to the absolute directory of all seven trusted data tools"]
 fn real_blood_data_tools() {
     let f = Fixture::new();
-    let dir = env::var("BRISK_TEST_BLOOD").unwrap();
+    let dir = env::var("BLOODY_TOOLS_TEST_BLOOD").unwrap();
     let run = |args: &[&str]| {
         let mut cmd = vec!["--blood", dir.as_str()];
         cmd.extend_from_slice(args);
@@ -352,6 +427,7 @@ fn real_blood_data_tools() {
         "\u{feff}server:\n  port: 8080\n  name: worker\n",
     );
     f.file("multi.yaml", "port: 80\n---\nport: 8080\n");
+    f.file("parts.yaml", "items: [bolt, nut, washer]\n");
     f.file("alias.yaml", "base: &base {id: '001'}\nworker: *base\n");
     f.file("infinite.yaml", "limit: .inf\nport: 8080\n");
     f.file("empty.yaml", "# no documents\n");
@@ -548,28 +624,39 @@ fn real_blood_data_tools() {
     );
     let calls = [
         call(
-            "brisk_csv",
+            "bloody_tools_csv",
             json!({"path":"data.csv","action":"stats","column":"ms"}),
         ),
         call(
-            "brisk_array",
+            "bloody_tools_array",
             json!({"path":"jobs","action":"group","field":"n"}),
         ),
-        call("brisk_toml", json!({"path":"service.toml","get":"missing"})),
-        call("brisk_sort", json!({"path":"lines","bytes":2})),
-        call("brisk_toml", json!({"path":"service.toml"})),
         call(
-            "brisk_yaml",
+            "bloody_tools_toml",
+            json!({"path":"service.toml","get":"missing"}),
+        ),
+        call("bloody_tools_sort", json!({"path":"lines","bytes":2})),
+        call("bloody_tools_toml", json!({"path":"service.toml"})),
+        call(
+            "bloody_tools_yaml",
             json!({"path":"service.yaml","pointer":".server.name"}),
         ),
-        call("brisk_markdown", json!({"path":"guide.md"})),
+        call("bloody_tools_markdown", json!({"path":"guide.md"})),
         call(
-            "brisk_fuzzy",
+            "bloody_tools_fuzzy",
             json!({"query":"main","path":"src","exact":true}),
         ),
         call(
-            "brisk_csv",
+            "bloody_tools_csv",
             json!({"path":"filter.csv","action":"slice","start":0,"len":1}),
+        ),
+        call(
+            "bloody_tools_yaml",
+            json!({"path":"parts.yaml","pointer":"/items","length":true}),
+        ),
+        call(
+            "bloody_tools_array",
+            json!({"path":"jobs","action":"pluck","field":"n"}),
         ),
     ];
     for full in [false, true] {
@@ -590,5 +677,7 @@ fn real_blood_data_tools() {
         assert_eq!(content(&replies[7])["data"][1]["title"], "Setup");
         assert_eq!(content(&replies[8])["data"], json!(["src/main.rs"]));
         assert_eq!(content(&replies[9])["data"], "name,ms\n--help,2\n");
+        assert_eq!(content(&replies[10])["data"], 3);
+        assert_eq!(content(&replies[11])["data"], json!([3, 1, 3]));
     }
 }

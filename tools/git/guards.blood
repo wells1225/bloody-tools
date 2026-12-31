@@ -1,7 +1,7 @@
-/// Leading-dash flag-injection guards for brisk-git's read tools.
+/// Leading-dash flag-injection guards for bloody-tools-git's read tools.
 /// Every check runs before any `git` process is started, using the exact refusal texts of
 /// `mcp-server-git` 2026.12.25 for both whole values and both endpoints of a revision range.
-namespace brisk_git
+namespace bloody_tools_git
 
 pub struct GuardError {
     message: str,

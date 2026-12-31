@@ -1,5 +1,5 @@
 // Warning delivery (Item 3) and POSIX signal-while-stderr-stuck (Item 4) tests
-// for Brisk's shared MCP stdio loop (brisk-memory, brisk-thinking, brisk-time).
+// for Bloody Tools' shared MCP stdio loop (bloody-tools-memory, bloody-tools-thinking, bloody-tools-time).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,18 +13,18 @@ function argValue(flag) {
 
 const isWin = process.platform === "win32";
 const suffix = isWin ? ".exe" : "-linux-generic";
-const memBin = path.resolve(argValue("--memory-bin") ?? process.env.BRISK_MEMORY_BIN ?? `target/brisk-memory${suffix}`);
-const thinkBin = path.resolve(argValue("--thinking-bin") ?? process.env.BRISK_THINKING_BIN ?? `target/brisk-thinking${suffix}`);
-const timeBin = path.resolve(argValue("--time-bin") ?? process.env.BRISK_TIME_BIN ?? `target/brisk-time${suffix}`);
+const memBin = path.resolve(argValue("--memory-bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? `target/bloody-tools-memory${suffix}`);
+const thinkBin = path.resolve(argValue("--thinking-bin") ?? process.env.BLOODY_TOOLS_THINKING_BIN ?? `target/bloody-tools-thinking${suffix}`);
+const timeBin = path.resolve(argValue("--time-bin") ?? process.env.BLOODY_TOOLS_TIME_BIN ?? `target/bloody-tools-time${suffix}`);
 const lockTestBin = path.resolve(
-  argValue("--lock-test-bin") ?? process.env.BRISK_MEMORY_LOCK_TEST_BIN ?? `target/brisk-memory-lock-test${suffix}`
+  argValue("--lock-test-bin") ?? process.env.BLOODY_TOOLS_MEMORY_LOCK_TEST_BIN ?? `target/bloody-tools-memory-lock-test${suffix}`
 );
 
 for (const [label, p] of [
-  ["brisk-memory", memBin],
-  ["brisk-thinking", thinkBin],
-  ["brisk-time", timeBin],
-  ["brisk-memory-lock-test", lockTestBin],
+  ["bloody-tools-memory", memBin],
+  ["bloody-tools-thinking", thinkBin],
+  ["bloody-tools-time", timeBin],
+  ["bloody-tools-memory-lock-test", lockTestBin],
 ]) {
   assert(fs.existsSync(p), `Missing ${label} binary: ${p}`);
 }
@@ -303,13 +303,13 @@ async function runPosixSignalRound(tmpDir, tag, kind, bin, args, envExtra, sigNa
   }
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-warn-sig-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-warn-sig-"));
 const t0 = performance.now();
 
 try {
   // === Item 3: Warnings arrive once, in order, complete when stderr is read normally ===
 
-  // 3a. brisk-thinking with bad MAX_THOUGHT_HISTORY: stdin ends right after initialize
+  // 3a. bloody-tools-thinking with bad MAX_THOUGHT_HISTORY: stdin ends right after initialize
   {
     const err = await runNormalStderrSession(thinkBin, [], { MAX_THOUGHT_HISTORY: "bad" }, []);
     const lines = err.split(/\r?\n/).filter((l) => l.length > 0);
@@ -321,7 +321,7 @@ try {
     );
   }
 
-  // 3b. brisk-thinking with bad MAX_THOUGHT_HISTORY: stdin ends right after first tool call
+  // 3b. bloody-tools-thinking with bad MAX_THOUGHT_HISTORY: stdin ends right after first tool call
   {
     const err = await runNormalStderrSession(thinkBin, [], { MAX_THOUGHT_HISTORY: "bad" }, [
       [
@@ -346,7 +346,7 @@ try {
     );
   }
 
-  // 3c. brisk-memory with dead-PID stale lock + 8 unreadable lines: stdin ends right after 1st save
+  // 3c. bloody-tools-memory with dead-PID stale lock + 8 unreadable lines: stdin ends right after 1st save
   {
     const dir = fs.mkdtempSync(path.join(tmpDir, "mem-warn-save-"));
     const f = path.join(dir, "mem.jsonl");
@@ -389,7 +389,7 @@ try {
     assert.deepEqual(leftovers, [], `memory(save+EOF) leftovers: ${leftovers.join(", ")}`);
   }
 
-  // 3d. brisk-memory with 8 unreadable lines: stdin ends right after 1st read_graph
+  // 3d. bloody-tools-memory with 8 unreadable lines: stdin ends right after 1st read_graph
   {
     const dir = fs.mkdtempSync(path.join(tmpDir, "mem-warn-read-"));
     const f = path.join(dir, "mem.jsonl");
@@ -409,7 +409,7 @@ try {
     assert.equal(lines[5], "Further unreadable-line warnings will not be shown for the rest of this session.");
   }
 
-  // 3e. 200 warnings in one run via brisk_mcp_stdio.WarnWriter over a real OS stderr pipe
+  // 3e. 200 warnings in one run via bloody_tools_mcp_stdio.WarnWriter over a real OS stderr pipe
   {
     const p = spawn(lockTestBin, ["warn-burst", "200"], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -563,9 +563,9 @@ try {
   } else {
     const tSigStart = performance.now();
     const targets = [
-      { label: "brisk-memory", kind: "memory", bin: memBin },
-      { label: "brisk-thinking", kind: "thinking", bin: thinkBin },
-      { label: "brisk-time", kind: "time", bin: timeBin },
+      { label: "bloody-tools-memory", kind: "memory", bin: memBin },
+      { label: "bloody-tools-thinking", kind: "thinking", bin: thinkBin },
+      { label: "bloody-tools-time", kind: "time", bin: timeBin },
     ];
     let maxMs = 0;
     for (const target of targets) {

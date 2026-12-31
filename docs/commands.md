@@ -1,14 +1,14 @@
 # Command reference
 
-Run `brisk help NAME` for parameters and an example. Add `--json` for the machine-readable schema and types. Both `--root DIR` and `--root=DIR` work. The same applies to `--catalog`, `--blood`, `--browser`, and `--firecrawl`. Put `--` before positional text that looks like an option.
+Run `bloody-tools help NAME` for parameters and an example. Add `--json` for the machine-readable schema and types. Both `--root DIR` and `--root=DIR` work. The same applies to `--catalog`, `--blood`, `--browser`, and `--firecrawl`. Put `--` before positional text that looks like an option.
 
-Use [`brisk setup`](setup.md) to print connection commands without editing client settings. Use [`brisk switch`](switch.md) to move existing Claude Code or Codex servers after confirmation. Both commands run only on the CLI.
+Use [`bloody-tools setup`](setup.md) to print connection commands without editing client settings. Use [`bloody-tools switch`](switch.md) to move existing Claude Code or Codex servers after confirmation. Both commands run only on the CLI.
 
-`brisk tools QUERY` shows up to five of the closest matches across Brisk and connected servers. If no tool fits, you may still see results. Check each tool's description before calling it. Try `brisk tools "last lines of a log"`. Search uses tool names, descriptions, parameter names, and common tasks. Exact names, IDs, and familiar commands take priority. Use the Brisk command with its own syntax.
+`bloody-tools tools QUERY` shows up to five of the closest matches across Bloody Tools and connected servers. If no tool fits, you may still see results. Check each tool's description before calling it. Try `bloody-tools tools "last lines of a log"`. Search uses tool names, descriptions, parameter names, and common tasks. Exact names, IDs, and familiar commands take priority. Use the Bloody Tools command with its own syntax.
 
-With `--json`, a search returns an object with `note` and `tools`. Run `brisk tools` to list the whole catalog. In MCP, `brisk_help` with `{"query":"last lines of a log"}` searches only enabled tools. Pass `{}` to list them. A search never starts a connected server.
+With `--json`, a search returns an object with `note` and `tools`. Run `bloody-tools tools` to list the whole catalog. In MCP, `bloody_tools_help` with `{"query":"last lines of a log"}` searches only enabled tools. Pass `{}` to list them. A search never starts a connected server.
 
-| Search term | Brisk command | Common use |
+| Search term | Bloody Tools command | Common use |
 | --- | --- | --- |
 | `rg`, `ripgrep`, `bgrep`, `Select-String` | `grep` | Find matching lines. Use `--regex` for regular expressions. |
 | `fd`, `tree`, `Get-ChildItem` | `find`, `ls` | List workspace files and directories. |
@@ -44,36 +44,38 @@ Walks read nested `.gitignore` and `.ignore` files. By default they skip hidden 
 
 Each ignore file may begin with a UTF-8 byte order mark. A mark on a later line is part of the pattern.
 
-Brisk rejects absolute input paths, parent traversal, links, reparse points, and special files for content reads. The root itself resolves once at startup. This protects against common mistakes. Use an OS account or container to isolate an untrusted workspace. File names can change between checks and opens. Hard-linked files, mounted subtrees, and hidden files can expose data.
+Bloody Tools rejects absolute input paths, parent traversal, links, reparse points, and special files for content reads. The root itself resolves once at startup. This protects against common mistakes. Use an OS account or container to isolate an untrusted workspace. File names can change between checks and opens. Hard-linked files, mounted subtrees, and hidden files can expose data.
 
 ## Search and logs
 
 ```sh
-brisk grep "disk full" logs -i --context 2 --limit 5
-brisk grep "^(WARN|ERROR)" logs -r --glob "*.log" --count
-brisk read logs/api.log --tail 50
-brisk read src/main.rs --start 10 --end 40 -n
-brisk du --no-ignore --limit 5
+bloody-tools grep "disk full" logs -i --context 2 --limit 5
+bloody-tools grep "^(WARN|ERROR)" logs -r --glob "*.log" --count
+bloody-tools read logs/api.log --tail 50
+bloody-tools read src/main.rs --start 10 --end 40 -n
+bloody-tools du --no-ignore --limit 5
 ```
 
 - `grep` is literal by default. `-r` enables Rust regex syntax. `-i` ignores case. `--context` allows up to eight lines on either side. `--max-file-bytes` skips larger files. `--count` counts matching lines across all files.
 - Text searches preserve the original bytes. A UTF-8 byte order mark occupies the first three byte positions, so a regex anchored at the start of the first line must account for it.
-- Matching line excerpts use up to 2,048 bytes. Check `clipped` for a shortened hit. Context excerpts use up to 256 bytes per line. A NUL in the initial buffer skips the file. Later binary, malformed UTF-8, and oversized rows increment `skipped`. A nested directory with unreadable ignore rules is skipped as a unit.
+- Matching line excerpts use up to 2,048 bytes. A shortened hit has `clipped:true`. Context excerpts use up to 256 bytes per line. A hit has `context_clipped:true` if any returned neighbor was shortened. These flags are independent of page-level `truncated`. To recover the full text use `read` with the relevant line range.
+- A NUL in the initial buffer skips the file. Later binary, malformed UTF-8, and oversized rows increment `skipped`. A nested directory with unreadable ignore rules is skipped as a unit.
 - `read --tail N` reads a bounded suffix for the last 1 to 10,000 lines. `read --offset B` resumes at a zero-based UTF-8 byte boundary. Tail, offset, and line selection are separate modes. `-n` prints line numbers in CLI line mode.
+- For regular files, JSON `data.eof` reports whether the returned text reaches the end. `data.complete` also requires a starting byte offset of zero. A requested range can fit the byte budget (`truncated:false`) and still end before EOF. Use `data.next_offset` when present for a forward read. A clipped tail omits earlier bytes and has no forward continuation. Standard input omits the two file coverage flags.
 - The direct CLI accepts `-` for stdin with `grep`, `count`, `hash`, `read` without seeking, `json`, or `jsonl`. A session always treats `-` as a filename.
 
 ## Structured data
 
 ```sh
-brisk json package.json /scripts --keys
-brisk json package.json .scripts.test --raw
-brisk jsonl examples/events.jsonl /message --where /level --eq error
-brisk jsonl examples/events.jsonl --where /service --eq worker --count
+bloody-tools json package.json /scripts --keys
+bloody-tools json package.json .scripts.test --raw
+bloody-tools jsonl examples/events.jsonl /message --where /level --eq error
+bloody-tools jsonl examples/events.jsonl --where /service --eq worker --count
 ```
 
 `json` selects a value, `--keys` lists object keys or array indexes, and `--length` counts members or Unicode characters. A missing path fails. Use `--pretty` for indented CLI output or `--raw` for unquoted strings.
 
-Brisk validates the entire JSON document even when selecting one field. It skips building subtrees outside that selection. With duplicate keys the last value wins. Counts and key lists treat repeated names as one member.
+Bloody Tools validates the entire JSON document even when selecting one field. It skips building subtrees outside that selection. With duplicate keys the last value wins. Counts and key lists treat repeated names as one member.
 
 `json` and `jsonl` accept one UTF-8 byte order mark at the start of the file or stdin. The mark counts toward the byte limit. A mark before a later JSON Lines record is invalid.
 
@@ -84,68 +86,68 @@ A JSON Pointer such as `/users/0/name` supports `~1` for a slash and `~0` for a 
 The packaged commands use the bundled utilities. Override them with `--blood DIR` and an absolute path. See the [complete command reference and examples](blood.md#command-reference).
 
 ```sh
-brisk fuzzy srvcyml examples --glob '*.yaml'
-brisk yaml examples/service.yaml /server/routes/0 --raw
-brisk markdown examples/guide.md outline
-brisk markdown examples/guide.md section --index 1
-brisk csv examples/latency.csv filter --column ms --op '>' --value 15
-brisk csv examples/latency.csv slice --start 1 --len 1
+bloody-tools fuzzy srvcyml examples --glob '*.yaml'
+bloody-tools yaml examples/service.yaml /server/routes/0 --raw
+bloody-tools markdown examples/guide.md outline
+bloody-tools markdown examples/guide.md section --index 1
+bloody-tools csv examples/latency.csv filter --column ms --op '>' --value 15
+bloody-tools csv examples/latency.csv slice --start 1 --len 1
 ```
 
 ## Changes
 
 Both commands preview by default. Previewing an update returns `before` and `after` digests. To apply the same operation to an existing file, supply the exact `before` value as `--expect`. A changed file fails the check. A create uses a no-clobber operation.
 
-Brisk checks the digest of a readable text file before matching the old text. A different digest or a missing file in an existing directory returns `conflict`. Preview again before applying. A file that has become too large, binary, invalid UTF-8 or inaccessible can fail its input checks first. If the path changes during a lookup, you may also see a filesystem error such as `not_found`. For a file that still matches the digest, `not_found` can indicate a missing passage and `ambiguous` indicates multiple matches.
+Bloody Tools checks the digest of a readable text file before matching the old text. A different digest or a missing file in an existing directory returns `conflict`. Preview again before applying. A file that has become too large, binary, invalid UTF-8 or inaccessible can fail its input checks first. If the path changes during a lookup, you may also see a filesystem error such as `not_found`. For a file that still matches the digest, `not_found` can indicate a missing passage and `ambiguous` indicates multiple matches.
 
 ```sh
-brisk edit notes.txt "old phrase" "new phrase"
-brisk edit notes.txt "old phrase" "new phrase" --apply --expect DIGEST_FROM_PREVIEW
-brisk write draft.txt --stdin < prepared.txt
-brisk write draft.txt --stdin --apply < prepared.txt
+bloody-tools edit notes.txt "old phrase" "new phrase"
+bloody-tools edit notes.txt "old phrase" "new phrase" --apply --expect DIGEST_FROM_PREVIEW
+bloody-tools write draft.txt --stdin < prepared.txt
+bloody-tools write draft.txt --stdin --apply < prepared.txt
 ```
 
 The last command assumes `draft.txt` does not exist. `edit` requires one unambiguous, nonempty match. `--all` replaces all non-overlapping matches. `write` takes a complete string or CLI `--stdin`. The parent directory must exist. A clipped preview still describes the complete proposed change. Inspect it before applying.
 
-Brisk stages a replacement in the same directory, locks the current file, syncs the staged file, and rechecks the contents and file identity before replacement. Concurrent programs that ignore locks can still race the last check. The operation covers one file. It does not provide a multi-file transaction or guarantee persistence across power loss.
+Bloody Tools stages a replacement in the same directory, locks the current file, syncs the staged file, and rechecks the contents and file identity before replacement. Concurrent programs that ignore locks can still race the last check. The operation covers one file. It does not provide a multi-file transaction or guarantee persistence across power loss.
 
 On Linux, new files follow the process umask. Updates retain ordinary mode bits and refuse unsupported ownership, hard links, special bits, extended attributes, or ACLs. Windows checks ownership and link count, stages updates with owner-only access and uses `ReplaceFileW` to retain the original access rules. Both platforms reject read-only targets.
 
-On Linux, SELinux labels count as extended attributes. Brisk refuses a replacement if either the original or the staged file carries a label. Use a metadata-aware editor on those files. On Windows, an incompatible open handle or byte-range lock returns `conflict`. Wait for the other writer to finish and preview again.
+On Linux, SELinux labels count as extended attributes. Bloody Tools refuses a replacement if either the original or the staged file carries a label. Use a metadata-aware editor on those files. On Windows, an incompatible open handle or byte-range lock returns `conflict`. Wait for the other writer to finish and preview again.
 
 On Windows, a successful update normally removes its temporary backup. If Windows fails partway through a rename, `recovery_required` names the proposed file and backup in the same directory. Inspect these files and the target before doing anything else. Compare their hashes with the preview. The original may still be at the target and the backup may be empty. An error of `backup_retained` means the update **was applied**, but the named backup could not be removed. Do not repeat the edit.
 
 ## Git and host diagnostics
 
 ```sh
-brisk git status
-brisk git diff src --staged --stat
-brisk git log --limit 5
-brisk health
+bloody-tools git status
+bloody-tools git diff src --staged --stat
+bloody-tools git log --limit 5
+bloody-tools health
 ```
 
 On Linux and Windows, you can also rank processes.
 
 ```sh
-brisk top --limit 5
-brisk top worker --limit 3
+bloody-tools top --limit 5
+bloody-tools top worker --limit 3
 ```
 
-- `git` requires a trusted Git executable on PATH. Set the workspace root to the top of the checkout. Status, history, and diffs use literal path arguments. Brisk disables optional locks, external diffs, text conversion, and interactive prompts. Git can still run repository-configured filters. Only use Git on a trusted checkout.
-- For status and unstaged diffs, Brisk asks Git for `core.autocrlf` and `core.eol` in configuration order. This keeps CRLF checkouts comparable to the index. The lookup and the command share the 10-second limit. The lookup accepts up to 8 KiB of matching settings.
+- `git` requires a trusted Git executable on PATH. Set the workspace root to the top of the checkout. Status, history, and diffs use literal path arguments. Bloody Tools disables optional locks, external diffs, text conversion, and interactive prompts. Git can still run repository-configured filters. Only use Git on a trusted checkout.
+- For status and unstaged diffs, Bloody Tools asks Git for `core.autocrlf` and `core.eol` in configuration order. This keeps CRLF checkouts comparable to the index. The lookup and the command share the 10-second limit. The lookup accepts up to 8 KiB of matching settings.
 - Other system and user settings stay out of the Git command. Global exclusions can change what appears in status, and a checkout owned by another account may fail even if your normal Git configuration includes a `safe.directory` exception. Use the checkout owner's account.
-- Files managed by Git LFS or another filter configured only in user or system settings may differ from ordinary Git output. Use the repository's normal Git environment to inspect those files. Brisk reports an error for unrecognized line-ending values. Its working-tree commands run a configuration lookup followed by the main Git operation.
+- Files managed by Git LFS or another filter configured only in user or system settings may differ from ordinary Git output. Use the repository's normal Git environment to inspect those files. Bloody Tools reports an error for unrecognized line-ending values. Its working-tree commands run a configuration lookup followed by the main Git operation.
 - `health` reports available CPUs and disk space at the workspace. On Linux and Windows, it also reports host memory. Linux adds available swap, cumulative swap page counters, load, OOM kills, and memory pressure when exposed. A single counter snapshot is not a rate.
 - On cgroup v2 systems mounted at `/sys/fs/cgroup`, `cgroup_current_bytes` tracks this process's group. `cgroup_limit_bytes` appears for a finite local limit. `cgroup_margin_bytes` is the smallest nonnegative difference between a visible limit and current usage along the hierarchy. This margin includes the effect of other processes in the group. It does not estimate reclaimable memory.
 - On Linux and Windows, `top` ranks processes by resident bytes. It returns only process name, PID, and resident size. An optional name substring ignores case. Protected or vanished processes can be skipped. Use `--limit` for 1 to 100 results, default 10.
 
 ## Headless browser
 
-Use `brisk browse URL` or supply literal HTML with `--html` or `--stdin`. For agent sessions, opt in with `--allow-browser` or select an absolute path with `--browser FILE`. See [Blood Browser setup and page options](browser.md) for the trust boundary, supported output formats, and MCP examples.
+Use `bloody-tools browse URL` or supply literal HTML with `--html` or `--stdin`. For agent sessions, opt in with `--allow-browser` or select an absolute path with `--browser FILE`. See [Blood Browser setup and page options](browser.md) for the trust boundary, supported output formats, and MCP examples.
 
 ## Public page scraping
 
-Use `brisk --firecrawl FILE scrape URL` with the absolute path to a separate Firecrawl Blood executable. Add `--json` for links, metadata, and warnings. See [Scrape a public page](scrape.md) for the network restrictions and agent setup.
+Use `bloody-tools --firecrawl FILE scrape URL` with the absolute path to a separate Firecrawl Blood executable. Add `--json` for links, metadata, and warnings. See [Scrape a public page](scrape.md) for the network restrictions and agent setup.
 
 ## Limits and exit codes
 

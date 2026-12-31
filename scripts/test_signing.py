@@ -20,8 +20,8 @@ JOB = "11111111-2222-3333-4444-555555555555"
 OTHER = "11111111-2222-3333-4444-666666666666"
 WINDOWS = "windows-x64"
 MAC = "macos-arm64"
-PROGRAMS = {"brisk", "bcsv", "btoml", "bsort", "bjq", "blood-browser", "brisk-memory",
-            "brisk-thinking", "brisk-time", "bfzf", "brisk-yaml", "brisk-markdown"}
+PROGRAMS = {"bloody-tools", "bcsv", "btoml", "bsort", "bjq", "blood-browser", "bloody-tools-memory",
+            "bloody-tools-thinking", "bloody-tools-time", "bfzf", "bloody-tools-yaml", "bloody-tools-markdown"}
 
 
 class SigningTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class SigningTests(unittest.TestCase):
                     "offline", "--sign-state-dir", str(self.state)]
         make_public_dir(self.public, (WINDOWS, MAC))
         root.mkdir()
-        (root / "README.md").write_bytes(b"# Brisk\n\nEarlier downloads were unsigned.\n")
+        (root / "README.md").write_bytes(b"# Bloody Tools\n\nEarlier downloads were unsigned.\n")
         (root / "docs").mkdir()
         for name in ("apple-silicon.md", "browser.md"):
             (root / "docs" / name).write_bytes(b"Original release notes.\n")
@@ -52,7 +52,7 @@ class SigningTests(unittest.TestCase):
         for system, ext in ((WINDOWS, ".exe"), (MAC, "")):
             release = root / "target" / pkg.TARGETS[system] / "release"
             release.mkdir(parents=True)
-            (release / ("brisk" + ext)).write_bytes(b"brisk")
+            (release / ("bloody-tools" + ext)).write_bytes(b"bloody-tools")
             (self.own / system).mkdir(parents=True)
             for tool, short in pkg.OWN_TOOLS:
                 path = self.own / system / (tool + ext)
@@ -113,7 +113,7 @@ class SigningTests(unittest.TestCase):
                               "sha256": pkg.digest_bytes(self.zip)}
             result = json.dumps(self.responses.get(op, result))
         elif tool == "powershell.exe":
-            self.assertEqual(kwargs["env"]["BRISK_CERT"], CERT)
+            self.assertEqual(kwargs["env"]["BLOODY_TOOLS_CERT"], CERT)
             self.assertIn("TimeStamperCertificate", cmd[-1])
             self.assertIn("SignerCertificate.Thumbprint", cmd[-1])
             result = self.signer
@@ -139,8 +139,8 @@ class SigningTests(unittest.TestCase):
                 self.assertEqual(cmd[2:-1], ["/pa", "/tw"])
         self.assertTrue((self.out / "install.ps1").read_bytes().endswith(b"-signed"))
         self.assertEqual((self.own / WINDOWS / "bfzf.exe").read_bytes(), b"bfzf")
-        self.assertEqual((pkg.ROOT / "target" / pkg.TARGETS[WINDOWS] / "release/brisk.exe").read_bytes(),
-                         b"brisk")
+        self.assertEqual((pkg.ROOT / "target" / pkg.TARGETS[WINDOWS] / "release/bloody-tools.exe").read_bytes(),
+                         b"bloody-tools")
         self.assertFalse((pkg.ROOT / "install.ps1").read_bytes().endswith(b"-signed"))
         self.check_output(WINDOWS)
 
@@ -177,7 +177,7 @@ class SigningTests(unittest.TestCase):
     def test_windows_checks_use_native_module_path(self):
         with patch.dict(os.environ, {"PSModulePath": "Core-only"}), patch("subprocess.run") as check:
             check.return_value = subprocess.CompletedProcess([], 0, "Valid", "")
-            pkg.signing.verify_windows(self.base / "brisk.exe", CERT)
+            pkg.signing.verify_windows(self.base / "bloody-tools.exe", CERT)
         child_env = check.call_args.kwargs["env"]
         self.assertNotIn("psmodulepath", {name.lower() for name in child_env})
 
@@ -202,7 +202,7 @@ class SigningTests(unittest.TestCase):
         self.cli(MAC, *self.mac)
         files = self.check_output(MAC)
         with zipfile.ZipFile(io.BytesIO(self.zip)) as z:
-            self.assertCountEqual(z.namelist(), ["brisk", *("blood/" + p for p in PROGRAMS - {"brisk"})])
+            self.assertCountEqual(z.namelist(), ["bloody-tools", *("blood/" + p for p in PROGRAMS - {"bloody-tools"})])
             for name in z.namelist():
                 self.assertEqual(z.read(name), files[name])
         self.assertEqual([c[2] for c in self.calls if c[0] == "/usr/bin/xcrun"],
@@ -265,10 +265,10 @@ class SigningTests(unittest.TestCase):
         self.fail_op = None
         self.calls.clear()
         resume = [*self.mac, "--resume-submission-id", JOB]
-        binary = pkg.ROOT / "target" / pkg.TARGETS[MAC] / "release/brisk"
+        binary = pkg.ROOT / "target" / pkg.TARGETS[MAC] / "release/bloody-tools"
         binary.write_bytes(b"other")
         self.refused(MAC, *resume)
-        binary.write_bytes(b"brisk")
+        binary.write_bytes(b"bloody-tools")
         next(self.state.glob("*.zip")).write_bytes(b"changed")
         self.refused(MAC, *resume)
         self.assertFalse(self.calls)
@@ -390,7 +390,7 @@ class SigningTests(unittest.TestCase):
         self.cli(WINDOWS, output=False)
         dest = pkg.ROOT / "dist" / pkg.VERSION
         archive = pkg.read_archive(next(dest.glob("*.zip")))
-        self.assertEqual(archive["brisk.exe"], b"brisk")
+        self.assertEqual(archive["bloody-tools.exe"], b"bloody-tools")
         self.assertEqual(archive["README.md"], (pkg.ROOT / "README.md").read_bytes())
         self.assertEqual(archive["blood/bfzf.exe"], b"bfzf")
         self.assertEqual((dest / "install.ps1").read_text(encoding="utf-8"),
@@ -399,16 +399,16 @@ class SigningTests(unittest.TestCase):
 
     def check_output(self, system):
         win = system == WINDOWS
-        archive = f"brisk-{pkg.VERSION}-{system}" + (".zip" if win else ".tar.gz")
+        archive = f"bloody-tools-{pkg.VERSION}-{system}" + (".zip" if win else ".tar.gz")
         sums = pkg.parse_checksums(self.out / "SHA256SUMS")
         self.assertEqual(set(sums), {archive, "install.ps1", "install.sh"})
         self.assertEqual({p.name for p in self.out.iterdir()}, {*sums, "SHA256SUMS"})
         for name, digest in sums.items():
             self.assertEqual(pkg.digest(self.out / name), digest)
         files = pkg.read_archive(self.out / archive)
-        self.assertEqual(files["brisk.exe" if win else "brisk"], b"brisk-signed")
+        self.assertEqual(files["bloody-tools.exe" if win else "bloody-tools"], b"bloody-tools-signed")
         expected = set()
-        for tool in PROGRAMS - {"brisk"}:
+        for tool in PROGRAMS - {"bloody-tools"}:
             name = tool + (".exe" if win else "")
             data = files["blood/" + name]
             self.assertTrue(data.endswith(b"-signed"))

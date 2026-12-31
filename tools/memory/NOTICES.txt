@@ -1,4 +1,4 @@
-Third-party notices for brisk-memory
+Third-party notices for bloody-tools-memory
 
 1. Blood standard library and first-party packages (jsonrpc, mcp)
    Source: https://github.com/anomalyco/blood (v0.0.23)
@@ -72,7 +72,7 @@ Third-party notices for brisk-memory
 
 4. @modelcontextprotocol/server-memory (version 2.2.4)
    Source: https://github.com/modelcontextprotocol/servers
-   brisk-memory implements the MCP tool names, titles, descriptions, input and
+   bloody-tools-memory implements the MCP tool names, titles, descriptions, input and
    output schemas, annotations, resource URI, client-facing notices, JSONL file
    format, and lock protocol specified by @modelcontextprotocol/server-memory 2.2.4.
    Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.

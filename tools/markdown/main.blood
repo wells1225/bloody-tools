@@ -1,4 +1,4 @@
-namespace brisk_markdown
+namespace bloody_tools_markdown
 
 priv const MAX_INPUT: u64 = 1_048_576
 priv const MAX_OUTPUT: u64 = 131_072

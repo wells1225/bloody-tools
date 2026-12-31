@@ -1,5 +1,5 @@
 /// Repository validation, git process execution, environment setup, and centralized error filtering.
-namespace brisk_git
+namespace bloody_tools_git
 
 pub const GIT_CAPTURE_LIMIT: u64 = 10_485_760u64
 

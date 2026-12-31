@@ -1,4 +1,4 @@
-// Differential parity test: @modelcontextprotocol/server-sequential-thinking 2.2.2 vs brisk-thinking.
+// Differential parity test: @modelcontextprotocol/server-sequential-thinking 2.2.2 vs bloody-tools-thinking.
 // Covers CLI flags, tools/list exact schema, MAX_THOUGHT_HISTORY (1, 3, unset, bad values),
 // JS Object.keys branch ordering, __proto__/constructor, emoji & lone surrogates, lenient inputs,
 // invalid calls leaving state unchanged, and 350 seeded randomized sequences.
@@ -13,10 +13,10 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const defaultBin = process.platform === "win32" ? "target/brisk-thinking.exe" : "target/brisk-thinking-linux-generic";
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_THINKING_BIN ?? defaultBin);
+const defaultBin = process.platform === "win32" ? "target/bloody-tools-thinking.exe" : "target/bloody-tools-thinking-linux-generic";
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_THINKING_BIN ?? defaultBin);
 const officialPath = ensureOfficialThinking222(argValue("--official") ?? process.env.OFFICIAL_THINKING_JS);
-assert(fs.existsSync(binPath), `Missing brisk-thinking binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-thinking binary: ${binPath}`);
 
 function startServer(kind, cmd, args, env = {}) {
   const fullEnv = { ...process.env, DISABLE_THOUGHT_LOGGING: "true", ...env };
@@ -182,7 +182,7 @@ function compareCall(label, rOff, rBld) {
     });
 
   const ver = await runCli(["--version"]);
-  record("cli: --version", ver.code === 0 && ver.stdout.startsWith("brisk-thinking 0.1.0") && ver.stdout.includes("2.2.2"), JSON.stringify(ver));
+  record("cli: --version", ver.code === 0 && ver.stdout.startsWith("bloody-tools-thinking 0.1.0") && ver.stdout.includes("2.2.2"), JSON.stringify(ver));
 
   const http1 = await runCli(["--transport", "streamable-http"]);
   record("cli: --transport streamable-http refused", http1.code !== 0 && http1.stderr.toLowerCase().includes("streamable-http"), JSON.stringify(http1));
@@ -210,7 +210,7 @@ function compareCall(label, rOff, rBld) {
     await s.close();
     record(
       `cli accepted: ${args.join(" ")}`,
-      init.result?.serverInfo?.name === "brisk-thinking" && res.result?.structuredContent?.thoughtHistoryLength === 1,
+      init.result?.serverInfo?.name === "bloody-tools-thinking" && res.result?.structuredContent?.thoughtHistoryLength === 1,
       JSON.stringify(res)
     );
   }
@@ -224,7 +224,7 @@ function compareCall(label, rOff, rBld) {
   const iBld = await bld.init();
   record(
     "serverInfo identity",
-    iBld.result?.serverInfo?.name === "brisk-thinking" &&
+    iBld.result?.serverInfo?.name === "bloody-tools-thinking" &&
       iBld.result?.serverInfo?.version === "0.1.0" &&
       iOff.result?.serverInfo?.name === "sequential-thinking-server",
     JSON.stringify(iBld.result?.serverInfo)

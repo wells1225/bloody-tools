@@ -1,4 +1,4 @@
-Third-party notices for brisk-time
+Third-party notices for bloody-tools-time
 
 1. Blood standard library and first-party packages (jsonrpc, mcp)
    Source: https://github.com/anomalyco/blood (v0.0.23)
@@ -30,7 +30,7 @@ Third-party notices for brisk-time
 
 3. mcp-server-time (version 2026.12.25)
    Source: https://github.com/modelcontextprotocol/servers/tree/main/src/time
-   brisk-time is made for Brisk and implements the MCP tool names, descriptions,
+   bloody-tools-time is made for Bloody Tools and implements the MCP tool names, descriptions,
    input and output schemas, annotations, error texts, and timezone conversion
    behavior specified by mcp-server-time 2026.12.25. Tool and schema description
    strings are copied from the upstream server.

@@ -171,7 +171,7 @@ pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> R
         .parent()
         .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".brisk-");
+    builder.prefix(".bloody-tools-");
     #[cfg(windows)]
     let mut temp = builder.make_in(parent, windows::private_file)?;
     #[cfg(unix)]
@@ -203,7 +203,7 @@ pub(crate) fn replaceable(path: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".brisk-");
+    builder.prefix(".bloody-tools-");
     #[cfg(windows)]
     let temp = builder.make_in(parent, windows::private_file)?;
     #[cfg(unix)]
@@ -228,7 +228,7 @@ fn persist(path: &Path, original: Option<&str>, new: &str) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".brisk-");
+    builder.prefix(".bloody-tools-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -467,7 +467,7 @@ fn replaceable_agrees_with_replace() {
         let set = unsafe {
             libc::setxattr(
                 name.as_ptr(),
-                c"user.brisk".as_ptr(),
+                c"user.bloody-tools".as_ptr(),
                 b"1".as_ptr().cast(),
                 1,
                 0,

@@ -1,4 +1,4 @@
-namespace brisk_yaml
+namespace bloody_tools_yaml
 
 priv fn render(input: str, index: Option<u64>) -> str {
     try { convert(input, index)? } catch {

@@ -43,7 +43,7 @@ pub(super) struct Files {
 /// The files and the entry that replace the servers that move.
 pub(super) struct Pair {
     pub files: Files,
-    /// The new Brisk entry, ready for `Edit::put`.
+    /// The new Bloody Tools entry, ready for `Edit::put`.
     pub entry: Hidden,
 }
 
@@ -71,7 +71,7 @@ pub(super) fn build(
     out: &Path,
     notice: &mut dyn FnMut(&str),
 ) -> Result<Built> {
-    let previous = place.brisk.as_ref();
+    let previous = place.bloody_tools.as_ref();
     let (env, forward) = previous
         .and_then(|previous| places::shape(&place.kind, previous.raw.expose()))
         .map(places::Shape::environment)
@@ -157,7 +157,7 @@ fn start(
     for tool in &tools {
         if !valid_name(tool) {
             return Err(format!(
-                "its tool `{}` has a name Brisk cannot use",
+                "its tool `{}` has a name Bloody Tools cannot use",
                 clean(tool)
             ));
         }
@@ -184,9 +184,9 @@ fn start(
 
 #[derive(Default)]
 struct Shared<'a> {
-    /// What the one Brisk entry hands to its servers: a value, or `None` for a forwarded name.
+    /// What the one Bloody Tools entry hands to its servers: a value, or `None` for a forwarded name.
     held: BTreeMap<String, (&'a str, Option<&'a Hidden>)>,
-    /// Names requested by servers already in the catalog, even if absent from the Brisk entry.
+    /// Names requested by servers already in the catalog, even if absent from the Bloody Tools entry.
     earlier: BTreeSet<String>,
 }
 
@@ -219,7 +219,7 @@ impl<'a> Shared<'a> {
             let same = match (self.held.get(&key), value) {
                 (None, _) if self.earlier.contains(&key) => {
                     return Err(format!(
-                        "adding {} to Brisk could change what another server receives",
+                        "adding {} to Bloody Tools could change what another server receives",
                         clean(name)
                     ));
                 }
@@ -281,7 +281,7 @@ impl List {
 
     fn add(&mut self, alias: &str, server: &Server) -> Result<()> {
         let mut servers = self.servers::<Box<RawValue>>()?;
-        let cannot = |_| Error::new("catalog", "Cannot write Brisk's list");
+        let cannot = |_| Error::new("catalog", "Cannot write Bloody Tools' list");
         servers.insert(
             alias.to_owned(),
             serde_json::value::to_raw_value(server).map_err(cannot)?,
@@ -339,7 +339,7 @@ impl Lists {
             || bytes.len() > MAX_CATALOG
             || crate::document::check_complexity(&bytes).is_err()
         {
-            return Err("Brisk's list is full".into());
+            return Err("Bloody Tools' list is full".into());
         }
         let mut source = server.clone();
         source.tools.clear();
@@ -354,7 +354,7 @@ impl Lists {
 }
 
 fn unreadable() -> Error {
-    Error::new("catalog", "the earlier Brisk list cannot be read")
+    Error::new("catalog", "the earlier Bloody Tools list cannot be read")
 }
 
 /// Writes the two files and tests the new entry. Leaves no files behind when that fails.
@@ -381,7 +381,7 @@ fn write(
             }
             Err(Error::new(
                 "backend",
-                "the new Brisk entry did not pass its test",
+                "the new Bloody Tools entry did not pass its test",
             ))
         });
     match done {
@@ -402,13 +402,16 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The text of the Brisk entry. Settings of an earlier entry stay.
+/// The text of the Bloody Tools entry. Settings of an earlier entry stay.
 fn entry(place: &Place, catalog: &str, shared: &Shared<'_>) -> Result<Hidden> {
-    let bad = || Error::new("catalog", "Cannot write the Brisk entry");
+    let bad = || Error::new("catalog", "Cannot write the Bloody Tools entry");
     let program = env::current_exe()?.canonicalize()?;
     let program = path_arg(&program)?;
     let args = ["--catalog", catalog, "mcp"];
-    let previous = place.brisk.as_ref().map(|previous| previous.raw.expose());
+    let previous = place
+        .bloody_tools
+        .as_ref()
+        .map(|previous| previous.raw.expose());
     if place.kind == Kind::Codex {
         let mut entry: toml_edit::DocumentMut =
             previous.unwrap_or_default().parse().map_err(|_| bad())?;
@@ -458,7 +461,7 @@ fn works(kind: &Kind, entry: &Hidden, new: &BTreeMap<String, Server>, root: &Pat
         command.env(name, value.expose());
     }
     let input = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"brisk","version":crate::VERSION}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"bloody-tools","version":crate::VERSION}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
     ]
@@ -469,7 +472,7 @@ fn works(kind: &Kind, entry: &Hidden, new: &BTreeMap<String, Server>, root: &Pat
         Some(input.into_bytes()),
         4 * 1024 * 1024,
         Instant::now() + Duration::from_secs(15),
-        || Error::new("timeout", "Brisk took too long"),
+        || Error::new("timeout", "Bloody Tools took too long"),
     );
     let Ok(Captured::Complete(status, bytes)) = captured else {
         return false;
@@ -496,13 +499,13 @@ mod tests {
     use super::super::places::Previous;
     use super::*;
 
-    fn place(kind: Kind, brisk: Option<&str>) -> Place {
+    fn place(kind: Kind, bloody_tools: Option<&str>) -> Place {
         Place {
             kind,
             file: PathBuf::new(),
             text: Hidden::new(String::new()),
             servers: vec![],
-            brisk: brisk.map(|raw| Previous {
+            bloody_tools: bloody_tools.map(|raw| Previous {
                 raw: Hidden::new(raw.into()),
                 catalog: None,
             }),

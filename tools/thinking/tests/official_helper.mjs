@@ -31,7 +31,7 @@ export function ensureOfficialThinking222(explicitPath) {
     assert.equal(sha256File(libPath), OFFICIAL_LIB_SHA256, `SHA-256 mismatch for ${libPath}`);
     return resolved;
   }
-  const cacheDir = path.join(os.tmpdir(), `brisk-official-sequential-${OFFICIAL_VERSION}`);
+  const cacheDir = path.join(os.tmpdir(), `bloody-tools-official-sequential-${OFFICIAL_VERSION}`);
   const pkgRoot = path.join(cacheDir, "node_modules", "@modelcontextprotocol", "server-sequential-thinking");
   const indexPath = path.join(pkgRoot, "dist", "index.js");
   const libPath = path.join(pkgRoot, "dist", "lib.js");

@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brisk"
+name = "bloody-tools"
 version = "0.7.0"
 dependencies = [
  "globset",

@@ -20,9 +20,9 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
-assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-memory binary: ${binPath}`);
 
 function startServer(kind, cmd, args, filePath) {
   const p = spawn(cmd, args, {
@@ -90,7 +90,7 @@ function startServer(kind, cmd, args, filePath) {
   };
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-edge-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-edge-"));
 let passed = 0;
 
 try {
@@ -244,7 +244,7 @@ try {
     console.log("PASS 4: Extra field nested > 128 levels kept intact as unreadable while valid notes work");
   }
 
-  // 5. Read-only file: brisk-memory MUST refuse writes and leave file read-only & untouched
+  // 5. Read-only file: bloody-tools-memory MUST refuse writes and leave file read-only & untouched
   {
     const fRo = path.join(tmpDir, "readonly.jsonl");
     const initial = '{"type":"entity","name":"Keep","entityType":"T","observations":["ro"]}\n';

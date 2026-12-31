@@ -243,7 +243,7 @@ fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     assert!(
         !args.is_empty(),
-        "measure BRISK|--baseline [TRIALS] [NODE] [GNU_GREP]"
+        "measure BLOODY_TOOLS|--baseline [TRIALS] [NODE] [GNU_GREP]"
     );
     let n: usize = args
         .get(1)
@@ -257,7 +257,8 @@ fn main() {
     if exe.is_some() {
         workspace(dir.path());
     }
-    let other = env::var_os("BRISK_COMPARE_BIN").map(|p| PathBuf::from(p).canonicalize().unwrap());
+    let other =
+        env::var_os("BLOODY_TOOLS_COMPARE_BIN").map(|p| PathBuf::from(p).canonicalize().unwrap());
     let mut cases = vec![];
     for (variant, b) in exe.iter().chain(other.iter()).enumerate() {
         let label = |primary, alternate| if variant == 0 { primary } else { alternate };
@@ -270,7 +271,7 @@ fn main() {
                 label("version", "alt-version"),
                 b,
                 &["--version"],
-                concat!("brisk ", env!("CARGO_PKG_VERSION")),
+                concat!("bloody-tools ", env!("CARGO_PKG_VERSION")),
             ),
             Case::new(
                 label("json", "alt-json"),

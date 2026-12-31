@@ -4,36 +4,36 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $version = '0.7.0'
-    if (!$Source) { $Source = "https://github.com/wells1225/brisk/releases/download/v$version" }
+    if (!$Source) { $Source = "https://github.com/wells1225/bloody-tools/releases/download/v$version" }
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($env:OS -ne 'Windows_NT' -or $arch -ne 'AMD64') {
-        [Console]::Error.WriteLine('Brisk needs Windows x64.')
+        [Console]::Error.WriteLine('Bloody Tools needs Windows x64.')
         return
     }
 
     function Test-Bundle($Folder) {
-        foreach ($exe in 'brisk','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\bfzf',
-                         'blood\brisk-yaml','blood\brisk-markdown','blood\blood-browser',
-                         'blood\brisk-memory','blood\brisk-thinking','blood\brisk-time') {
+        foreach ($exe in 'bloody-tools','blood\bcsv','blood\btoml','blood\bsort','blood\bjq','blood\bfzf',
+                         'blood\bloody-tools-yaml','blood\bloody-tools-markdown','blood\blood-browser',
+                         'blood\bloody-tools-memory','blood\bloody-tools-thinking','blood\bloody-tools-time') {
             $file = [IO.FileInfo]::new("$Folder\$exe.exe")
             if (!$file.Exists -or !$file.Length) { return $false }
         }
         return $true
     }
 
-    $base = Join-Path $env:LOCALAPPDATA 'Brisk'
+    $base = Join-Path $env:LOCALAPPDATA 'Bloody Tools'
     $dest = Join-Path $base $version
-    $archive = "brisk-$version-windows-x64.zip"
+    $archive = "bloody-tools-$version-windows-x64.zip"
     $stage = $null
     $installed = $false
-    $failure = "Brisk could not create a temporary folder in $base."
+    $failure = "Bloody Tools could not create a temporary folder in $base."
     try {
         if (!(Test-Path -LiteralPath $dest)) {
             $stage = Join-Path $base ([Guid]::NewGuid().ToString())
             $payload = Join-Path $stage 'payload'
             [void][IO.Directory]::CreateDirectory($stage)
             foreach ($name in 'SHA256SUMS', $archive) {
-                $failure = "Brisk could not download $name."
+                $failure = "Bloody Tools could not download $name."
                 $file = Join-Path $stage $name
                 if ($Source -match '^https://|^http://127\.0\.0\.1:') {
                     Invoke-WebRequest -UseBasicParsing -Uri "$Source/$name" -OutFile $file
@@ -41,17 +41,17 @@
                     Copy-Item -LiteralPath (Join-Path $Source $name) -Destination $file
                 }
             }
-            $failure = "Brisk could not verify the SHA-256 checksum for $archive."
+            $failure = "Bloody Tools could not verify the SHA-256 checksum for $archive."
             $pattern = '^([a-f0-9]{64})\s+\*?' + [regex]::Escape($archive) + '$'
             $lines = @(Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') | Where-Object { $_ -match $pattern })
             $zip = Join-Path $stage $archive
             $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
             if ($lines.Count -ne 1 -or $lines[0].Substring(0, 64) -ne $actual) { throw $failure }
 
-            $failure = "Brisk could not unpack $archive."
+            $failure = "Bloody Tools could not unpack $archive."
             Expand-Archive -LiteralPath $zip -DestinationPath $payload
             if (!(Test-Bundle $payload)) { throw $failure }
-            $failure = "Brisk could not install to $dest."
+            $failure = "Bloody Tools could not install to $dest."
             try {
                 [IO.Directory]::Move($payload, $dest)
                 $installed = $true
@@ -70,15 +70,15 @@
         if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    if ($installed) { Write-Output "Installed Brisk $version." }
-    else { Write-Output "Brisk $version is already installed." }
-    Write-Output ('Brisk does not add itself to PATH. To run it in PowerShell, use: & "' + $dest + '\brisk.exe"')
+    if ($installed) { Write-Output "Installed Bloody Tools $version." }
+    else { Write-Output "Bloody Tools $version is already installed." }
+    Write-Output ('Bloody Tools does not add itself to PATH. To run it in PowerShell, use: & "' + $dest + '\bloody-tools.exe"')
     try {
-        & "$dest\brisk.exe" setup
+        & "$dest\bloody-tools.exe" setup
         if ($LASTEXITCODE -eq 0) { return }
     } catch {
         # A blocked executable needs the same retry command as a failed setup.
     }
-    Write-Output 'Brisk is installed. Run this command to try setup again.'
-    Write-Output ('& "$env:LOCALAPPDATA\Brisk\' + $version + '\brisk.exe" setup')
+    Write-Output 'Bloody Tools is installed. Run this command to try setup again.'
+    Write-Output ('& "$env:LOCALAPPDATA\Bloody Tools\' + $version + '\bloody-tools.exe" setup')
 } @args

@@ -70,9 +70,15 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
             .filter(|t| t.access == Access::Read)
             .map(|t| t.name)
             .collect();
-        result.push(descriptor("brisk_help","List commands or give a name for its schema and example. A query returns the closest matches. Check each description before calling a tool.",
+        result.push(descriptor("bloody_tools_help",
+            "List with {}, search by query, get one schema by name. For all read fields and examples use name=bloody_tools_run once.",
             json!({"type":"object","properties":{"name":{"type":"string"},"query":{"type":"string"}},"additionalProperties":false}),true,false));
-        result.push(descriptor("brisk_run","Run a read-only workspace command. Use brisk_help for args.",
+        result.push(descriptor("bloody_tools_run",
+            "Read-only. Skip file calls for arithmetic or questions about the supplied text alone. For changes use diff(left,right). Call separately listed bloody_tools_* format tools directly. \
+             json takes pointer=\"/field\". For jsonl filter with where=\"/field\" and eq for text or equals_json=\"true\" for boolean true. Select with pointer OR count=true. \
+             For line numbers use grep(path,pattern), literal unless regex=true. Add context=1 for neighbors or count=true for totals. \
+             For text read(path) with tail=N, start/end or offset separately. ls one level, find recursive glob, stat file size, du tree, hash SHA-256, count lines/bytes. \
+             Check truncated and skipped. Reread clipped or context_clipped lines. data.eof marks the end, data.complete the whole file.",
             json!({"type":"object","properties":{"tool":{"type":"string","enum":read},"args":{"type":"object"}},"required":["tool"],"additionalProperties":false}),true,false));
     }
     for t in TOOLS {
@@ -80,7 +86,7 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
             continue;
         }
         result.push(descriptor(
-            &format!("brisk_{}", t.name),
+            &format!("bloody_tools_{}", t.name),
             t.about,
             t.schema(),
             !matches!(
@@ -106,6 +112,18 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         return Err(Error::invalid("Give either name or query, or omit both"));
     }
     if let Some(name) = a.get("name") {
+        if compact_mcp && name == "bloody_tools_run" {
+            let commands: Vec<_> = TOOLS
+                .iter()
+                .filter(|t| t.access == Access::Read && ws.check(t).is_ok())
+                .map(|t| t.compact_guide())
+                .collect();
+            return Ok(json!({
+                "via":"bloody_tools_run",
+                "note":"Pass tool and args. Examples are args objects. Ask by command name for types. For read choose tail, start/end or offset. Omit numbers with tail or offset. Use grep for line numbers. With count=true omit context, pointer, limit and skip.",
+                "commands":commands
+            }));
+        }
         let backend = if compact_mcp {
             ws.backends.compact_help(name)
         } else {
@@ -114,14 +132,14 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         if let Some(t) = backend {
             return Ok(t);
         }
-        let t = catalog::lookup(name.strip_prefix("brisk_").unwrap_or(name))?;
+        let t = catalog::lookup(name.strip_prefix("bloody_tools_").unwrap_or(name))?;
         ws.check(t)?;
         let target = if !compact_mcp {
             t.name.to_owned()
         } else if t.access == Access::Read {
-            "brisk_run".to_owned()
+            "bloody_tools_run".to_owned()
         } else {
-            format!("brisk_{}", t.name)
+            format!("bloody_tools_{}", t.name)
         };
         let mut detail =
             json!({"tool":t.name,"via":target,"description":t.about,"inputSchema":t.schema()});
@@ -153,24 +171,26 @@ fn tool_list(items: Vec<Value>) -> Value {
 }
 
 fn mcp_tool(ws: &Workspace, full: bool, name: &str, args: Args) -> Result<Value> {
-    if !full && name == "brisk_help" {
+    if !full && name == "bloody_tools_help" {
         return discover(ws, &args, true);
     }
-    if !full && name == "brisk_run" {
+    if !full && name == "bloody_tools_run" {
         let tool = catalog::lookup(args.text("tool"))?;
         if tool.access != Access::Read {
-            return Err(Error::denied("brisk_run only accepts workspace reads"));
+            return Err(Error::denied(
+                "bloody_tools_run only accepts workspace reads",
+            ));
         }
         return invoke(ws, Value::Object(args.0));
     }
     let native = name
-        .strip_prefix("brisk_")
+        .strip_prefix("bloody_tools_")
         .ok_or_else(|| Error::new("unknown_tool", "Unknown MCP tool"))?;
     let t = catalog::lookup(native)?;
     if t.access == Access::Read && !full {
         return Err(Error::new(
             "unknown_tool",
-            "Use brisk_run for workspace reads",
+            "Use bloody_tools_run for workspace reads",
         ));
     }
     execute(ws, t, &args).map(|r| r.wire())
@@ -193,9 +213,51 @@ enum State {
     Ready,
 }
 
+pub(crate) trait McpTools {
+    fn name(&self) -> &'static str;
+    fn list(&self, ws: &Workspace) -> Vec<Value>;
+    fn call(&self, ws: &Workspace, name: &str, args: Args) -> Result<Value>;
+}
+
+pub(crate) struct BloodyTools {
+    pub full: bool,
+}
+
+impl McpTools for BloodyTools {
+    fn name(&self) -> &'static str {
+        "bloody-tools"
+    }
+
+    fn list(&self, ws: &Workspace) -> Vec<Value> {
+        advertised(ws, self.full)
+    }
+
+    fn call(&self, ws: &Workspace, name: &str, args: Args) -> Result<Value> {
+        if ws.backends.has_mcp(name) || self.full && ws.backends.has(name) {
+            return ws.backends.call(&ws.root, name, args.0);
+        }
+        let mut value = mcp_tool(ws, self.full, name, args)?;
+        let image = if name == "bloody_tools_browse" && value["data"]["base64"].is_string() {
+            value["data"].as_object_mut().unwrap().remove("base64")
+        } else {
+            None
+        };
+        let mut content = vec![json!({"type":"text","text":value.to_string()})];
+        if let Some(data) = image {
+            content.push(json!({"type":"image","mimeType":"image/png","data":data}));
+        }
+        if name == "bloody_tools_help" && value["tools"].as_array().is_some_and(Vec::is_empty) {
+            content.push(
+                json!({"type":"text","text":"Call bloody_tools_help with {} to list enabled tools."}),
+            );
+        }
+        Ok(json!({"content":content,"isError":false}))
+    }
+}
+
 struct Mcp<'a> {
     ws: &'a Workspace,
-    full: bool,
+    tools: &'a dyn McpTools,
     state: State,
 }
 
@@ -241,12 +303,12 @@ impl Mcp<'_> {
                     capabilities["resources"] = json!({"subscribe":false,"listChanged":false});
                 }
                 json!({"protocolVersion":if VERSIONS.contains(&v){v}else{VERSIONS[0]},
-                    "serverInfo":{"name":"brisk","version":VERSION},"capabilities":capabilities})
+                    "serverInfo":{"name":self.tools.name(),"version":VERSION},"capabilities":capabilities})
             }
             _ if self.state != State::Ready => {
                 return Some(fail(id, -32002, "Initialize this session first"));
             }
-            "tools/list" => tool_list(advertised(self.ws, self.full)),
+            "tools/list" => tool_list(self.tools.list(self.ws)),
             "tools/call" => {
                 let params = frame["params"].take();
                 let Value::Object(mut params) = params else {
@@ -262,39 +324,15 @@ impl Mcp<'_> {
                 let Ok(args) = payload(args) else {
                     return Some(fail(id, -32602, "Invalid arguments"));
                 };
-                let outcome =
-                    if self.ws.backends.has_mcp(name) || self.full && self.ws.backends.has(name) {
-                        match self.ws.backends.call(&self.ws.root, name, args.0) {
-                            Ok(result) => {
-                                return Some(success(id, result));
-                            }
-                            Err(e) => Err(e),
-                        }
-                    } else {
-                        mcp_tool(self.ws, self.full, name, args)
-                    };
-                let (error, value) = match outcome {
-                    Ok(mut v) if name == "brisk_browse" && v["data"]["base64"].is_string() => {
-                        let image = v["data"].as_object_mut().unwrap().remove("base64").unwrap();
-                        return Some(success(
-                            id,
-                            json!({"content":[
-                            {"type":"text","text":v.to_string()},
-                            {"type":"image","mimeType":"image/png","data":image}
-                        ],"isError":false}),
-                        ));
-                    }
-                    Ok(v) => (false, v),
+                match self.tools.call(self.ws, name, args) {
+                    Ok(result) => result,
                     Err(e) if e.code == "unknown_tool" => {
                         return Some(fail(id, -32602, &e.message));
                     }
-                    Err(e) => (true, e.wire()),
-                };
-                let mut content = vec![json!({"type":"text","text":value.to_string()})];
-                if name == "brisk_help" && value["tools"].as_array().is_some_and(Vec::is_empty) {
-                    content.push(json!({"type":"text","text":"Call brisk_help with {} to list enabled tools."}));
+                    Err(e) => {
+                        json!({"content":[{"type":"text","text":e.wire().to_string()}],"isError":true})
+                    }
                 }
-                json!({"content":content,"isError":error})
             }
             "prompts/list" => {
                 if !self.ws.backends.offers_prompts() {
@@ -513,7 +551,7 @@ fn release_private_console() {
 pub(crate) fn serve(
     mode: &str,
     ws: &Workspace,
-    full: bool,
+    tools: &dyn McpTools,
     mut input: impl BufRead,
     w: &mut impl Write,
 ) -> Result<u8> {
@@ -529,7 +567,7 @@ pub(crate) fn serve(
     let mcp = mode == "mcp";
     let mut session = Mcp {
         ws,
-        full,
+        tools,
         state: State::New,
     };
     let mut buf = vec![];
@@ -563,7 +601,7 @@ mod tests {
 
     #[test]
     fn lone_surrogate_escape_becomes_replacement_char_preserving_id() {
-        let raw = br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"brisk_help","arguments":{"query":"hi \ud83d there \ude00 ok \ud83d\ude00 lit \\ud83d"}}}"#;
+        let raw = br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"bloody_tools_help","arguments":{"query":"hi \ud83d there \ude00 ok \ud83d\ude00 lit \\ud83d"}}}"#;
         let parsed = parse(raw).expect("lone surrogate should parse");
         assert_eq!(parsed["id"], 42);
         assert_eq!(

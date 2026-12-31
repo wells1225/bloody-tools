@@ -12,9 +12,9 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
-assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-memory binary: ${binPath}`);
 
 function startServer(cmd, args, filePath) {
   const p = spawn(cmd, args, {
@@ -124,7 +124,7 @@ function parseJsonlNames(filePath) {
   return names;
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-kill-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-kill-"));
 const memFile = path.join(tmpDir, "kill.jsonl");
 
 try {

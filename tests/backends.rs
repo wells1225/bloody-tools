@@ -62,7 +62,7 @@ fn cached_discovery(f: &Fixture) {
     let init=br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brisk_run","arguments":{"tool":"demo__echo"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloody_tools_run","arguments":{"tool":"demo__echo"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"demo__unlisted","arguments":{}}}
 "#;
     let out = f.run(
@@ -119,7 +119,7 @@ fn reuse_and_idle(f: &Fixture) {
     f.file("events", "");
     let mut child = Command::new(bin())
         .current_dir(f.0.path())
-        .env("BRISK_TEST_SECRET", "test")
+        .env("BLOODY_TOOLS_TEST_SECRET", "test")
         .env(
             if cfg!(windows) {
                 "ProgramFiles"
@@ -913,7 +913,7 @@ fn bad_names_and_addresses_are_refused(_: &Fixture) {
         (json!({"resources":[{"uri":"docs/no-colon"}]}), None),
         (
             json!({"templates":[{"uriTemplate":"{path}"}]}),
-            Some("Brisk cannot tell which server owns this address pattern"),
+            Some("Bloody Tools cannot tell which server owns this address pattern"),
         ),
         (json!({"prompts":[{"name":"p"},{"name":"p"}]}), None),
         (
@@ -1087,8 +1087,9 @@ fn server_errors_stay_private(_: &Fixture) {
 
 fn main() {
     let exe = std::env::current_exe().unwrap();
-    if let Some(name @ ("bsort" | "bcsv" | "bfzf" | "brisk-yaml" | "brisk-markdown")) =
-        exe.file_stem().and_then(|s| s.to_str())
+    if let Some(
+        name @ ("bsort" | "bcsv" | "bfzf" | "bloody-tools-yaml" | "bloody-tools-markdown"),
+    ) = exe.file_stem().and_then(|s| s.to_str())
     {
         return blood::peer(name);
     }

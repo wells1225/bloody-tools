@@ -1,4 +1,4 @@
-// node examples/search.mjs BRISK QUESTIONS.jsonl [CATALOG.json]
+// node examples/search.mjs BLOODY_TOOLS QUESTIONS.jsonl [CATALOG.json]
 // Optional flat fixture: [{id,name,description,parameters}]. No server is started.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -23,7 +23,7 @@ for (const { name, description, parameters } of tools) {
     server.tools[id] = { name: id, description, inputSchema: { type: "object", properties } };
 }
 
-const dir = mkdtempSync(join(tmpdir(), "brisk-search-"));
+const dir = mkdtempSync(join(tmpdir(), "bloody-tools-search-"));
 try {
     const args = ["--json"];
     if (Object.keys(servers).length) {

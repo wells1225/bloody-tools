@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { withServer } from "./memory_client.mjs";
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-snapshot-"));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-snapshot-"));
 const file = path.join(dir, "notes.jsonl");
 const args = ["--file", file];
 const bin = process.argv[2];

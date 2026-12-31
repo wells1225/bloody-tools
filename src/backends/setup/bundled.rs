@@ -25,37 +25,37 @@ pub(super) struct BundledTool {
     pub timeout_ms: u64,
 }
 
-/// Single authoritative table of MCP servers bundled with Brisk.
+/// Single authoritative table of MCP servers bundled with Bloody Tools.
 pub(super) const BUNDLED: &[BundledTool] = &[
     BundledTool {
         id: ToolId::Memory,
         alias: "memory",
         display_name: "Memory",
-        row_label: "Memory (included with Brisk, no Node needed)",
+        row_label: "Memory (included with Bloody Tools, no Node needed)",
         runtime: "Node",
-        program: "brisk-memory",
-        server_name: "brisk-memory",
-        // brisk-memory waits up to 60 s for another writer's lock; allow margin above that.
+        program: "bloody-tools-memory",
+        server_name: "bloody-tools-memory",
+        // bloody-tools-memory waits up to 60 s for another writer's lock; allow margin above that.
         timeout_ms: 70_000,
     },
     BundledTool {
         id: ToolId::Thinking,
         alias: "sequential-thinking",
         display_name: "Sequential Thinking",
-        row_label: "Sequential Thinking (included with Brisk, no Node needed)",
+        row_label: "Sequential Thinking (included with Bloody Tools, no Node needed)",
         runtime: "Node",
-        program: "brisk-thinking",
-        server_name: "brisk-thinking",
+        program: "bloody-tools-thinking",
+        server_name: "bloody-tools-thinking",
         timeout_ms: 15_000,
     },
     BundledTool {
         id: ToolId::Time,
         alias: "time",
         display_name: "Time",
-        row_label: "Time (included with Brisk, no Python needed)",
+        row_label: "Time (included with Bloody Tools, no Python needed)",
         runtime: "Python",
-        program: "brisk-time",
-        server_name: "brisk-time",
+        program: "bloody-tools-time",
+        server_name: "bloody-tools-time",
         timeout_ms: 15_000,
     },
 ];
@@ -214,9 +214,9 @@ pub(super) fn match_official(command: &str, args: &[String]) -> Option<OfficialM
     None
 }
 
-/// Default notes file path for `brisk-memory`, outside Brisk's own folders:
-/// - Windows: `%LOCALAPPDATA%\brisk-memory\memory.jsonl`
-/// - Unix: `$XDG_DATA_HOME/brisk-memory/memory.jsonl` or `~/.local/share/brisk-memory/memory.jsonl`
+/// Default notes file path for `bloody-tools-memory`, outside Bloody Tools' own folders:
+/// - Windows: `%LOCALAPPDATA%\bloody-tools-memory\memory.jsonl`
+/// - Unix: `$XDG_DATA_HOME/bloody-tools-memory/memory.jsonl` or `~/.local/share/bloody-tools-memory/memory.jsonl`
 pub(super) fn default_memory_file() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -226,7 +226,7 @@ pub(super) fn default_memory_file() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".local/share")));
     base.filter(|p| p.is_absolute())
-        .map(|p| p.join("brisk-memory").join("memory.jsonl"))
+        .map(|p| p.join("bloody-tools-memory").join("memory.jsonl"))
 }
 
 fn npmrc_sets_cache(path: &Path) -> Option<&'static str> {
@@ -433,17 +433,17 @@ pub(super) fn plan_memory_notes(
                     let dest = client_path(&default_path).display();
                     let msg = if fs::symlink_metadata(&default_path).is_ok() {
                         format!(
-                            "Found older Memory notes in npm cache ({}). Brisk will keep using your existing notes in {dest}.",
+                            "Found older Memory notes in npm cache ({}). Bloody Tools will keep using your existing notes in {dest}.",
                             all.join(", "),
                         )
                     } else if found.jsonl.len() == 1 && found.json.is_empty() {
                         format!(
-                            "Found existing Memory notes in npm cache ({}). Brisk will use {dest}. To keep the old notes, copy that file to {dest} before you save anything.",
+                            "Found existing Memory notes in npm cache ({}). Bloody Tools will use {dest}. To keep the old notes, copy that file to {dest} before you save anything.",
                             all.join(", "),
                         )
                     } else {
                         format!(
-                            "Found existing Memory notes in npm cache ({}). Brisk will use {dest}.",
+                            "Found existing Memory notes in npm cache ({}). Bloody Tools will use {dest}.",
                             all.join(", "),
                         )
                     };
@@ -452,7 +452,7 @@ pub(super) fn plan_memory_notes(
             }
             Err(_) if skipped_official_memory => {
                 notices.push(format!(
-                    "Could not check npm cache for existing Memory notes; Brisk will use {}.",
+                    "Could not check npm cache for existing Memory notes; Bloody Tools will use {}.",
                     client_path(&default_path).display()
                 ));
             }
@@ -503,7 +503,7 @@ pub(super) fn plan_memory_notes(
                 };
             }
             return NotesDecision::RefuseSwitch(format!(
-                "Found existing Memory notes in both {} and {}. Brisk will not merge them; keeping the official server. Set MEMORY_FILE_PATH to the file you want to keep.",
+                "Found existing Memory notes in both {} and {}. Bloody Tools will not merge them; keeping the official server. Set MEMORY_FILE_PATH to the file you want to keep.",
                 client_path(&src).display(),
                 client_path(&default_path).display()
             ));
@@ -615,7 +615,7 @@ impl NotesCommit {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 _ => {
                     eprintln!(
-                        "brisk: kept modified Memory notes at {}",
+                        "bloody-tools: kept modified Memory notes at {}",
                         client_path(&file).display()
                     );
                 }
@@ -632,11 +632,11 @@ pub(super) fn switch_question(m: &OfficialMatch, has_memory_file_env: bool) -> S
     let tool = m.tool();
     let mut q = match &m.pinned_version {
         Some(ver) => format!(
-            "Use Brisk's own {} for this (replaces pinned {ver})? It gives the same answers and needs no {}.",
+            "Use Bloody Tools' own {} for this (replaces pinned {ver})? It gives the same answers and needs no {}.",
             tool.display_name, tool.runtime
         ),
         None => format!(
-            "Use Brisk's own {} for this? It gives the same answers and needs no {}.",
+            "Use Bloody Tools' own {} for this? It gives the same answers and needs no {}.",
             tool.display_name, tool.runtime
         ),
     };
@@ -716,7 +716,7 @@ mod tests {
     #[test]
     fn notes_commit_unreadable_src_rolls_back_dir_and_names_path() {
         let td = tempfile::tempdir().unwrap();
-        let dest = td.path().join("brisk-memory").join("memory.jsonl");
+        let dest = td.path().join("bloody-tools-memory").join("memory.jsonl");
         let missing_src = td.path().join("missing-source.jsonl");
         let plan = NotesPlan {
             file: Some(dest.clone()),
@@ -738,7 +738,7 @@ mod tests {
     fn notes_commit_rollback_keeps_modified_file() {
         let td = tempfile::tempdir().unwrap();
         let src = td.path().join("src.jsonl");
-        let dest = td.path().join("brisk-memory").join("memory.jsonl");
+        let dest = td.path().join("bloody-tools-memory").join("memory.jsonl");
         fs::write(&src, b"note1\n").unwrap();
         let plan = NotesPlan {
             file: Some(dest.clone()),

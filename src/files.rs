@@ -101,12 +101,35 @@ fn skip_lines(reader: &mut impl BufRead, mut remaining: usize) -> Result<u64> {
 fn tail(ws: &Workspace, a: &Args, n: usize) -> Result<Reply> {
     let mut file = regular(&ws.path(a.path(), false)?)?;
     let length = file.metadata()?.len();
-    let start = length.saturating_sub(a.bytes() as u64 + 1);
+    let maximum = length.min(a.bytes() as u64 + 1) as usize;
+    let window = maximum.min(4096);
+    let mut start = length - window as u64;
+    let mut buf = vec![0; window];
     file.seek(SeekFrom::Start(start))?;
-    let mut buf = vec![];
-    file.take(a.bytes() as u64 + 1).read_to_end(&mut buf)?;
-    let search = buf.strip_suffix(b"\n").unwrap_or(&buf);
-    let from = memrchr_iter(b'\n', search).nth(n - 1).map_or(0, |i| i + 1);
+    file.read_exact(&mut buf)?;
+
+    let first_line = |buf: &[u8]| {
+        let search = buf.strip_suffix(b"\n").unwrap_or(buf);
+        memrchr_iter(b'\n', search).nth(n - 1).map_or(0, |i| i + 1)
+    };
+    let mut from = first_line(&buf);
+    let eof = if from == 0 && maximum > window {
+        // Prepend the missing prefix without rereading or exceeding the byte budget.
+        let prefix = maximum - window;
+        start -= prefix as u64;
+        buf.resize(maximum, 0);
+        buf.copy_within(..window, prefix);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..prefix])?;
+        from = first_line(&buf);
+        let end = file.metadata()?.len();
+        if end < length {
+            return Err(Error::new("conflict", "File shrank while reading its tail"));
+        }
+        end == length
+    } else {
+        file.read(&mut [0])? == 0
+    };
     let cut = buf.len() - from > a.bytes();
     let mut begin = if cut { buf.len() - a.bytes() } else { from };
     if cut {
@@ -118,12 +141,15 @@ fn tail(ws: &Workspace, a: &Args, n: usize) -> Result<Reply> {
         }
     }
     let s = text(&buf[begin..])?;
-    let mut reply = Reply::new(json!({"path":a.path(),"offset":start+begin as u64,"text":s}));
+    let offset = start + begin as u64;
+    let mut reply = Reply::new(json!({"path":a.path(),"offset":offset,"text":s,
+        "eof":eof,"complete":eof && offset == 0}));
     reply.truncated = cut;
     Ok(reply)
 }
 
 pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
+    let stdin = a.path() == "-" && ws.permissions.direct;
     if a.has("offset") || a.has("tail") {
         if a.has("start") || a.has("end") || a.flag("numbers") || (a.has("offset") && a.has("tail"))
         {
@@ -131,7 +157,7 @@ pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
                 "Use a line range, tail, or offset separately. Numbers require a line range.",
             ));
         }
-        if a.path() == "-" && ws.permissions.direct {
+        if stdin {
             return Err(Error::invalid("Tail and offset need a seekable file"));
         }
     }
@@ -183,12 +209,22 @@ pub(crate) fn read(ws: &Workspace, a: &Args) -> Result<Reply> {
         }
     }
     let s = text(&buf)?;
+    let more = if !stdin && !clipped && a.has("end") && buf.ends_with(b"\n") {
+        let reader = selected.into_inner();
+        !reader.buffer().is_empty() || reader.into_inner().read(&mut [0])? != 0
+    } else {
+        clipped
+    };
     let mut data = json!({"path":a.path(),"offset":offset,"text":s});
+    if !stdin {
+        data["eof"] = (!more).into();
+        data["complete"] = (!more && offset == 0).into();
+    }
     if !a.has("offset") {
         data["start"] = start.into();
         data["lines"] = s.lines().count().into();
     }
-    if clipped {
+    if more {
         data["next_offset"] = (offset + buf.len() as u64).into()
     }
     let mut r = Reply::new(data);

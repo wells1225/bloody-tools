@@ -151,10 +151,10 @@ impl Server {
             || alias.contains("__")
             || alias.starts_with('_')
             || alias.ends_with('_')
-            || alias.starts_with("brisk")
+            || alias.starts_with("bloody-tools")
         {
             return Err(config_error(
-                "Choose a short server alias without double underscores or the reserved brisk prefix",
+                "Choose a short server alias without double underscores or the reserved bloody-tools prefix",
             ));
         }
         if !self.command.is_absolute() || self.cwd.as_ref().is_some_and(|p| !p.is_absolute()) {
@@ -187,7 +187,7 @@ impl Server {
             ));
         }
         if self.server_name.is_empty()
-            || self.server_name == "brisk"
+            || self.server_name == "bloody-tools"
             || self.server_name.len() > 128
             || self.args.len() > 128
             || self.args.iter().any(|a| a.contains('\0'))
@@ -285,7 +285,7 @@ impl Server {
                     .all(|n| self.tools.get(n).is_some_and(|v| valid_tool(&v.value(), n)))
             {
                 return Err(config_error(
-                    "Missing or invalid tool schemas. Run brisk index on the source manifest",
+                    "Missing or invalid tool schemas. Run bloody-tools index on the source manifest",
                 ));
             }
         } else if !self.tools.is_empty() || !self.offered.is_empty() {
@@ -965,7 +965,7 @@ impl Backends {
         let mut invalid = Vec::new();
         for (alias, server) in &self.servers {
             if let Err(error) = check_server_roots(root, alias, server, false) {
-                eprintln!("brisk: {}", error.message);
+                eprintln!("bloody-tools: {}", error.message);
                 invalid.push(alias.clone());
             }
         }

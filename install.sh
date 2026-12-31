@@ -1,5 +1,5 @@
 #!/bin/sh
-install_brisk() {
+install_bloody_tools() {
     set -eu
     umask 077
     version=0.7.0
@@ -12,21 +12,21 @@ install_brisk() {
             case "$mac_major" in
                 ''|*[!0-9]*) ;;
                 *) if [ "$mac_major" -lt 15 ]; then
-                       echo "Brisk needs macOS 15 or newer on Apple Silicon (found macOS $mac_ver)." >&2
+                       echo "Bloody Tools needs macOS 15 or newer on Apple Silicon (found macOS $mac_ver)." >&2
                        exit 1
                    fi ;;
             esac
             ;;
-        *) echo "Brisk needs Linux x86-64 or an Apple Silicon Mac." >&2; exit 1 ;;
+        *) echo "Bloody Tools needs Linux x86-64 or an Apple Silicon Mac." >&2; exit 1 ;;
     esac
-    source_dir=${1:-https://github.com/wells1225/brisk/releases/download/v$version}
-    archive=brisk-$version-$system.tar.gz
-    base=${HOME:?}/.local/share/brisk
+    source_dir=${1:-https://github.com/wells1225/bloody-tools/releases/download/v$version}
+    archive=bloody-tools-$version-$system.tar.gz
+    base=${HOME:?}/.local/share/bloody-tools
     dest=$base/$version
     complete() {
-        for exe in brisk blood/bcsv blood/btoml blood/bsort blood/bjq blood/bfzf \
-                blood/brisk-yaml blood/brisk-markdown blood/blood-browser \
-                blood/brisk-memory blood/brisk-thinking blood/brisk-time; do
+        for exe in bloody-tools blood/bcsv blood/btoml blood/bsort blood/bjq blood/bfzf \
+                blood/bloody-tools-yaml blood/bloody-tools-markdown blood/blood-browser \
+                blood/bloody-tools-memory blood/bloody-tools-thinking blood/bloody-tools-time; do
             [ -f "$1/$exe" ] && [ -s "$1/$exe" ] && [ -x "$1/$exe" ] || return 1
         done
     }
@@ -42,7 +42,7 @@ install_brisk() {
                 https://*) curl --proto '=https' --proto-redir '=https' -fsL "$source_dir/$name" -o "$stage/$name" ;;
                 http://127.0.0.1:*) curl -fs "$source_dir/$name" -o "$stage/$name" ;;
                 *) cp "$source_dir/$name" "$stage/$name" 2>/dev/null ;;
-            esac || { echo "Brisk could not download $name." >&2; exit 1; }
+            esac || { echo "Bloody Tools could not download $name." >&2; exit 1; }
         done
         expected=$(awk -v name="$archive" '{sub(/\r$/, ""); if (NF == 2 && ($2 == name || $2 == "*" name)) print $1}' "$stage/SHA256SUMS")
         if command -v sha256sum >/dev/null; then
@@ -51,13 +51,13 @@ install_brisk() {
             actual=$(shasum -a 256 < "$stage/$archive")
         fi
         if [ "$expected" != "${actual%% *}" ]; then
-            echo "Brisk could not verify the SHA-256 checksum for $archive." >&2
+            echo "Bloody Tools could not verify the SHA-256 checksum for $archive." >&2
             exit 1
         fi
         mkdir "$stage/$version"
         tar -xzf "$stage/$archive" -C "$stage/$version"
         if ! complete "$stage/$version"; then
-            echo "The Brisk archive is incomplete." >&2
+            echo "The Bloody Tools archive is incomplete." >&2
             exit 1
         fi
         # Move into the parent so a concurrent install cannot nest one copy inside another.
@@ -70,22 +70,22 @@ install_brisk() {
         if [ ! -d "$stage/$version" ]; then installed=yes; fi
     fi
     if [ "$installed" = yes ]; then
-        echo "Installed Brisk $version."
+        echo "Installed Bloody Tools $version."
     else
         if ! complete "$dest"; then
             echo "The installation is incomplete, so remove $dest and try again." >&2
             exit 1
         fi
-        echo "Brisk $version is already installed."
+        echo "Bloody Tools $version is already installed."
     fi
-    printf 'Brisk does not add itself to PATH. To run it in a terminal, use: "%s/brisk"\n' "$dest"
+    printf 'Bloody Tools does not add itself to PATH. To run it in a terminal, use: "%s/bloody-tools"\n' "$dest"
 
     if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
-        "$dest/brisk" setup </dev/tty && return 0
+        "$dest/bloody-tools" setup </dev/tty && return 0
     else
-        "$dest/brisk" setup </dev/null && return 0
+        "$dest/bloody-tools" setup </dev/null && return 0
     fi
-    echo 'Brisk is installed. Run this command to try setup again.'
-    printf '"$HOME/.local/share/brisk/%s/brisk" setup\n' "$version"
+    echo 'Bloody Tools is installed. Run this command to try setup again.'
+    printf '"$HOME/.local/share/bloody-tools/%s/bloody-tools" setup\n' "$version"
 }
-install_brisk "$@"
+install_bloody_tools "$@"

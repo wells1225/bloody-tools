@@ -117,9 +117,9 @@ fn an_unchecked_network_project_blocks_only_shared_servers() {
     let root = sandbox.path("work").canonicalize().unwrap();
     // The NUL keeps even a broken build from making a real network request.
     for remote in [
-        "\\\\brisk-check.invalid\\share\\project\0",
+        "\\\\bloody-tools-check.invalid\\share\\project\0",
         "//wsl.localhost/distro/project\0",
-        "\\\\?\\UNC\\brisk-check.invalid\\share\\project\0",
+        "\\\\?\\UNC\\bloody-tools-check.invalid\\share\\project\0",
     ] {
         write_claude(
             &sandbox,
@@ -154,7 +154,7 @@ fn an_unchecked_network_project_blocks_only_shared_servers() {
             place(&report, "Claude Code", "this project"),
             "local"
         ));
-        assert!(!report.to_string().contains("brisk-check.invalid"));
+        assert!(!report.to_string().contains("bloody-tools-check.invalid"));
     }
     write_claude(
         &sandbox,
@@ -208,7 +208,7 @@ fn a_project_file_with_the_same_name_keeps_it() {
     assert!(moved(user, "other"), "{user}");
 }
 
-fn a_project_file_with_its_own_brisk_blocks_the_place() {
+fn a_project_file_with_its_own_bloody_tools_blocks_the_place() {
     let sandbox = Sandbox::new();
     let root = sandbox.path("work");
     write_claude(
@@ -224,13 +224,13 @@ fn a_project_file_with_its_own_brisk_blocks_the_place() {
     );
     fs::write(
         sandbox.path("work/.mcp.json"),
-        json!({"mcpServers": {"brisk": server()}}).to_string(),
+        json!({"mcpServers": {"bloody-tools": server()}}).to_string(),
     )
     .unwrap();
     fs::create_dir(sandbox.path("work/.codex")).unwrap();
     fs::write(
         sandbox.path("work/.codex/config.toml"),
-        "[mcp_servers.brisk]\ncommand = \"brisk\"\n",
+        "[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\n",
     )
     .unwrap();
     let report = switch(&sandbox);
@@ -241,7 +241,7 @@ fn a_project_file_with_its_own_brisk_blocks_the_place() {
         let place = place(&report, client, "all projects");
         assert_eq!(
             place["blocked"],
-            format!("the project file {file} has its own `brisk` entry"),
+            format!("the project file {file} has its own `bloody-tools` entry"),
             "{place}"
         );
         assert_eq!(place["move"], json!([]), "{place}");
@@ -279,6 +279,6 @@ pub fn run() {
     an_unchecked_network_project_blocks_only_shared_servers();
     codex_hooks_that_name_the_server_keep_it();
     a_project_file_with_the_same_name_keeps_it();
-    a_project_file_with_its_own_brisk_blocks_the_place();
+    a_project_file_with_its_own_bloody_tools_blocks_the_place();
     other_servers_still_move();
 }

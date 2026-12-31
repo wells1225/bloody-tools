@@ -1,12 +1,12 @@
-/// Entrypoint, MCP catalog, strict argument decoding, CLI handling, and stdio loop for brisk-git.
-/// 9 read-only Git tools on the shared brisk_mcp_stdio loop.
-namespace brisk_git
+/// Entrypoint, MCP catalog, strict argument decoding, CLI handling, and stdio loop for bloody-tools-git.
+/// 9 read-only Git tools on the shared bloody_tools_mcp_stdio loop.
+namespace bloody_tools_git
 
-pub const SERVER_NAME: str = "brisk-git"
+pub const SERVER_NAME: str = "bloody-tools-git"
 pub const SERVER_VERSION: str = "0.1.0"
 pub const COMPAT_OFFICIAL_VERSION: str = "2026.12.25"
 
-priv const USAGE: str = "Usage: brisk-git [--repository PATH] [--transport stdio] [--version]"
+priv const USAGE: str = "Usage: bloody-tools-git [--repository PATH] [--transport stdio] [--version]"
 
 priv const SCHEMA_STATUS: str = "{\"properties\":{\"repo_path\":{\"description\":\"The path to the Git repository.\",\"type\":\"string\"}},\"required\":[\"repo_path\"],\"type\":\"object\"}"
 
@@ -163,12 +163,12 @@ priv fn parse_json_string(b: [u8], mut at: u64) -> str fails { BadArgs } {
             else if esc == 114u8 { out.push_byte(13u8); at = at + 1u64 }
             else if esc == 116u8 { out.push_byte(9u8); at = at + 1u64 }
             else if esc == 117u8 {
-                let .Some(cp) = brisk_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
+                let .Some(cp) = bloody_tools_mcp_stdio.parse_u4_escape(b, at - 1u64) else {
                     fail BadArgs { message: "Invalid unicode escape in JSON string" }
                 }
                 at = at + 5u64
                 if cp >= 0xD800u32 && cp <= 0xDBFFu32 {
-                    if brisk_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
+                    if bloody_tools_mcp_stdio.parse_u4_escape(b, at) is .Some(lo) {
                         if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
                             let full = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
                             push_utf8_cp(mut out, full)
@@ -641,7 +641,7 @@ priv fn validate_transport(val: str) -> Option<str> {
     if val == "stdio" {
         .None
     } else if val == "streamable-http" {
-        .Some("HTTP transport (streamable-http) is not supported by brisk-git; use stdio.")
+        .Some("HTTP transport (streamable-http) is not supported by bloody-tools-git; use stdio.")
     } else if val.trim().is_empty() {
         .Some("--transport needs a value: stdio. ${USAGE}")
     } else {
@@ -711,14 +711,14 @@ priv fn parse_cli_args(args: [str]) -> CliAction {
 
 /// Print one line that says why the server does not start.
 priv fn refuse_start(message: str) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Process } {
-    brisk_mcp_stdio.fail_stderr(redact_urls_in(message).replace("\n", " ").replace("\r", " "), 1u8)
+    bloody_tools_mcp_stdio.fail_stderr(redact_urls_in(message).replace("\n", " ").replace("\r", " "), 1u8)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Threads, std.sys.Process, std.sys.Fs } {
     let args = std.os.args()
     let allowed: Option<AllowedRepo> = match parse_cli_args(args.view_of()) {
         .Version => {
-            brisk_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-git ${COMPAT_OFFICIAL_VERSION})")
+            bloody_tools_mcp_stdio.write_stdout_line("${SERVER_NAME} ${SERVER_VERSION} (compatible with mcp-server-git ${COMPAT_OFFICIAL_VERSION})")
             return 0u8
         }
         .Error { message } => {
@@ -738,13 +738,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.T
         Option.Some(build_catalog()?)
     } catch {
         mcp.Error { message, .. } => {
-            return brisk_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
+            return bloody_tools_mcp_stdio.fail_stderr("MCP error: ${message}", 1u8)
         }
     }
     let .Some(catalog) = move catalog_opt else {
         return 1u8
     }
-    let .Some(lp) = brisk_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
+    let .Some(lp) = bloody_tools_mcp_stdio.StdioLoop.start(SERVER_NAME, SERVER_VERSION, move catalog, []) else {
         return 1u8
     }
 

@@ -1,4 +1,4 @@
-// Test 3: Six concurrent writers (3 brisk-memory + 3 official server-memory 2.2.4),
+// Test 3: Six concurrent writers (3 bloody-tools-memory + 3 official server-memory 2.2.4),
 // 100 entity additions each on one shared JSONL file = 600 total additions.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,9 +12,9 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_MEMORY_BIN ?? "target/brisk-memory.exe");
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_MEMORY_BIN ?? "target/bloody-tools-memory.exe");
 const officialPath = ensureOfficialMemory224(argValue("--official") ?? process.env.OFFICIAL_MEMORY_JS);
-assert(fs.existsSync(binPath), `Missing brisk-memory binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-memory binary: ${binPath}`);
 
 function startServer(label, cmd, args, filePath) {
   const p = spawn(cmd, args, {
@@ -97,7 +97,7 @@ function startServer(label, cmd, args, filePath) {
   };
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-contention-"));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-contention-"));
 const sharedFile = path.join(tmpDir, "shared.jsonl");
 
 try {
@@ -152,7 +152,7 @@ try {
 
   console.log(`CONTENTION PASS: 6 writers (3 Blood + 3 Official) x ${PER_WRITER} = ${entities.length}/${expectedTotal} entities preserved, 0 leftovers, ${elapsedMs} ms`);
 
-  // Stress test: brisk-memory writer doing 200 sequential writes while 2 busy readers continuously read the same file
+  // Stress test: bloody-tools-memory writer doing 200 sequential writes while 2 busy readers continuously read the same file
   for (const readerKind of ["blood", "official"]) {
     const subDir = fs.mkdtempSync(path.join(tmpDir, `busy-${readerKind}-`));
     const stressFile = path.join(subDir, "stress.jsonl");
@@ -201,7 +201,7 @@ try {
     assert.equal(failedReads, 0, `Busy-reader stress (${readerKind} readers) had ${failedReads} failed reads`);
     assert.deepEqual(leftovers2, [], `Leftovers after busy-reader stress (${readerKind}): ${leftovers2.join(", ")}`);
     console.log(
-      `BUSY-READER STRESS PASS (brisk-memory writer + 2 ${readerKind} readers): failed writes ${failedWrites}/${WRITES} in ${sElapsed} ms, reads=${totalReads}, failed reads=${failedReads}`
+      `BUSY-READER STRESS PASS (bloody-tools-memory writer + 2 ${readerKind} readers): failed writes ${failedWrites}/${WRITES} in ${sElapsed} ms, reads=${totalReads}, failed reads=${failedReads}`
     );
   }
 } finally {

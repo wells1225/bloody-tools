@@ -104,14 +104,17 @@ impl Tool {
     pub fn example(&self) -> Value {
         let log = "examples/events.jsonl";
         match self.name {
-            "grep" => json!({"pattern":"timeout","path":log,"limit":5}),
-            "ls" | "du" => json!({"path":"examples"}),
+            "grep" => json!({"pattern":"timeout","path":log,"count":true}),
+            "ls" => json!({"path":"examples","depth":2}),
+            "du" => json!({"path":"examples"}),
             "find" => json!({"glob":"*.jsonl","path":"examples"}),
             "fuzzy" => json!({"query":"evts","path":"examples"}),
-            "read" => json!({"path":log,"start":2,"end":2}),
+            "read" => json!({"path":log,"tail":1}),
             "stat" | "count" | "hash" => json!({"path":log}),
             "diff" => json!({"left":log,"right":"examples/requests.jsonl"}),
-            "json" => json!({"path":"examples/mcp.json","pointer":"/mcpServers/brisk/args/0"}),
+            "json" => {
+                json!({"path":"examples/mcp.json","pointer":"/mcpServers/bloody-tools/args/0"})
+            }
             "jsonl" => json!({"path":log,"pointer":"/message","where":"/level","eq":"error"}),
             "edit" => json!({"path":log,"old":"queue timeout","new":"request timeout"}),
             "write" => json!({"path":"draft.txt","content":"First draft"}),
@@ -129,14 +132,32 @@ impl Tool {
         }
     }
 
+    pub fn compact_guide(&self) -> Value {
+        let fields: Vec<_> = self.fields.iter().map(|f| f.name).collect();
+        let mut guide = json!({"tool":self.name,"fields":fields,"example":self.example()});
+        if self.name == "jsonl" {
+            guide["count_example"] = json!({
+                "path":"examples/blood.jsonl","where":"/args/unique","equals_json":"true","count":true
+            });
+        }
+        guide
+    }
+
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|p| p.name == name)
     }
     pub fn validate(&self, args: &Args) -> Result<()> {
         for k in args.0.keys() {
             if self.field(k).is_none() {
+                let hint = match (self.name, k.as_str()) {
+                    ("find", "pattern") => ". Use glob for file names.",
+                    ("ls", "recursive") => ". Set depth to the number of levels to list.",
+                    ("hash", "algorithm") => ". Supply only path. The digest is always SHA-256.",
+                    ("count", "pattern") => ". Use grep with pattern and count=true.",
+                    _ => "",
+                };
                 return Err(Error::invalid(format!(
-                    "Unknown {} argument: {k:.80}",
+                    "Unknown {} argument: {k:.80}{hint}",
                     self.name
                 )));
             }
@@ -182,7 +203,7 @@ impl Tool {
         schema
     }
     pub fn usage(&self) -> String {
-        let mut s = format!("brisk {}", self.name);
+        let mut s = format!("bloody-tools {}", self.name);
         for f in self.fields.iter().take(self.positional) {
             s.push_str(&if f.required {
                 format!(" <{}>", f.name)
@@ -269,9 +290,9 @@ macro_rules! tool {
 pub(crate) static TOOLS: &[Tool] = &[
     tool!(
         "ls",
-        "List a directory, including subdirectories on request.",
+        "List one level of a folder by default. Set depth to include subdirectories.",
         ["dir", "tree", "get-childitem"],
-        "folder contents directory listing recursive subfolders hidden entries dotfiles",
+        "folder contents directory listing direct children directly inside shallow hidden entries dotfiles",
         Read,
         search::ls,
         1,
@@ -279,9 +300,9 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "find",
-        "Find files by glob in a workspace.",
+        "Find files recursively by name with glob, for example *.rs.",
         ["fd", "fdfind", "glob", "dir", "tree", "get-childitem"],
-        "locate filenames by extension wildcard pattern recursively matching paths",
+        "locate filenames search by name extension wildcard pattern recursively recursive anywhere below subfolders matching paths ending",
         Read,
         search::find,
         2,
@@ -317,7 +338,7 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "du",
-        "Sum visible file sizes and list the largest files. Use no_ignore to include generated files.",
+        "Sum visible file sizes under a directory and list the largest files. Use no_ignore to include generated files.",
         [],
         "disk usage folder size total space biggest files taking up storage",
         Read,
@@ -335,14 +356,14 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "grep",
-        "Search text with a literal or regex. Return path, line, byte column and text.",
+        "Search text by literal or regex. Get path, line, byte column and text, or set count=true to count matching lines.",
         ["rg", "ripgrep", "bgrep", "findstr", "select-string"],
-        "search files for text phrase string or function references in repository source code regular expression case insensitive context",
+        "search files for literal text containing phrase string function references regular expression matching lines prefix suffix begin starts ends ignoring case insensitive context before after surrounding nearby preceding following match",
         Read,
         search::grep,
         2,
         [
-            req("pattern", "Text to find"),
+            req("pattern", "Literal text unless regex=true"),
             ROOT,
             LABEL,
             REGEX,
@@ -356,8 +377,16 @@ pub(crate) static TOOLS: &[Tool] = &[
                 9007199254740991,
                 "Skip larger files. Default is no size filter"
             ),
-            num("context", 0, 8, "Show up to 8 lines on each side"),
-            COUNT,
+            num(
+                "context",
+                0,
+                8,
+                "Lines on each side, up to 256 bytes each. For context_clipped use read with start and end"
+            ),
+            flag(
+                "count",
+                "Count matching lines. Omit limit, skip and context"
+            ),
             LIMIT,
             SKIP,
             BYTES
@@ -365,9 +394,9 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "read",
-        "Read a UTF-8 line range or the end of a log.",
+        "Read UTF-8 text. Use tail=N for the last N lines or start and end for a line range.",
         ["cat", "head", "tail", "less", "get-content"],
-        "open file contents first last lines log output snippet line numbers",
+        "open file contents first middle last final lines log output snippet line numbers range through inclusive",
         Read,
         files::read,
         1,
@@ -375,22 +404,30 @@ pub(crate) static TOOLS: &[Tool] = &[
             PATH,
             num("start", 1, 1_000_000_000, "First line, counting from 1"),
             num("end", 1, 1_000_000_000, "Last line, inclusive"),
-            num("tail", 1, 10000, "Last 1 to 10000 lines"),
+            num(
+                "tail",
+                1,
+                10000,
+                "Last 1 to 10000 lines. Omit start, end, offset and numbers"
+            ),
             num(
                 "offset",
                 0,
                 9007199254740991,
-                "Start at a UTF-8 byte boundary"
+                "Start at a UTF-8 byte boundary. Omit start, end, tail and numbers"
             ),
-            flag("numbers", "Print line numbers in text mode"),
+            flag(
+                "numbers",
+                "Print line numbers in CLI text mode for line ranges only"
+            ),
             BYTES
         ]
     ),
     tool!(
         "stat",
-        "Show file type, size and modification time.",
+        "Show metadata for one path, including type, file size and modification time.",
         [],
-        "file metadata last modified changed timestamp date length read only attributes",
+        "file size big bytes metadata modified timestamp date length attributes last changed",
         Read,
         files::stat,
         1,
@@ -398,9 +435,9 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "count",
-        "Count bytes, words, and lines in a stream.",
+        "Count all lines, words and bytes in a file.",
         ["wc"],
-        "how many lines words bytes file length",
+        "total lines words bytes file length",
         Read,
         files::count,
         1,
@@ -410,7 +447,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "hash",
         "Compute the SHA-256 digest of a file.",
         ["sha256sum", "shasum", "get-filehash"],
-        "sha256 checksum file fingerprint integrity",
+        "verify sha256 checksum file fingerprint integrity",
         Read,
         files::hash,
         1,
@@ -418,9 +455,9 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "diff",
-        "Compare two workspace files as a unified diff.",
+        "Compare two files as a unified diff. Supply both left and right.",
         [],
-        "differences between files changes added removed lines patch",
+        "differences between files changes changed added removed replaced lines patch",
         Read,
         change::diff,
         2,
@@ -430,7 +467,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "json",
         "Read a JSON value, object keys or array length.",
         ["jq", "bjq"],
-        "inspect nested value property pointer list keys format pretty print JSON file",
+        "inspect nested value field property pointer list keys format pretty print JSON file",
         Read,
         data::json,
         2,
@@ -438,22 +475,25 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "jsonl",
-        "Filter a stream of JSON records and select fields.",
+        "Filter JSON lines with where and eq or equals_json. Use pointer to select a field from each match.",
         ["jq", "bjq", "ndjson"],
-        "query newline delimited JSON lines log events matching records filter rows by value",
+        "query parse ndjson newline delimited JSON lines events matching records filter rows by value boolean",
         Read,
         data::jsonl,
         2,
         [
             PATH,
             POINTER,
-            opt("where", "JSON Pointer to test"),
-            opt("eq", "String to match exactly"),
+            opt(
+                "where",
+                "Test if a JSON Pointer such as /level exists. For equality put eq or equals_json beside where"
+            ),
+            opt("eq", "Match this exact string at where"),
             opt(
                 "equals_json",
-                "JSON literal to match, for example 42, null or true"
+                "Match a JSON literal at where, for example 42, null or true, encoded as a string"
             ),
-            COUNT,
+            flag("count", "Count filtered rows. Omit pointer, skip and limit"),
             RAW,
             LIMIT,
             SKIP,
@@ -464,7 +504,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "edit",
         "Preview an exact text replacement. Apply with a matching digest.",
         [],
-        "find and replace string occurrences change existing text in place",
+        "find and replace string swap substitute instances occurrences change existing text in place",
         Change,
         change::edit,
         3,
@@ -498,7 +538,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "git",
         "Read status, history, or a patch in a trusted Git checkout.",
         [],
-        "repository version control working tree changes staged modifications recent commits log history",
+        "repository version control working tree changes staged uncommitted modifications recent commits log history",
         Git,
         git::run,
         2,
@@ -561,7 +601,7 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "yaml",
-        "Read up to 256 KiB of YAML as JSON. Select a document, value, keys or length with Blood brisk-yaml.",
+        "Read up to 256 KiB of YAML as JSON with Blood bloody-tools-yaml. Use pointer=\"/items\" to select a value. Add length=true to count its members.",
         ["yml", "yq"],
         "parse configuration settings nested value JSON pointer dotted path",
         Blood,
@@ -580,7 +620,7 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "markdown",
-        "List headings in a local Markdown file or read a section with its subsections. Blood brisk-markdown accepts up to 1 MiB.",
+        "Use action=section with heading for the text under a Markdown heading. The default outline lists titles only. Blood bloody-tools-markdown accepts up to 1 MiB.",
         ["md"],
         "local file heading outline section table of contents readme",
         Blood,
@@ -634,7 +674,7 @@ pub(crate) static TOOLS: &[Tool] = &[
         "sort",
         "Sort up to 1 MiB of lines with Blood bsort. Use byte order, numbers, human sizes or version order.",
         ["bsort"],
-        "order text lines alphabetical numeric reverse unique remove duplicates version numbers",
+        "order sorted sorting text lines alphabetical alphabetize ascending descending numeric numerical numerically reverse unique remove duplicates version numbers",
         Blood,
         crate::blood::sort,
         1,
@@ -658,9 +698,9 @@ pub(crate) static TOOLS: &[Tool] = &[
     ),
     tool!(
         "array",
-        "Transform a JSON array up to 256 KiB with Blood bjq. Sort, deduplicate, group or extract a field.",
+        "Transform a JSON array up to 256 KiB with Blood bjq. Use action=pluck with field to get values in input order. Other actions are sort, unique and group.",
         ["jq", "bjq"],
-        "group JSON objects by property pluck values remove duplicates unique items",
+        "group JSON objects by property pluck extract values remove duplicates unique items",
         Blood,
         crate::blood::array,
         2,
@@ -669,7 +709,7 @@ pub(crate) static TOOLS: &[Tool] = &[
             choice(
                 "action",
                 &["sort", "unique", "group", "pluck"],
-                "Default sort. Group and pluck require a field"
+                "Choose sort (default), unique, group or pluck. Group and pluck require a field"
             ),
             opt(
                 "field",
@@ -777,14 +817,14 @@ pub(crate) fn lookup(name: &str) -> Result<&'static Tool> {
             return Error::new(
                 "unknown_tool",
                 format!(
-                    "Unknown tool {name:.80}. Check help for {} and use Brisk arguments",
+                    "Unknown tool {name:.80}. Check help for {} and use Bloody Tools arguments",
                     related.join(" or ")
                 ),
             );
         }
         Error::new(
             "unknown_tool",
-            format!("Unknown tool {name:.80}. Run brisk help"),
+            format!("Unknown tool {name:.80}. Run bloody-tools help"),
         )
     })
 }

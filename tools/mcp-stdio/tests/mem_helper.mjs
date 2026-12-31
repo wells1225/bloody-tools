@@ -1,4 +1,4 @@
-// Shared process-tree private memory helper for Brisk tool benchmarks (Node.js).
+// Shared process-tree private memory helper for Bloody Tools tool benchmarks (Node.js).
 //
 // Guards against PID reuse by counting a child process only when its creation time is
 // greater than or equal to its parent's creation time. Excludes conhost.exe on Windows.

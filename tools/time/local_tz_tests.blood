@@ -2,7 +2,7 @@
 /// Derived directly from tzlocal/unix.py + tzlocal/utils.py (matching review-tests/zonepick.py),
 /// with the two intentional differences: unknown names are ignored and a nameless copied
 /// /etc/localtime falls back to UTC.
-namespace brisk_time
+namespace bloody_tools_time
 
 priv fn opt_link(name: Option<str>) -> Option<str> {
     match name {

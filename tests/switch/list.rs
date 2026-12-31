@@ -1,4 +1,4 @@
-//! Tests for what `brisk switch` lists.
+//! Tests for what `bloody-tools switch` lists.
 use crate::sandbox::Sandbox;
 use serde_json::{Value, json};
 use std::{env, fs};
@@ -128,7 +128,7 @@ fn explains_project_servers_saved_for_another_folder() {
     let user = place(&report, "Claude Code", "all projects");
     assert!(moved(user, "shared"));
     assert_eq!(report["places"].as_array().unwrap().len(), 1);
-    let hint = "brisk --root DIR switch";
+    let hint = "bloody-tools --root DIR switch";
     let text = String::from_utf8(sandbox.run(&["switch"], "").stdout).unwrap();
     assert!(text.contains(hint), "{text}");
     assert!(!text.contains("parent_only"));
@@ -163,7 +163,7 @@ fn explains_project_servers_saved_for_another_folder() {
     write_claude(
         &sandbox,
         &json!({"projects": {parent: {"mcpServers": {
-            "brisk-project": {"command": "brisk", "args": ["mcp"]}
+            "bloody-tools-project": {"command": "bloody-tools", "args": ["mcp"]}
         }}}}),
     );
     assert!(switch(&sandbox, &[])["warning"].is_null());
@@ -242,17 +242,17 @@ env_vars = ["HOME"]
     );
     let report = switch(&sandbox, &["--keep", "kept"]);
     let user = place(&report, "Claude Code", "all projects");
-    let web = "it is a web server, and Brisk runs programs on this computer only";
+    let web = "it is a web server, and Bloody Tools runs programs on this computer only";
     assert_eq!(stayed(user, "web").as_deref(), Some(web));
     assert_eq!(stayed(user, "webtype").as_deref(), Some(web));
     assert_eq!(stayed(user, "off").as_deref(), Some("it is turned off"));
     assert_eq!(
         stayed(user, "unknown").as_deref(),
-        Some("it uses the setting `timeout`, which Brisk cannot carry over")
+        Some("it uses the setting `timeout`, which Bloody Tools cannot carry over")
     );
     assert_eq!(
         stayed(user, "varvalue").as_deref(),
-        Some("it sets TOKEN, and its value uses a variable Brisk cannot fill in")
+        Some("it sets TOKEN, and its value uses a variable Bloody Tools cannot fill in")
     );
     assert_eq!(
         stayed(user, "numvalue").as_deref(),
@@ -268,7 +268,7 @@ env_vars = ["HOME"]
             Some("it sets Path, which every server would then get")
         );
     }
-    let browser = "it keeps a browser open, and Brisk closes idle servers";
+    let browser = "it keeps a browser open, and Bloody Tools closes idle servers";
     assert_eq!(stayed(user, "playwright").as_deref(), Some(browser));
     assert_eq!(stayed(user, "chromedev").as_deref(), Some(browser));
     assert_eq!(
@@ -282,7 +282,7 @@ env_vars = ["HOME"]
     );
     assert_eq!(
         stayed(codex, "badsetting").as_deref(),
-        Some("it uses the setting `enabled_tools`, which Brisk cannot carry over")
+        Some("it uses the setting `enabled_tools`, which Bloody Tools cannot carry over")
     );
     assert_eq!(
         stayed(codex, "sharedhome").as_deref(),
@@ -373,7 +373,7 @@ fn official_memory_is_listed_as_itself() {
     assert!(stayed(user, "memory").is_none(), "{user}");
 }
 
-fn project_brisk_blocks_user_place() {
+fn project_bloody_tools_blocks_user_place() {
     let sandbox = Sandbox::new();
     let root = sandbox.path("work");
     write_claude(
@@ -382,7 +382,7 @@ fn project_brisk_blocks_user_place() {
             "mcpServers": {"github": server()},
             "projects": {
                 root.to_str().unwrap(): {"mcpServers": {"local": server()}},
-                "C:\\elsewhere\\other-project": {"mcpServers": {"brisk": server()}}
+                "C:\\elsewhere\\other-project": {"mcpServers": {"bloody-tools": server()}}
             }
         }),
     );
@@ -405,7 +405,7 @@ fn settings_that_cannot_be_edited_exactly_block_the_place() {
     write_codex(
         &sandbox,
         &format!(
-            "mcp_servers.brisk.command = \"brisk\"\nmcp_servers.brisk.args = [\"mcp\"]\n\n[mcp_servers.docs]\ncommand = {}\n",
+            "mcp_servers.bloody-tools.command = \"bloody-tools\"\nmcp_servers.bloody-tools.args = [\"mcp\"]\n\n[mcp_servers.docs]\ncommand = {}\n",
             json!(exe_path())
         ),
     );
@@ -415,41 +415,45 @@ fn settings_that_cannot_be_edited_exactly_block_the_place() {
         .as_str()
         .unwrap_or_else(|| panic!("{codex}"));
     assert!(blocked.contains("cannot be edited exactly"), "{blocked}");
-    assert!(blocked.contains("brisk setup"), "{blocked}");
+    assert!(blocked.contains("bloody-tools setup"), "{blocked}");
     assert!(!moved(codex, "docs"), "{codex}");
 }
 
-fn an_entry_named_brisk_may_be_another_program() {
+fn an_entry_named_bloody_tools_may_be_another_program() {
     let sandbox = Sandbox::new();
     write_claude(
         &sandbox,
-        &json!({"mcpServers": {"brisk": {"command": exe_path()}, "github": server()}}),
+        &json!({"mcpServers": {"bloody-tools": {"command": exe_path()}, "github": server()}}),
     );
     let report = switch(&sandbox, &[]);
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(
-        user["blocked"], "its entry `brisk` runs another program",
+        user["blocked"], "its entry `bloody-tools` runs another program",
         "{user}"
     );
     assert!(!moved(user, "github"), "{user}");
 
     write_claude(
         &sandbox,
-        &json!({"mcpServers": {"brisk": {"command": "brisket", "args": ["mcp"]}, "github": server()}}),
+        &json!({"mcpServers": {"bloody-tools": {"command": "bloody-toolset", "args": ["mcp"]}, "github": server()}}),
     );
     let report = switch(&sandbox, &[]);
     let user = place(&report, "Claude Code", "all projects");
     assert_eq!(
-        user["blocked"], "its entry `brisk` runs another program",
+        user["blocked"], "its entry `bloody-tools` runs another program",
         "{user}"
     );
 
     write_claude(
         &sandbox,
-        &json!({"mcpServers": {"brisk": {"command": "brisk", "args": ["mcp"]}}}),
+        &json!({"mcpServers": {"bloody-tools": {"command": "bloody-tools", "args": ["mcp"]}}}),
     );
     let report = switch(&sandbox, &[]);
-    assert_eq!(report["places"], json!([]), "nothing but Brisk itself");
+    assert_eq!(
+        report["places"],
+        json!([]),
+        "nothing but Bloody Tools itself"
+    );
 }
 
 fn same_name_in_another_project_stays() {
@@ -477,27 +481,27 @@ fn same_name_in_another_project_stays() {
     );
 }
 
-fn a_brisk_that_is_turned_off_takes_no_servers() {
+fn a_bloody_tools_that_is_turned_off_takes_no_servers() {
     let sandbox = Sandbox::new();
     write_claude(
         &sandbox,
         &json!({
             "mcpServers": {"github": server()},
-            "projects": {"C:\\unrelated": {"disabledMcpServers": ["brisk"]}}
+            "projects": {"C:\\unrelated": {"disabledMcpServers": ["bloody-tools"]}}
         }),
     );
     write_codex(
         &sandbox,
         &format!(
-            "[mcp_servers.brisk]\ncommand = \"brisk\"\nargs = [\"mcp\"]\nenabled = false\n[mcp_servers.github]\ncommand = {}\n",
+            "[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\nargs = [\"mcp\"]\nenabled = false\n[mcp_servers.github]\ncommand = {}\n",
             json!(exe_path())
         ),
     );
     let report = switch(&sandbox, &[]);
     let user = place(&report, "Claude Code", "all projects");
-    assert_eq!(user["blocked"], "`brisk` is turned off in a project");
+    assert_eq!(user["blocked"], "`bloody-tools` is turned off in a project");
     let codex = place(&report, "Codex", "all projects");
-    assert_eq!(codex["blocked"], "its Brisk entry is turned off");
+    assert_eq!(codex["blocked"], "its Bloody Tools entry is turned off");
     for place in [user, codex] {
         assert!(!moved(place, "github"), "{place}");
     }
@@ -511,10 +515,10 @@ pub fn run() {
     only_one_client();
     piped_yes_changes_nothing();
     official_memory_is_listed_as_itself();
-    project_brisk_blocks_user_place();
+    project_bloody_tools_blocks_user_place();
     settings_that_cannot_be_edited_exactly_block_the_place();
-    an_entry_named_brisk_may_be_another_program();
-    a_brisk_that_is_turned_off_takes_no_servers();
+    an_entry_named_bloody_tools_may_be_another_program();
+    a_bloody_tools_that_is_turned_off_takes_no_servers();
     same_name_in_another_project_stays();
     foreign_catalog_or_root_blocks_place();
     unreadable_settings_block_only_that_client();
@@ -525,7 +529,7 @@ pub fn run() {
     project_path_through_link_matches_workspace();
     duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place();
     browser_server_command_and_package_flag_stay();
-    a_remote_type_in_a_brisk_entry_blocks_the_place();
+    a_remote_type_in_a_bloody_tools_entry_blocks_the_place();
 }
 
 fn foreign_catalog_or_root_blocks_place() {
@@ -533,7 +537,7 @@ fn foreign_catalog_or_root_blocks_place() {
     write_claude(
         &sandbox,
         &json!({"mcpServers": {
-            "brisk": {"command": exe_path(), "args": ["--catalog", "/elsewhere.json", "mcp"]},
+            "bloody-tools": {"command": exe_path(), "args": ["--catalog", "/elsewhere.json", "mcp"]},
             "github": server()
         }}),
     );
@@ -550,7 +554,7 @@ fn foreign_catalog_or_root_blocks_place() {
     write_claude(
         &sandbox,
         &json!({"mcpServers": {
-            "brisk": {"command": exe_path(), "args": ["--root", "/elsewhere", "mcp"]},
+            "bloody-tools": {"command": exe_path(), "args": ["--root", "/elsewhere", "mcp"]},
             "github": server()
         }}),
     );
@@ -564,7 +568,7 @@ fn foreign_catalog_or_root_blocks_place() {
         &sandbox,
         &format!(
             r#"
-[mcp_servers.brisk]
+[mcp_servers.bloody-tools]
 command = {}
 args = ["mcp"]
 default_tools_approval_mode = "never"
@@ -587,12 +591,12 @@ command = {}
     );
 }
 
-fn a_remote_type_in_a_brisk_entry_blocks_the_place() {
+fn a_remote_type_in_a_bloody_tools_entry_blocks_the_place() {
     let sandbox = Sandbox::new();
     write_claude(
         &sandbox,
         &json!({"mcpServers": {
-            "brisk": {"type": "http", "command": exe_path(), "args": ["mcp"]},
+            "bloody-tools": {"type": "http", "command": exe_path(), "args": ["mcp"]},
             "github": server()
         }}),
     );
@@ -617,7 +621,7 @@ fn unreadable_settings_block_only_that_client() {
         .as_str()
         .unwrap_or_else(|| panic!("{codex}"));
     assert!(blocked.contains("Codex stays as it is"), "{blocked}");
-    assert!(blocked.contains("brisk setup"), "{blocked}");
+    assert!(blocked.contains("bloody-tools setup"), "{blocked}");
     let user = place(&report, "Claude Code", "all projects");
     assert!(moved(user, "github"), "{user}");
 
@@ -632,7 +636,7 @@ fn unreadable_settings_block_only_that_client() {
     let user = place(&report, "Claude Code", "all projects");
     let blocked = user["blocked"].as_str().unwrap_or_else(|| panic!("{user}"));
     assert!(blocked.contains("Claude Code stays as it is"), "{blocked}");
-    assert!(blocked.contains("brisk setup"), "{blocked}");
+    assert!(blocked.contains("bloody-tools setup"), "{blocked}");
     let codex = place(&report, "Codex", "all projects");
     assert!(moved(codex, "codexone"), "{codex}");
 }
@@ -656,7 +660,7 @@ fn unsafe_file_blocks_only_that_client() {
         .as_str()
         .unwrap_or_else(|| panic!("{codex}"));
     assert!(blocked.contains("read-only"), "{blocked}");
-    assert!(blocked.contains("brisk setup"), "{blocked}");
+    assert!(blocked.contains("bloody-tools setup"), "{blocked}");
     let user = place(&report, "Claude Code", "all projects");
     assert!(moved(user, "github"), "{user}");
 
@@ -678,7 +682,7 @@ fn unsafe_file_blocks_only_that_client() {
         let blocked = codex["blocked"]
             .as_str()
             .unwrap_or_else(|| panic!("{codex}"));
-        assert!(blocked.contains("brisk setup"), "{blocked}");
+        assert!(blocked.contains("bloody-tools setup"), "{blocked}");
         let user = place(&report, "Claude Code", "all projects");
         assert!(moved(user, "github"), "{user}");
     }
@@ -696,7 +700,7 @@ fn not_available_to_agents() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","method":"tools/list","id":2}
 {"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"switch","arguments":{}}}
-{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"brisk_run","arguments":{"tool":"switch"}}}
+{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"bloody_tools_run","arguments":{"tool":"switch"}}}
 "#;
     let out = sandbox.run(&["mcp", "--full"], input);
     let rows: Vec<Value> = String::from_utf8(out.stdout)
@@ -714,7 +718,7 @@ fn not_available_to_agents() {
 fn keep_with_an_unknown_name_is_an_error() {
     let sandbox = Sandbox::new();
     write_claude(&sandbox, &json!({"mcpServers": {"my server": server()}}));
-    // Brisk's own short name is not the name in the settings.
+    // Bloody Tools' own short name is not the name in the settings.
     switch_error(&sandbox, &["--keep", "my-server"]);
     let error = switch_error(&sandbox, &["--keep", "missing"]);
     let message = error["error"]["message"].as_str().unwrap();
@@ -796,7 +800,7 @@ fn duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place() {
     write_claude(
         &sandbox,
         &json!({"mcpServers": {
-            "brisk": {
+            "bloody-tools": {
                 "command": exe_path(),
                 "args": ["--catalog", "/foreign.json", "--catalog", own.to_str().unwrap(), "mcp"]
             },
@@ -811,7 +815,7 @@ fn duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place() {
     write_claude(
         &sandbox,
         &json!({"mcpServers": {
-            "brisk": {"command": "brisk", "args": []},
+            "bloody-tools": {"command": "bloody-tools", "args": []},
             "github": server()
         }}),
     );
@@ -823,7 +827,7 @@ fn duplicate_catalog_or_missing_mcp_or_remote_env_blocks_place() {
     write_codex(
         &sandbox,
         &format!(
-            "[mcp_servers.brisk]\ncommand = \"brisk\"\nargs = [\"mcp\"]\nenv_vars = [{{ name = \"TOKEN\", source = \"remote\" }}]\n[mcp_servers.github]\ncommand = {}\n",
+            "[mcp_servers.bloody-tools]\ncommand = \"bloody-tools\"\nargs = [\"mcp\"]\nenv_vars = [{{ name = \"TOKEN\", source = \"remote\" }}]\n[mcp_servers.github]\ncommand = {}\n",
             json!(exe_path())
         ),
     );
@@ -857,7 +861,7 @@ fn browser_server_command_and_package_flag_stay() {
     );
     let report = switch(&sandbox, &[]);
     let user = place(&report, "Claude Code", "all projects");
-    let browser = "it keeps a browser open, and Brisk closes idle servers";
+    let browser = "it keeps a browser open, and Bloody Tools closes idle servers";
     assert_eq!(stayed(user, "devtools").as_deref(), Some(browser));
     assert_eq!(stayed(user, "pw").as_deref(), Some(browser));
 }

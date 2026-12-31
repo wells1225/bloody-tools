@@ -1,5 +1,5 @@
 Package {
-    name: "brisk_mcp_stdio"
+    name: "bloody_tools_mcp_stdio"
     version: "0.1.0"
     caps: [.Stdio, .Clock, .Process, .Scheduler]
     deps: [

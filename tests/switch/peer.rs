@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Write};
 
-/// Records an event in the folder where Brisk started the server.
+/// Records an event in the folder where Bloody Tools started the server.
 pub fn event(text: &str) {
     std::fs::OpenOptions::new()
         .create(true)

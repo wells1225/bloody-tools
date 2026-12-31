@@ -193,7 +193,7 @@ fn entry_env(entry: &Value) -> Vec<(String, String)> {
 }
 
 fn codex_entry(doc: &toml::Value) -> (String, Vec<String>, Vec<(String, String)>) {
-    let entry = &doc["mcp_servers"]["brisk"];
+    let entry = &doc["mcp_servers"]["bloody-tools"];
     let command = entry["command"].as_str().unwrap().to_owned();
     let args = entry["args"]
         .as_array()
@@ -256,7 +256,7 @@ fn one_yes_moves_and_undo_restores_bytes() {
     assert_eq!(moved_names(user), vec!["github".to_owned()], "{user}");
     assert_eq!(
         stayed(user, "web").as_deref(),
-        Some("it is a web server, and Brisk runs programs on this computer only"),
+        Some("it is a web server, and Bloody Tools runs programs on this computer only"),
         "{user}"
     );
     let project = place(&report, "Claude Code", "this project");
@@ -271,7 +271,7 @@ fn one_yes_moves_and_undo_restores_bytes() {
     let after = claude(&sandbox);
     assert_eq!(
         keys(after["mcpServers"].as_object().unwrap()),
-        vec!["brisk", "web"]
+        vec!["bloody-tools", "web"]
     );
     assert_eq!(
         keys(
@@ -279,7 +279,7 @@ fn one_yes_moves_and_undo_restores_bytes() {
                 .as_object()
                 .unwrap()
         ),
-        vec!["brisk-project"]
+        vec!["bloody-tools-project"]
     );
     let after_codex = codex(&sandbox);
     assert_eq!(
@@ -289,12 +289,12 @@ fn one_yes_moves_and_undo_restores_bytes() {
             .keys()
             .cloned()
             .collect::<Vec<_>>(),
-        vec!["brisk"]
+        vec!["bloody-tools"]
     );
 
-    let user_entry = after["mcpServers"]["brisk"].clone();
+    let user_entry = after["mcpServers"]["bloody-tools"].clone();
     let project_entry =
-        after["projects"][root.to_str().unwrap()]["mcpServers"]["brisk-project"].clone();
+        after["projects"][root.to_str().unwrap()]["mcpServers"]["bloody-tools-project"].clone();
     call_entry(
         user_entry["command"].as_str().unwrap(),
         &entry_args(&user_entry),
@@ -373,7 +373,7 @@ pub fn run() {
     one_client_fails_the_other_is_put_back();
     a_later_server_joins();
     a_server_whose_program_is_in_the_workspace_stays();
-    servers_in_one_brisk_get_only_their_own_key();
+    servers_in_one_bloody_tools_get_only_their_own_key();
     codex_keeps_an_earlier_key_out_of_env_vars();
     a_new_key_does_not_replace_one_from_the_shell();
     a_codex_hook_pattern_keeps_the_server();
@@ -409,7 +409,7 @@ fn partial_codex_switch_preserves_root_settings_after_dotted_keys() {
         assert!(stayed(row, "b").is_some(), "{row}");
         let settings = codex(&sandbox);
         assert_eq!(settings["model"].as_str(), Some("gpt-5"));
-        assert!(settings["mcp_servers"]["brisk"]["command"].is_str());
+        assert!(settings["mcp_servers"]["bloody-tools"]["command"].is_str());
         let path = sandbox.path("codex/config.toml");
         assert!(fs::read_to_string(&path).unwrap().starts_with(&kept));
         let undo = sandbox.run(&["switch", "--undo", "--json"], "");
@@ -468,7 +468,10 @@ fn rule_keeps_server(label: &str, rules: Value, reason: &str, other_moves: bool)
             "{label}: {report}"
         );
         assert!(after["mcpServers"]["other"].is_null(), "{label}: {after}");
-        assert!(after["mcpServers"]["brisk"].is_object(), "{label}: {after}");
+        assert!(
+            after["mcpServers"]["bloody-tools"].is_object(),
+            "{label}: {after}"
+        );
     } else {
         assert!(
             !moved_names(user).contains(&"other".to_owned()),
@@ -501,8 +504,8 @@ fn a_deny_rule_for_one_tool_keeps_the_server() {
         true,
     );
     rule_keeps_server(
-        "allow brisk",
-        json!({"permissions": {"allow": ["mcp__brisk"]}}),
+        "allow bloody-tools",
+        json!({"permissions": {"allow": ["mcp__bloody-tools"]}}),
         "allow rule",
         false,
     );
@@ -513,8 +516,8 @@ fn a_deny_rule_for_one_tool_keeps_the_server() {
         true,
     );
     rule_keeps_server(
-        "allow brisk specifier",
-        json!({"permissions": {"allow": ["mcp__brisk__*(*)"]}}),
+        "allow bloody-tools specifier",
+        json!({"permissions": {"allow": ["mcp__bloody-tools__*(*)"]}}),
         "allow rule",
         false,
     );
@@ -523,7 +526,7 @@ fn a_deny_rule_for_one_tool_keeps_the_server() {
 fn markdown_hooks_are_checked_before_moving_a_server() {
     for (file, pattern, moves) in [
         ("agents/deploy.md", "mcp__.*", true),
-        ("commands/run.md", "mcp__(?!brisk).*", false),
+        ("commands/run.md", "mcp__(?!bloody-tools).*", false),
         ("skills/review/SKILL.md", r"mcp__git\\w+__.*", false),
     ] {
         let sandbox = Sandbox::new();
@@ -575,7 +578,7 @@ fn unrelated_agent_tools_allow_both_servers_to_move() {
         assert_eq!(moved, ["files", "github"], "{line}: {user}");
         assert_eq!(
             keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
-            ["brisk"],
+            ["bloody-tools"],
             "{line}"
         );
     }
@@ -601,7 +604,7 @@ fn an_allow_rule_is_reported() {
     );
     let after = claude(&sandbox);
     assert!(after["mcpServers"]["github"].is_null(), "{after}");
-    assert!(after["mcpServers"]["brisk"].is_object(), "{after}");
+    assert!(after["mcpServers"]["bloody-tools"].is_object(), "{after}");
 }
 
 fn settings_that_change_while_servers_start() {
@@ -620,7 +623,7 @@ fn settings_that_change_while_servers_start() {
     assert_eq!(after["numStartups"], 2, "{after}");
     assert_eq!(
         keys(after["mcpServers"].as_object().unwrap()),
-        vec!["brisk"]
+        vec!["bloody-tools"]
     );
 
     let sandbox = Sandbox::new();
@@ -637,7 +640,7 @@ fn settings_that_change_while_servers_start() {
         after["mcpServers"]["github"]["env"]["TOUCH"], "1",
         "{after}"
     );
-    assert!(after["mcpServers"]["brisk"].is_null(), "{after}");
+    assert!(after["mcpServers"]["bloody-tools"].is_null(), "{after}");
     if let Ok(entries) = fs::read_dir(sandbox.out()) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
@@ -674,7 +677,10 @@ fn one_client_fails_the_other_is_put_back() {
         toml::Value::Boolean(true),
         "{codex:?}"
     );
-    assert!(codex["mcp_servers"].get("brisk").is_none(), "{codex:?}");
+    assert!(
+        codex["mcp_servers"].get("bloody-tools").is_none(),
+        "{codex:?}"
+    );
     if let Ok(entries) = fs::read_dir(sandbox.out()) {
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
@@ -699,7 +705,7 @@ fn a_later_server_joins() {
     let mut settings = claude(&sandbox);
     assert_eq!(
         keys(settings["mcpServers"].as_object().unwrap()),
-        vec!["brisk"]
+        vec!["bloody-tools"]
     );
     settings["mcpServers"]["linear"] = peer("linear", &[]);
     write_claude(&sandbox, &settings);
@@ -721,7 +727,7 @@ fn a_later_server_joins() {
     assert!(catalog["servers"]["linear"].is_object(), "{catalog}");
     assert_eq!(
         keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
-        vec!["brisk"]
+        vec!["bloody-tools"]
     );
 
     let one = sandbox.run(&["switch", "--undo", "--json"], "");
@@ -734,7 +740,7 @@ fn a_later_server_joins() {
     );
     assert_eq!(
         keys(claude(&sandbox)["mcpServers"].as_object().unwrap()),
-        vec!["brisk", "linear"]
+        vec!["bloody-tools", "linear"]
     );
 
     let two = sandbox.run(&["switch", "--undo", "--json"], "");
@@ -744,7 +750,7 @@ fn a_later_server_joins() {
     let after = claude(&sandbox);
     assert!(after["mcpServers"]["github"].is_object(), "{after}");
     assert!(after["mcpServers"]["linear"].is_object(), "{after}");
-    assert!(after["mcpServers"]["brisk"].is_null(), "{after}");
+    assert!(after["mcpServers"]["bloody-tools"].is_null(), "{after}");
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -787,7 +793,7 @@ fn a_server_whose_program_is_in_the_workspace_stays() {
     assert!(after["mcpServers"]["outside"].is_null(), "{after}");
 }
 
-fn servers_in_one_brisk_get_only_their_own_key() {
+fn servers_in_one_bloody_tools_get_only_their_own_key() {
     let sandbox = Sandbox::new();
     let mut servers = serde_json::Map::new();
     for name in ["a", "b"] {
@@ -800,7 +806,7 @@ fn servers_in_one_brisk_get_only_their_own_key() {
     let (out, report) = switch_yes(&sandbox, &[]);
     assert_eq!(out.status.code(), Some(0), "{report}");
     fs::remove_file(sandbox.path("work/events")).unwrap();
-    let entry = claude(&sandbox)["mcpServers"]["brisk"].clone();
+    let entry = claude(&sandbox)["mcpServers"]["bloody-tools"].clone();
     call_entry(
         entry["command"].as_str().unwrap(),
         &entry_args(&entry),
@@ -846,7 +852,7 @@ fn codex_keeps_an_earlier_key_out_of_env_vars() {
 
     let path = sandbox.path("codex/config.toml");
     let mut settings: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
-    settings["mcp_servers"]["brisk"]
+    settings["mcp_servers"]["bloody-tools"]
         .as_table_mut()
         .unwrap()
         .remove("env_vars")
@@ -861,11 +867,11 @@ fn codex_keeps_an_earlier_key_out_of_env_vars() {
     assert_eq!(moved_names(row), ["free"], "{row}");
     assert_eq!(
         stayed(row, "new").as_deref(),
-        Some("adding DEMO_API_KEY to Brisk could change what another server receives")
+        Some("adding DEMO_API_KEY to Bloody Tools could change what another server receives")
     );
     let servers = &codex(&sandbox)["mcp_servers"];
     assert_eq!(servers["new"]["env_vars"][0].as_str(), Some("DEMO_API_KEY"));
-    assert!(servers["brisk"].get("env_vars").is_none());
+    assert!(servers["bloody-tools"].get("env_vars").is_none());
 }
 
 /// Setup prints an entry without the key when the key is only set in the shell.
@@ -882,7 +888,10 @@ fn a_new_key_does_not_replace_one_from_the_shell() {
     assert_eq!(report["changed"], true, "{report}");
     let mut settings = claude(&sandbox);
     let servers = settings["mcpServers"].as_object_mut().unwrap();
-    servers["brisk"].as_object_mut().unwrap().remove("env");
+    servers["bloody-tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("env");
     let new = with_key("new", "DEMO_API_KEY", "SENTINEL-new");
     servers.insert("new".into(), new);
     let free = with_key("free", "FREE_KEY", "SENTINEL-free");
@@ -895,11 +904,11 @@ fn a_new_key_does_not_replace_one_from_the_shell() {
     assert_eq!(moved_names(user), ["free"], "{user}");
     assert_eq!(
         stayed(user, "new").as_deref(),
-        Some("adding DEMO_API_KEY to Brisk could change what another server receives")
+        Some("adding DEMO_API_KEY to Bloody Tools could change what another server receives")
     );
     let after = claude(&sandbox);
     assert_eq!(after["mcpServers"]["new"], settings["mcpServers"]["new"]);
-    assert!(after["mcpServers"]["brisk"]["env"]["DEMO_API_KEY"].is_null());
+    assert!(after["mcpServers"]["bloody-tools"]["env"]["DEMO_API_KEY"].is_null());
 }
 
 fn a_codex_hook_pattern_keeps_the_server() {
@@ -927,16 +936,16 @@ fn undo_reports_uneditable_dotted_keys() {
     write_codex(
         &sandbox,
         &format!(
-            "[mcp_servers.brisk]\ncommand = 'brisk'\nargs = ['mcp']\n\
+            "[mcp_servers.bloody-tools]\ncommand = 'bloody-tools'\nargs = ['mcp']\n\
              [mcp_servers.docs]\ncommand = {}\nargs = ['--peer', 'docs']\n",
             json!(peer_exe())
         ),
     );
     let (_, report) = switch_yes(&sandbox, &[]);
     assert_eq!(report["changed"], true, "{report}");
-    let entry = &codex(&sandbox)["mcp_servers"]["brisk"];
+    let entry = &codex(&sandbox)["mcp_servers"]["bloody-tools"];
     let dotted = format!(
-        "mcp_servers.brisk.command = {}\nmcp_servers.brisk.args = {}\n",
+        "mcp_servers.bloody-tools.command = {}\nmcp_servers.bloody-tools.args = {}\n",
         json!(entry["command"]),
         json!(entry["args"])
     );
@@ -949,7 +958,9 @@ fn undo_reports_uneditable_dotted_keys() {
         assert_eq!(undo.status.code(), Some(2), "{undo:?}");
         let text = String::from_utf8_lossy(&undo.stdout);
         assert!(
-            text.contains(&format!("Brisk could not edit the settings because {why}.")),
+            text.contains(&format!(
+                "Bloody Tools could not edit the settings because {why}."
+            )),
             "{text}"
         );
         assert!(!text.contains("Your settings changed"), "{text}");
@@ -993,7 +1004,9 @@ fn undo_reports_malformed_claude_project() {
         assert_eq!(undo.status.code(), Some(2), "{undo:?}");
         let text = String::from_utf8_lossy(&undo.stdout);
         assert!(
-            text.contains(&format!("Brisk could not edit the settings because {why}.")),
+            text.contains(&format!(
+                "Bloody Tools could not edit the settings because {why}."
+            )),
             "{text}"
         );
         assert!(!text.contains("Your settings changed"), "{text}");
@@ -1132,7 +1145,7 @@ fn plain_text_says_what_to_do_next() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     for part in [
-        "Moved into Brisk\n  github\n",
+        "Moved into Bloody Tools\n  github\n",
         "\nRestart Claude Code.\nTo undo, run\n",
         " switch --undo\n",
         "It contains keys. Delete it when you no longer need to undo.",
@@ -1310,7 +1323,7 @@ fn help_points_to_switch() {
     let top = sandbox.run(&["--help"], "");
     assert!(top.status.success(), "{top:?}");
     let text = String::from_utf8(top.stdout).unwrap();
-    assert!(text.contains("brisk setup"), "{text}");
+    assert!(text.contains("bloody-tools setup"), "{text}");
     assert!(text.contains("switch"), "{text}");
     for args in [&["switch", "--help"][..], &["help", "switch"][..]] {
         let output = sandbox.run(args, "");
@@ -1322,7 +1335,7 @@ fn help_points_to_switch() {
             "--yes",
             "--json",
             "--undo",
-            "brisk switch",
+            "bloody-tools switch",
         ] {
             assert!(text.contains(word), "{args:?}: {text}");
         }

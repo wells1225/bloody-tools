@@ -1,4 +1,4 @@
-Brisk third-party notices
+Bloody Tools third-party notices
 These notices cover Rust dependencies for Windows x64, Linux x86-64 and macOS arm64.
 Some dependencies apply to only one target. The macOS build uses macOS system libraries.
 The Rust standard library notices are in licenses/rust-std.html.gz.

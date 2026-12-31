@@ -1,4 +1,4 @@
-"""Brisk-git own-rules tests:
+"""bloody-tools-git own-rules tests:
 1. --repository / -r that cannot be honored refused at start (exit 1, single error line, never starts).
 2. No credential in git's message (partial clone failing lazy fetch with made-up token).
 3. Output over 10 MiB capture limit fails cleanly (never returns a cut diff/blob).
@@ -27,7 +27,7 @@ from mcp_client import (
     extract_tool_outcome,
     git_run,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
 )
 
 
@@ -42,7 +42,7 @@ def make_repo(td: Path, name: str, env: dict[str, str]) -> Path:
     return r
 
 
-def test_repository_flag_refused(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_repository_flag_refused(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_flag", env)
     missing = td / "repo_flag_missing"
     cases = [
@@ -56,7 +56,7 @@ def test_repository_flag_refused(brisk_bin: Path, td: Path, env: dict[str, str])
     ]
     for argv in cases:
         res = subprocess.run(
-            [str(brisk_bin), *argv],
+            [str(bloody_tools_bin), *argv],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -69,7 +69,7 @@ def test_repository_flag_refused(brisk_bin: Path, td: Path, env: dict[str, str])
         assert_no_host_privacy_leak(err, td, f"flag:{argv}")
 
 
-def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_no_git_stderr_leak_partial_clone(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     # Build an upstream bare repo with a commit holding a blob
     up_src = make_repo(td, "partial_src", env)
     (up_src / "secret_target.txt").write_bytes(b"lazy blob content\n")
@@ -99,8 +99,8 @@ def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[s
     raw_fail = git_run(["cat-file", "blob", blob_sha], pc, env, check=False)
     assert raw_fail.returncode != 0, "Expected partial clone lazy fetch to fail"
 
-    # Now call brisk-git `git_show` on the unfetched blob: git's message is shown, without the token.
-    c = McpStdioClient([str(brisk_bin)], env)
+    # Now call bloody-tools-git `git_show` on the unfetched blob: git's message is shown, without the token.
+    c = McpStdioClient([str(bloody_tools_bin)], env)
     try:
         c.initialize()
         resp = c.call_tool("git_show", {"repo_path": str(pc), "revision": blob_sha})
@@ -129,7 +129,7 @@ def test_no_git_stderr_leak_partial_clone(brisk_bin: Path, td: Path, env: dict[s
         assert rc == 0 and err == b"", f"partial_clone server exit={rc} err={err!r}"
 
 
-def test_capture_limit_exceeded(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_capture_limit_exceeded(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_huge", env)
     # Write > 10.5 MiB text file (capture limit is 10 MiB = 10,485,760 bytes)
     big_chunk = (b"0123456789abcdef" * 4 + b"\n")  # 65 bytes
@@ -141,7 +141,7 @@ def test_capture_limit_exceeded(brisk_bin: Path, td: Path, env: dict[str, str]) 
     # Modify huge file so unstaged diff also exceeds 10 MiB
     (repo / "big.txt").write_bytes(b"X" + big_data[1:])
 
-    c = McpStdioClient([str(brisk_bin)], env)
+    c = McpStdioClient([str(bloody_tools_bin)], env)
     try:
         c.initialize()
         for label, tool, args in [
@@ -158,14 +158,14 @@ def test_capture_limit_exceeded(brisk_bin: Path, td: Path, env: dict[str, str]) 
         assert rc == 0 and err == b"", f"huge server exit={rc} err={err!r}"
 
 
-def test_missing_git_on_path(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_missing_git_on_path(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_nogit", env)
     empty_dir = td / "empty_path"
     empty_dir.mkdir()
     no_git_env = dict(env)
     no_git_env["PATH"] = str(empty_dir)
 
-    c = McpStdioClient([str(brisk_bin)], no_git_env)
+    c = McpStdioClient([str(bloody_tools_bin)], no_git_env)
     try:
         c.initialize()
         resp = c.call_tool("git_status", {"repo_path": str(repo)})
@@ -181,7 +181,7 @@ def test_missing_git_on_path(brisk_bin: Path, td: Path, env: dict[str, str]) -> 
         assert rc == 0 and err == b"", f"missing_git server exit={rc} err={err!r}"
 
 
-def test_child_never_reads_stdin_and_eof_during_inflight(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_child_never_reads_stdin_and_eof_during_inflight(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_slow", env)
     # Create a slow core.fsmonitor hook that tries to read ALL of its own stdin AND sleeps 0.4s
     marker = td / "fsmonitor_stdin.txt"
@@ -199,7 +199,7 @@ def test_child_never_reads_stdin_and_eof_during_inflight(brisk_bin: Path, td: Pa
     git_run(["config", "core.fsmonitor", hook_cmd], repo, env)
 
     # Part A: pipeline 3 calls while slow git_status runs; child must NOT eat parent MCP stdin
-    c = McpStdioClient([str(brisk_bin)], env)
+    c = McpStdioClient([str(bloody_tools_bin)], env)
     try:
         c.initialize()
         c.send({"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "git_status", "arguments": {"repo_path": str(repo)}}})
@@ -219,7 +219,7 @@ def test_child_never_reads_stdin_and_eof_during_inflight(brisk_bin: Path, td: Pa
         assert rc == 0 and err == b"", f"pipeline server exit={rc} err={err!r}"
 
     # Part B: close stdin IMMEDIATELY after sending slow git_status; must finish call, reply, then exit 0
-    c2 = McpStdioClient([str(brisk_bin)], env)
+    c2 = McpStdioClient([str(bloody_tools_bin)], env)
     try:
         c2.initialize()
         c2.send({"jsonrpc": "2.0", "id": 201, "method": "tools/call", "params": {"name": "git_status", "arguments": {"repo_path": str(repo)}}})
@@ -235,9 +235,9 @@ def test_child_never_reads_stdin_and_eof_during_inflight(brisk_bin: Path, td: Pa
         c2.close()
 
 
-def test_closed_stdout_exits_zero(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_closed_stdout_exits_zero(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     proc = subprocess.Popen(
-        [str(brisk_bin)],
+        [str(bloody_tools_bin)],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -266,10 +266,10 @@ def test_closed_stdout_exits_zero(brisk_bin: Path, td: Path, env: dict[str, str]
             proc.wait(timeout=5)
 
 
-def test_3000_calls_unread_stderr(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_3000_calls_unread_stderr(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_3k", env)
     # Keep stderr genuinely unread for the entire run (no background drainer).
-    c = McpStdioClient([str(brisk_bin)], env, drain_stderr=False)
+    c = McpStdioClient([str(bloody_tools_bin)], env, drain_stderr=False)
     try:
         c.initialize()
         # 50 real git calls + 2,950 fast guarded/validation tool calls = 3,000 total calls with stderr NEVER read
@@ -288,8 +288,8 @@ def test_3000_calls_unread_stderr(brisk_bin: Path, td: Path, env: dict[str, str]
         assert err == b"", f"Expected 0 bytes on stderr after 3,000 calls, got {len(err)} bytes: {err[:200]!r}"
 
 
-def test_client_drains_large_stderr(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
-    del brisk_bin, td
+def test_client_drains_large_stderr(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
+    del bloody_tools_bin, td
     # Child writes > 1 MiB to stderr before answering, then exits after stdin closes.
     child_code = (
         "import sys, json\n"
@@ -329,7 +329,7 @@ def test_client_drains_large_stderr(brisk_bin: Path, td: Path, env: dict[str, st
         c2.close()
 
 
-def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) -> None:
+def test_git_config_count_env(bloody_tools_bin: Path, td: Path, env: dict[str, str]) -> None:
     repo = make_repo(td, "repo_cfgcnt", env)
     (repo / "untracked.txt").write_bytes(b"hi\n")
 
@@ -338,7 +338,7 @@ def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) ->
     env_valid["GIT_CONFIG_COUNT"] = "1"
     env_valid["GIT_CONFIG_KEY_0"] = "status.short"
     env_valid["GIT_CONFIG_VALUE_0"] = "true"
-    c1 = McpStdioClient([str(brisk_bin)], env_valid)
+    c1 = McpStdioClient([str(bloody_tools_bin)], env_valid)
     try:
         c1.initialize()
         resp = c1.call_tool("git_status", {"repo_path": str(repo)})
@@ -351,7 +351,7 @@ def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) ->
     # 2. Non-numeric GIT_CONFIG_COUNT returns clean tool error and keeps server alive
     env_bad = dict(env)
     env_bad["GIT_CONFIG_COUNT"] = "not-a-number"
-    c2 = McpStdioClient([str(brisk_bin)], env_bad)
+    c2 = McpStdioClient([str(bloody_tools_bin)], env_bad)
     try:
         c2.initialize()
         resp = c2.call_tool("git_status", {"repo_path": str(repo)})
@@ -366,8 +366,8 @@ def test_git_config_count_env(brisk_bin: Path, td: Path, env: dict[str, str]) ->
 
 def main() -> int:
     t0 = time.monotonic()
-    brisk_bin = resolve_brisk_git()
-    with tempfile.TemporaryDirectory(prefix="brisk_git_rules_") as tmp:
+    bloody_tools_bin = resolve_bloody_tools_git()
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_git_rules_") as tmp:
         td = Path(tmp)
         env = make_isolated_env(td)
         tests = [
@@ -383,7 +383,7 @@ def main() -> int:
         ]
         for name, fn in tests:
             ts = time.monotonic()
-            fn(brisk_bin, td, env)
+            fn(bloody_tools_bin, td, env)
             print(f"RULES PASS {name} ({time.monotonic() - ts:.2f}s)")
     print(f"RULES summary: passed={len(tests)}/{len(tests)} elapsed={time.monotonic() - t0:.1f}s")
     return 0

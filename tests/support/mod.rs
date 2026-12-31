@@ -7,8 +7,10 @@ use std::{
 };
 
 pub fn bin() -> PathBuf {
-    env::var_os("BRISK_TEST_BIN")
-        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_brisk")), PathBuf::from)
+    env::var_os("BLOODY_TOOLS_TEST_BIN").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_bloody-tools")),
+        PathBuf::from,
+    )
 }
 
 pub struct Fixture(pub tempfile::TempDir);
@@ -22,9 +24,13 @@ impl Fixture {
         fs::write(p, contents).unwrap();
     }
     pub fn run(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(bin())
-            .current_dir(self.0.path())
-            .args(args)
+        Self::run_command(
+            Command::new(bin()).current_dir(self.0.path()).args(args),
+            input,
+        )
+    }
+    pub fn run_command(command: &mut Command, input: &[u8]) -> Output {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

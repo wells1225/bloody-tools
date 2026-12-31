@@ -2,7 +2,7 @@
 /// Compares the fast zero-allocation-per-field `field_matches_lower_query` against the
 /// reference `unicode_lower(field).contains(unicode_lower(query))` on every trap case and
 /// on 4,000 deterministic pseudo-random (field, query) pairs.
-namespace brisk_memory
+namespace bloody_tools_memory
 
 priv fn old_matches(field: str, query: str) -> bool {
     unicode_lower(field).contains(unicode_lower(query))

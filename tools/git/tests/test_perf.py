@@ -1,7 +1,7 @@
 """Speed and whole-process-tree memory benchmark (ready, idle, small and 5,000-file repos).
 
 Run ALONE (no other heavy build or test work running).
-Companion script `test_perf_load.py` measures 1,000 real calls (brisk-git) and 200 real calls
+Companion script `test_perf_load.py` measures 1,000 real calls (bloody-tools-git) and 200 real calls
 (official) across all 8 tools with memory and handle/open-FD counts before and after.
 """
 
@@ -23,7 +23,7 @@ from mcp_client import (
     extract_tool_outcome,
     git_run,
     make_isolated_env,
-    resolve_brisk_git,
+    resolve_bloody_tools_git,
     resolve_official_cmd,
 )
 
@@ -284,14 +284,14 @@ def tool_call_specs(repo: Path) -> list[tuple[str, dict[str, Any]]]:
 def benchmark_repo(
     label: str,
     repo: Path,
-    brisk: McpStdioClient,
+    bloody_tools: McpStdioClient,
     official: McpStdioClient,
     env: dict[str, str],
     reps: int = 5,
 ) -> dict[str, tuple[float, float, float]]:
     specs = tool_call_specs(repo)
     for t, a in specs:
-        assert extract_tool_outcome(brisk.call_tool(t, a))[0] == "ok"
+        assert extract_tool_outcome(bloody_tools.call_tool(t, a))[0] == "ok"
         assert extract_tool_outcome(official.call_tool(t, a))[0] == "ok"
         run_bare_git_for_tool(t, repo, env)
 
@@ -305,7 +305,7 @@ def benchmark_repo(
             for who in order:
                 if who == "b":
                     t0 = time.perf_counter()
-                    r = brisk.call_tool(t, a)
+                    r = bloody_tools.call_tool(t, a)
                     b_ms.append((time.perf_counter() - t0) * 1000.0)
                     assert extract_tool_outcome(r)[0] == "ok"
                 elif who == "o":
@@ -317,38 +317,38 @@ def benchmark_repo(
                     g_ms.append(run_bare_git_for_tool(t, repo, env))
         results[t] = (statistics.median(b_ms), statistics.median(o_ms), statistics.median(g_ms))
         print(
-            f"PERF {label} {t:18s}: brisk={results[t][0]:6.2f} ms | "
+            f"PERF {label} {t:18s}: bloody-tools={results[t][0]:6.2f} ms | "
             f"official={results[t][1]:6.2f} ms | bare_git={results[t][2]:6.2f} ms | "
-            f"brisk_overhead={results[t][0] - results[t][2]:+6.2f} ms"
+            f"bloody_tools_overhead={results[t][0] - results[t][2]:+6.2f} ms"
         )
     return results
 
 
 def main() -> int:
     t0 = time.monotonic()
-    brisk_argv = [str(resolve_brisk_git())]
+    bloody_tools_argv = [str(resolve_bloody_tools_git())]
     official_argv = resolve_official_cmd()
 
-    with tempfile.TemporaryDirectory(prefix="brisk_git_perf_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bloody_tools_git_perf_") as tmp:
         td = Path(tmp)
         env = make_isolated_env(td)
         small_repo = build_small_repo(td, env)
         large_repo = build_5000_file_repo(td, env)
 
-        b_ready, b_idle, b_idle_p = measure_ready_and_idle(brisk_argv, env, rounds=5)
+        b_ready, b_idle, b_idle_p = measure_ready_and_idle(bloody_tools_argv, env, rounds=5)
         o_ready, o_idle, o_idle_p = measure_ready_and_idle(official_argv, env, rounds=5)
-        print(f"PERF ready_ms:  brisk={b_ready:.2f} ms | official={o_ready:.2f} ms")
-        print(f"PERF idle_10s:  brisk={b_idle:.2f} MiB (procs={b_idle_p}) | official={o_idle:.2f} MiB (procs={o_idle_p})")
+        print(f"PERF ready_ms:  bloody-tools={b_ready:.2f} ms | official={o_ready:.2f} ms")
+        print(f"PERF idle_10s:  bloody-tools={b_idle:.2f} MiB (procs={b_idle_p}) | official={o_idle:.2f} MiB (procs={o_idle_p})")
 
-        brisk = McpStdioClient(brisk_argv, env)
+        bloody_tools = McpStdioClient(bloody_tools_argv, env)
         official = McpStdioClient(official_argv, env)
         try:
-            brisk.initialize()
+            bloody_tools.initialize()
             official.initialize()
-            benchmark_repo("small", small_repo, brisk, official, env, reps=5)
-            benchmark_repo("5000f", large_repo, brisk, official, env, reps=5)
+            benchmark_repo("small", small_repo, bloody_tools, official, env, reps=5)
+            benchmark_repo("5000f", large_repo, bloody_tools, official, env, reps=5)
         finally:
-            brisk.close()
+            bloody_tools.close()
             official.close()
 
     print(f"PERF summary: done elapsed={time.monotonic() - t0:.1f}s")

@@ -1,6 +1,6 @@
 /// Minimal in-memory thought-history & branch tracker plus lenient JS-compatible input
-/// validation for brisk-thinking. Never stores thought text.
-namespace brisk_thinking
+/// validation for bloody-tools-thinking. Never stores thought text.
+namespace bloody_tools_thinking
 
 pub const DEFAULT_MAX_THOUGHT_HISTORY: u64 = 1000u64
 pub const MAX_SAFE_INT: u64 = 9007199254740991u64

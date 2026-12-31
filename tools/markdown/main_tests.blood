@@ -1,4 +1,4 @@
-namespace brisk_markdown
+namespace bloody_tools_markdown
 
 priv fn expect(args: [str], input: [u8], code: u8, output: str) fails { std.Malformed } {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {

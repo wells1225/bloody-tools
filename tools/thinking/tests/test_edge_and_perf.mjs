@@ -1,4 +1,4 @@
-// Edge-case, memory-retention, and performance tests for brisk-thinking vs official 2.2.2:
+// Edge-case, memory-retention, and performance tests for bloody-tools-thinking vs official 2.2.2:
 // 1. Closed stdout while replies are pending -> clean exit 0
 // 2. Unread stderr for 3,000 calls (with bad MAX_THOUGHT_HISTORY warning) -> all 3,000 answer
 // 3. Oversized message (> 10 MiB) -> -32600 error, server continues answering
@@ -18,10 +18,10 @@ function argValue(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
-const defaultBin = process.platform === "win32" ? "target/brisk-thinking.exe" : "target/brisk-thinking-linux-generic";
-const binPath = path.resolve(argValue("--bin") ?? process.env.BRISK_THINKING_BIN ?? defaultBin);
+const defaultBin = process.platform === "win32" ? "target/bloody-tools-thinking.exe" : "target/bloody-tools-thinking-linux-generic";
+const binPath = path.resolve(argValue("--bin") ?? process.env.BLOODY_TOOLS_THINKING_BIN ?? defaultBin);
 const officialPath = ensureOfficialThinking222(argValue("--official") ?? process.env.OFFICIAL_THINKING_JS);
-assert(fs.existsSync(binPath), `Missing brisk-thinking binary: ${binPath}`);
+assert(fs.existsSync(binPath), `Missing bloody-tools-thinking binary: ${binPath}`);
 
 function privateMemoryTree(pid) {
   return measureProcessTree(pid);
@@ -299,15 +299,15 @@ let edgePassed = 0;
 
 console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
 
-// 7. Performance & memory benchmark taking turns (brisk-thinking vs official plain node)
+// 7. Performance & memory benchmark taking turns (bloody-tools-thinking vs official plain node)
 {
   const servers = [
-    { name: "brisk-thinking", cmd: binPath, args: [], env: {} },
+    { name: "bloody-tools-thinking", cmd: binPath, args: [], env: {} },
     { name: "official-node", cmd: process.execPath, args: [officialPath], env: { DISABLE_THOUGHT_LOGGING: "true" } },
   ];
-  const readyMs = { "brisk-thinking": [], "official-node": [] };
-  const idleMiB = { "brisk-thinking": [], "official-node": [] };
-  const idleProcs = { "brisk-thinking": "", "official-node": "" };
+  const readyMs = { "bloody-tools-thinking": [], "official-node": [] };
+  const idleMiB = { "bloody-tools-thinking": [], "official-node": [] };
+  const idleProcs = { "bloody-tools-thinking": "", "official-node": "" };
 
   // 3 alternating startup + 10s idle measurements
   for (let round = 0; round < 3; round++) {
@@ -361,7 +361,7 @@ console.log(`EDGE TESTS PASSED (${edgePassed}/6)`);
   }
 
   console.log("=== THINKING PERFORMANCE & MEMORY ===");
-  for (const name of ["brisk-thinking", "official-node"]) {
+  for (const name of ["bloody-tools-thinking", "official-node"]) {
     const r = perfRes[name];
     console.log(
       `${name.padEnd(15)} | ready ${r.readyMed.toFixed(1)} ms | idle(10s) ${r.idle10s.toFixed(2)} MiB (med ${r.idleMed.toFixed(2)}; procs=[${r.idleProcs}]) | 5000 calls: ${r.total5kSec.toFixed(2)} s, call med/p95 ${r.callMed.toFixed(3)}/${r.callP95.toFixed(3)} ms | after 5000: ${r.after5kMiB.toFixed(2)} MiB (procs=[${r.after5kProcs}])`

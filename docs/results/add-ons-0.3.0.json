@@ -1,7 +1,7 @@
 {
   "executable": "22068fbab9aa5ec1c7b0ef28741ed3fc73b1dedda215c40e0808286eb103bcbe",
   "data_tools": {
-    "measurement": "32 direct and MCP runs per utility in alternating order. Direct includes file open and process exit. MCP uses an already initialized Brisk session.",
+    "measurement": "32 direct and MCP runs per utility in alternating order. Direct includes file open and process exit. MCP uses an already initialized Bloody Tools session.",
     "small_inputs_ms": {
       "csv": {
         "direct_ms": {
@@ -278,7 +278,7 @@
       "working_kib": 4992,
       "rows": [
         {
-          "image": "brisk.exe",
+          "image": "bloody-tools.exe",
           "private_kib": 928,
           "working_kib": 4992,
           "peak_working_kib": 5168
@@ -297,7 +297,7 @@
           "peak_working_kib": 9100
         },
         {
-          "image": "brisk.exe",
+          "image": "bloody-tools.exe",
           "private_kib": 1108,
           "working_kib": 5816,
           "peak_working_kib": 5816
@@ -316,7 +316,7 @@
       "working_kib": 6008,
       "rows": [
         {
-          "image": "brisk.exe",
+          "image": "bloody-tools.exe",
           "private_kib": 1408,
           "working_kib": 6008,
           "peak_working_kib": 6016
@@ -550,32 +550,32 @@
       {
         "tag": "idle",
         "cycle": 5,
-        "brisk_handles": 57,
-        "brisk_private_kib": 1024,
+        "bloody_tools_handles": 57,
+        "bloody_tools_private_kib": 1024,
         "job_private_kib": 1024,
         "active_nodes": 0
       },
       {
         "tag": "idle",
         "cycle": 10,
-        "brisk_handles": 57,
-        "brisk_private_kib": 1032,
+        "bloody_tools_handles": 57,
+        "bloody_tools_private_kib": 1032,
         "job_private_kib": 1032,
         "active_nodes": 0
       },
       {
         "tag": "idle",
         "cycle": 15,
-        "brisk_handles": 57,
-        "brisk_private_kib": 956,
+        "bloody_tools_handles": 57,
+        "bloody_tools_private_kib": 956,
         "job_private_kib": 956,
         "active_nodes": 0
       },
       {
         "tag": "idle",
         "cycle": 20,
-        "brisk_handles": 57,
-        "brisk_private_kib": 960,
+        "bloody_tools_handles": 57,
+        "bloody_tools_private_kib": 960,
         "job_private_kib": 960,
         "active_nodes": 0
       }

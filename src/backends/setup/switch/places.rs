@@ -1,4 +1,4 @@
-//! The settings Brisk can switch, and which servers can move.
+//! The settings Bloody Tools can switch, and which servers can move.
 use super::super::{
     clean,
     launch::{Entry, Launch},
@@ -28,11 +28,11 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    /// The name of Brisk's own entry. A project's `brisk` would hide the one for all projects.
+    /// The name of Bloody Tools' own entry. A project's `bloody-tools` would hide the one for all projects.
     pub fn entry_name(&self) -> &'static str {
         match self {
-            Self::ClaudeProject(_) => "brisk-project",
-            Self::ClaudeUser | Self::Codex => "brisk",
+            Self::ClaudeProject(_) => "bloody-tools-project",
+            Self::ClaudeUser | Self::Codex => "bloody-tools",
         }
     }
 }
@@ -62,10 +62,10 @@ pub(super) struct Found {
     pub state: State,
 }
 
-/// Brisk's own entry from an earlier setup or switch.
+/// Bloody Tools' own entry from an earlier setup or switch.
 pub(super) struct Previous {
     pub raw: Hidden,
-    /// Set only when Brisk setup or switch wrote the catalog.
+    /// Set only when Bloody Tools setup or switch wrote the catalog.
     pub catalog: Option<PathBuf>,
 }
 
@@ -74,7 +74,7 @@ pub(super) struct Place {
     pub file: PathBuf,
     pub text: Hidden,
     pub servers: Vec<Found>,
-    pub brisk: Option<Previous>,
+    pub bloody_tools: Option<Previous>,
     /// Why nothing here can move, in plain words.
     pub blocked: Option<String>,
 }
@@ -213,18 +213,18 @@ fn plain_resolve_reason(reason: &'static str) -> String {
     match reason {
         "arguments may contain a secret" => "its arguments may contain a key".into(),
         "unresolved variable in command or arguments" => {
-            "its command or arguments use a variable Brisk cannot fill in".into()
+            "its command or arguments use a variable Bloody Tools cannot fill in".into()
         }
         "cwd must be an existing absolute directory" => "its working folder does not exist".into(),
         "invalid or too many arguments" => "its arguments are not valid".into(),
         "executable unavailable" | "command not found on PATH" => {
-            "Brisk cannot find the program it runs".into()
+            "Bloody Tools cannot find the program it runs".into()
         }
         "use an absolute command or a name on PATH" => {
             "use an absolute command or a name on PATH".into()
         }
-        "Brisk runs local stdio servers only" => {
-            "it is a web server, and Brisk runs programs on this computer only".into()
+        "Bloody Tools runs local stdio servers only" => {
+            "it is a web server, and Bloody Tools runs programs on this computer only".into()
         }
         "disabled in client" => "it is turned off".into(),
         other => other.to_owned(),
@@ -250,7 +250,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
     };
     if shape.remote() {
         return State::Stay(
-            "it is a web server, and Brisk runs programs on this computer only".into(),
+            "it is a web server, and Bloody Tools runs programs on this computer only".into(),
         );
     }
     if shape.enabled_off || around.disabled.contains(name) {
@@ -258,7 +258,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
     }
     if let Some(key) = shape.keys.iter().find(|key| !known(kind, key)) {
         return State::Stay(format!(
-            "it uses the setting `{}`, which Brisk cannot carry over",
+            "it uses the setting `{}`, which Bloody Tools cannot carry over",
             clean(key)
         ));
     }
@@ -272,7 +272,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
             }
             Some(value) if value.contains("${") => {
                 return State::Stay(format!(
-                    "it sets {}, and its value uses a variable Brisk cannot fill in",
+                    "it sets {}, and its value uses a variable Bloody Tools cannot fill in",
                     clean(env_name)
                 ));
             }
@@ -293,7 +293,7 @@ fn classify(kind: &Kind, name: &str, raw: &str, around: &Around<'_>) -> State {
         }
     }
     if browser_command(&shape.command) || shape.args.iter().any(|arg| browser_arg(arg)) {
-        return State::Stay("it keeps a browser open, and Brisk closes idle servers".into());
+        return State::Stay("it keeps a browser open, and Bloody Tools closes idle servers".into());
     }
     if shape.malformed {
         return State::Stay("invalid server configuration".into());
@@ -346,32 +346,38 @@ fn own_catalog(path: &Path, out: &Path) -> bool {
         && manifest_path(path).is_some_and(|manifest| manifest.is_file())
 }
 
-fn runs_brisk(command: &str) -> bool {
+fn runs_bloody_tools(command: &str) -> bool {
     Path::new(command)
         .file_stem()
         .and_then(|name| name.to_str())
-        .and_then(|name| Some(name.to_ascii_lowercase().strip_prefix("brisk")?.to_owned()))
+        .and_then(|name| {
+            Some(
+                name.to_ascii_lowercase()
+                    .strip_prefix("bloody-tools")?
+                    .to_owned(),
+            )
+        })
         .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
 }
 
-fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, String> {
+fn bloody_tools_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, String> {
     let shape = shape(kind, raw)
         .filter(|shape| !shape.malformed && shape.env.iter().all(|(_, value)| value.is_some()))
-        .ok_or_else(|| "its Brisk entry cannot be read".to_owned())?;
+        .ok_or_else(|| "its Bloody Tools entry cannot be read".to_owned())?;
     if let Some(key) = shape.keys.iter().find(|key| !known(kind, key)) {
         return Err(format!(
-            "its Brisk entry uses the setting `{}`, which Brisk cannot carry over",
+            "its Bloody Tools entry uses the setting `{}`, which Bloody Tools cannot carry over",
             clean(key)
         ));
     }
     if shape.remote() {
-        return Err("its Brisk entry is not a local stdio server".into());
+        return Err("its Bloody Tools entry is not a local stdio server".into());
     }
     if shape.enabled_off {
-        return Err("its Brisk entry is turned off".into());
+        return Err("its Bloody Tools entry is turned off".into());
     }
     if shape.env_var_bad {
-        return Err("its Brisk entry forwards a remote environment variable".into());
+        return Err("its Bloody Tools entry forwards a remote environment variable".into());
     }
     let mut catalog = None;
     let mut saw_mcp = false;
@@ -380,47 +386,47 @@ fn brisk_entry(kind: &Kind, raw: &str, out: &Path) -> Result<Option<PathBuf>, St
         let arg = &shape.args[i];
         if arg == "--catalog" {
             if catalog.is_some() {
-                return Err("its Brisk entry has more than one --catalog".into());
+                return Err("its Bloody Tools entry has more than one --catalog".into());
             }
             i += 1;
             let Some(path) = shape.args.get(i).filter(|path| !path.is_empty()) else {
-                return Err("its Brisk entry has --catalog without a path".into());
+                return Err("its Bloody Tools entry has --catalog without a path".into());
             };
             catalog = Some(PathBuf::from(path));
         } else if let Some(path) = arg.strip_prefix("--catalog=") {
             if catalog.is_some() {
-                return Err("its Brisk entry has more than one --catalog".into());
+                return Err("its Bloody Tools entry has more than one --catalog".into());
             }
             if path.is_empty() {
-                return Err("its Brisk entry has --catalog without a path".into());
+                return Err("its Bloody Tools entry has --catalog without a path".into());
             }
             catalog = Some(PathBuf::from(path));
         } else if arg.starts_with("--") {
             let flag = arg.split('=').next().unwrap_or(arg);
             return Err(format!(
-                "its Brisk entry uses `{}`, which brisk switch cannot carry over",
+                "its Bloody Tools entry uses `{}`, which bloody-tools switch cannot carry over",
                 clean(flag)
             ));
         } else if arg == "mcp" && !saw_mcp {
             saw_mcp = true;
         } else {
-            return Err("its Brisk entry has an argument Brisk did not write".into());
+            return Err("its Bloody Tools entry has an argument Bloody Tools did not write".into());
         }
         i += 1;
     }
     if let Some(path) = &catalog
         && !own_catalog(path, out)
     {
-        return Err("its Brisk entry uses a catalog Brisk did not write".into());
+        return Err("its Bloody Tools entry uses a catalog Bloody Tools did not write".into());
     }
-    if !runs_brisk(&shape.command) {
+    if !runs_bloody_tools(&shape.command) {
         return Err(format!(
             "its entry `{}` runs another program",
             kind.entry_name()
         ));
     }
     if !saw_mcp {
-        return Err("its Brisk entry is missing the mcp argument".into());
+        return Err("its Bloody Tools entry is missing the mcp argument".into());
     }
     Ok(catalog)
 }
@@ -452,7 +458,7 @@ struct Overview {
     matching: Vec<String>,
     disabled: BTreeSet<String>,
     project_servers: BTreeSet<String>,
-    project_brisk: Option<String>,
+    project_bloody_tools: Option<String>,
 }
 
 pub(super) fn network_or_device(path: &Path) -> bool {
@@ -474,7 +480,7 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
         matching: vec![],
         disabled: BTreeSet::new(),
         project_servers: BTreeSet::new(),
-        project_brisk: None,
+        project_bloody_tools: None,
     };
     if let Some(projects) = obj.get("projects") {
         let Some(projects) = projects.as_object() else {
@@ -498,8 +504,8 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
                 };
                 for name in servers.keys() {
                     out.project_servers.insert(name.clone());
-                    if name == "brisk" && out.project_brisk.is_none() {
-                        out.project_brisk = Some(key.clone());
+                    if name == "bloody-tools" && out.project_bloody_tools.is_none() {
+                        out.project_bloody_tools = Some(key.clone());
                     }
                 }
             }
@@ -517,7 +523,7 @@ fn overview(root: &Path, text: &str) -> Result<Overview, &'static str> {
 
 fn stays_as_it_is(client: &str, why: &str) -> String {
     format!(
-        "{why}. {client} stays as it is. Run `brisk setup` to print the steps to do it by hand."
+        "{why}. {client} stays as it is. Run `bloody-tools setup` to print the steps to do it by hand."
     )
 }
 
@@ -553,12 +559,12 @@ fn empty_blocked(kind: Kind, file: PathBuf, reason: String) -> Place {
         file,
         text: Hidden::new(String::new()),
         servers: vec![],
-        brisk: None,
+        bloody_tools: None,
         blocked: Some(reason),
     }
 }
 
-/// `None` when there is nothing but Brisk itself.
+/// `None` when there is nothing but Bloody Tools itself.
 fn build_place(
     kind: Kind,
     file: &Path,
@@ -568,14 +574,14 @@ fn build_place(
     early_block: Option<String>,
 ) -> Option<Place> {
     let mut blocked = early_block;
-    let mut brisk = None;
+    let mut bloody_tools = None;
     let entry_name = kind.entry_name();
     if let Some(index) = entries.iter().position(|(name, _)| name == entry_name) {
         let (_, raw) = entries.remove(index);
-        match brisk_entry(&kind, raw.expose(), around.out) {
-            Ok(catalog) => brisk = Some(Previous { raw, catalog }),
+        match bloody_tools_entry(&kind, raw.expose(), around.out) {
+            Ok(catalog) => bloody_tools = Some(Previous { raw, catalog }),
             Err(reason) => {
-                brisk = Some(Previous { raw, catalog: None });
+                bloody_tools = Some(Previous { raw, catalog: None });
                 if blocked.is_none() {
                     blocked = Some(reason);
                 }
@@ -588,7 +594,7 @@ fn build_place(
     if blocked.is_none() && around.disabled.contains(entry_name) {
         blocked = Some(format!("`{entry_name}` is turned off in a project"));
     }
-    let mut used = manifest_aliases(&brisk);
+    let mut used = manifest_aliases(&bloody_tools);
     let mut servers = Vec::new();
     for (name, raw) in entries {
         let alias = next_alias(&name, &mut used);
@@ -605,7 +611,7 @@ fn build_place(
         file: file.to_path_buf(),
         text: Hidden::new(text.to_owned()),
         servers,
-        brisk,
+        bloody_tools,
         blocked,
     };
     if place.blocked.is_none() {
@@ -643,8 +649,8 @@ fn try_edit(place: &Place) -> Result<(), &'static str> {
         return Ok(());
     }
     let entry = Hidden::new(match place.kind {
-        Kind::Codex => "command = \"brisk\"".into(),
-        _ => r#"{"command":"brisk"}"#.into(),
+        Kind::Codex => "command = \"bloody-tools\"".into(),
+        _ => r#"{"command":"bloody-tools"}"#.into(),
     });
     let edit = super::Edit {
         remove: remove.iter().map(|server| server.name.as_str()).collect(),
@@ -698,9 +704,12 @@ fn load_claude(selection: &mut Selection, root: &Path, out: &Path, keep: &BTreeS
         elsewhere: &info.project_servers,
     };
     let block = file_problem.clone().or_else(|| {
-        info.project_brisk
-            .as_ref()
-            .map(|project| format!("the project {} has its own `brisk` entry", clean(project)))
+        info.project_bloody_tools.as_ref().map(|project| {
+            format!(
+                "the project {} has its own `bloody-tools` entry",
+                clean(project)
+            )
+        })
     });
     places.extend(build_place(
         Kind::ClaudeUser,
@@ -720,7 +729,7 @@ fn load_claude(selection: &mut Selection, root: &Path, out: &Path, keep: &BTreeS
     selection.project_servers_elsewhere = info
         .project_servers
         .iter()
-        .any(|name| name != "brisk-project");
+        .any(|name| name != "bloody-tools-project");
     for key in info.matching {
         let kind = Kind::ClaudeProject(key);
         let entries = super::entries(&kind, &text);
@@ -815,7 +824,7 @@ mod tests {
             "//wsl.localhost/Ubuntu/proj",
             r"\\wsl$\Ubuntu\proj",
             r"\\?\UNC\server\share\proj",
-            r"\\.\pipe\brisk",
+            r"\\.\pipe\bloody-tools",
             r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\proj",
         ] {
             assert!(network_or_device(Path::new(path)), "{path}");

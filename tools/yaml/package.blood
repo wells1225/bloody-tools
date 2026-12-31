@@ -1,7 +1,7 @@
 Package {
-    name: "brisk_yaml"
+    name: "bloody_tools_yaml"
     version: "0.1.0"
-    entry: "brisk_yaml.main"
+    entry: "bloody_tools_yaml.main"
     deps: [
         Dep { name: "yaml", source: .Blood, caps: [] }
     ]

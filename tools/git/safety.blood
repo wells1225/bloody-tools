@@ -1,6 +1,6 @@
-/// Folder limit (`--repository`), credential redaction, and `git_remote` for brisk-git.
+/// Folder limit (`--repository`), credential redaction, and `git_remote` for bloody-tools-git.
 /// Behavior follows mcp-server-git 2026.12.25 (see NOTICES.txt); docs/git.md lists the differences.
-namespace brisk_git
+namespace bloody_tools_git
 
 pub const REDACTED: str = "<redacted>"
 
@@ -841,7 +841,7 @@ pub fn find_allowed_repo(given: str) -> AllowedRepo needs { std.sys.Fs, std.sys.
         if found is .Some(repo) {
             check_root(given, resolved, cur, repo)?
             let .Some(id) = folder_id_at(cur) else {
-                fail GitErr { message: "${cur} cannot be used with --repository: its file system gives no folder identity, so brisk-git could not notice if it were replaced" }
+                fail GitErr { message: "${cur} cannot be used with --repository: its file system gives no folder identity, so bloody-tools-git could not notice if it were replaced" }
             }
             return AllowedRepo { path: cur.clone(), id: id, is_bare: repo.is_bare }
         }

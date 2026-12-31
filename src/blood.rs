@@ -88,8 +88,8 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, outside: bool) -> R
         ("sort", "bsort"),
         ("array", "bjq"),
         ("fuzzy", "bfzf"),
-        ("yaml", "brisk-yaml"),
-        ("markdown", "brisk-markdown"),
+        ("yaml", "bloody-tools-yaml"),
+        ("markdown", "bloody-tools-markdown"),
     ] {
         if explicit.is_some() {
             let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
@@ -104,7 +104,7 @@ pub(crate) fn programs(explicit: Option<&Path>, root: &Path, outside: bool) -> R
     }
     if explicit.is_some() && programs.is_empty() {
         return Err(Error::invalid(
-            "Expected bcsv, btoml, bsort, bjq, bfzf, brisk-yaml or brisk-markdown in --blood DIR",
+            "Expected bcsv, btoml, bsort, bjq, bfzf, bloody-tools-yaml or bloody-tools-markdown in --blood DIR",
         ));
     }
     Ok(programs)
@@ -156,7 +156,7 @@ fn run(ws: &Workspace, name: &str, flags: &[&str], input: Vec<u8>, max: usize) -
         .ok_or_else(|| Error::denied("Enable the matching utility with --blood DIR"))?;
     ws.backends.disconnect_if_exclusive();
     let mut cmd = Command::new(program);
-    let _scratch = external::isolate(&mut cmd, "brisk-data-")?;
+    let _scratch = external::isolate(&mut cmd, "bloody-tools-data-")?;
     cmd.args(flags);
     let deadline = Instant::now() + Duration::from_secs(5);
     match Managed::capture(cmd, Some(input), max, deadline, || {

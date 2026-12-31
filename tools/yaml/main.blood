@@ -1,4 +1,4 @@
-namespace brisk_yaml
+namespace bloody_tools_yaml
 
 priv const MAX_INPUT: u64 = 262_144
 priv const MAX_OUTPUT: u64 = 1_048_576

@@ -1,5 +1,5 @@
 [package]
-name = "brisk-recall"
+name = "bloody-tools-recall"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"

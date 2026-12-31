@@ -53,7 +53,7 @@ fn check_template(alias: &str, template: &str) -> Result<()> {
     if !prefix(template).contains(':') {
         return Err(invalid(
             alias,
-            "Brisk cannot tell which server owns this address pattern",
+            "Bloody Tools cannot tell which server owns this address pattern",
         ));
     }
     Ok(())

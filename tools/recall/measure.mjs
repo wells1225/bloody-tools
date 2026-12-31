@@ -6,7 +6,7 @@ import path from "node:path";
 import { withServer } from "../memory/tests/memory_client.mjs";
 
 const [blood, rust] = process.argv.slice(2);
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brisk-index-"));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bloody-tools-index-"));
 const db = path.join(dir, "project.db");
 const file = path.join(dir, "legacy.jsonl");
 const body = "Synthetic observation text for performance measurement across five megabytes. ".repeat(5);
