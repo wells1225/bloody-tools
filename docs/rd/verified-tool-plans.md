@@ -1,7 +1,8 @@
 # Verified Tool Plans — Bloody Tools 1.0 R&D Design Document
 
 **Status:** R&D Phase 1 Design (branch `rd/verified-tool-plans`, base `3dd6093`)
-**Flag:** `--experimental-plans` (**OFF by default**)
+For the current interface and limits, see [Verified tool plans](../plans.md). The examples below use the current flag.
+**Flag:** `--allow-plans` (**OFF by default**)
 **Lead:** Gemini Neon · **Cross-check & Implementation:** Codex Astra (`gpt-6.3-astra`) · **Live LLM Eval:** Venice DeepSeek (`venice/deepseek-v4-1-flash-1214`)
 
 ---
@@ -367,22 +368,22 @@ pub(crate) trait PlanHooks {
 | **Prompt-injection path smuggling** (reading an attacker-controlled file and passing its text as `path` to `read`/`edit`) | Static provenance taint tracking: only `Literal` or `ConfinedPath` (`find`/`ls`/`fuzzy`/`grep[].path`) may flow into path arguments; `Untrusted` text is rejected at compile time. Dynamic write targets are forbidden in v1. | **Compile time** |
 | **Infinite loop / fork bomb / OOM** (unbounded loops, deeply nested `for_each`, massive parallel fan-out, huge output) | No `while` loops; static `worst_case_calls <= 64`; max AST depth `4`; max parallel width `2–4`; binding store cap `2 MiB`; output cap `<= 128 KiB`; wall timeout `<= 30 s`. | **Compile time** (bounds) + **Runtime** (memory/time) |
 | **Parallel race / specialist thrashing** (`write` or `backend` inside `parallel`) | `parallel` statically restricted to `{Read, Blood}` only. | **Compile time** |
-| **Flag-off surface leakage** (enabling plans unintentionally in 0.8.0 or default sessions) | Behind `--experimental-plans` (**OFF by default**). Default MCP `tools/list`, `rpc`, `call`, and CLI help remain unchanged. | **Startup / dispatch** |
+| **Flag-off surface leakage** (enabling plans unintentionally in 0.8.0 or default sessions) | Behind `--allow-plans` (**OFF by default**). Default MCP `tools/list`, `rpc`, `call`, and CLI help remain unchanged. | **Startup / dispatch** |
 | **Human approval creep** (adding interactive prompts or `confirm`/`approve` commands) | Hard architectural invariant: zero approval prompts in CLI, RPC, MCP, or tests. | **Design & test gate** |
 
 ---
 
-## 6. Surface Area (Behind `--experimental-plans`, OFF by Default)
+## 6. Surface Area (Behind `--allow-plans`, OFF by Default)
 
 - **CLI:**
-  - `bloody-tools --experimental-plans plan --stdin` (or `plan FILE`) — compile, verify, execute, and print JSON result.
-  - `bloody-tools --experimental-plans plan --check --stdin` — compile & verify only; prints `PlanManifest` (zero execution, zero I/O).
+  - `bloody-tools --allow-plans plan --stdin` (or `plan FILE`) — compile, verify, execute, and print JSON result.
+  - `bloody-tools --allow-plans plan --check --stdin` — compile & verify only; prints `PlanManifest` (zero execution, zero I/O).
   - Optional `--plan-blood-check <BLOOD_EXE>` — also lowers plan to `.blood` and runs `blood --json check` as an independent compiler witness.
 - **RPC / `call`:**
-  - `{"tool":"plan","args":{"plan":{...},"check_only":false}}` (only enabled when `--experimental-plans` is passed).
+  - `{"tool":"plan","args":{"plan":{...},"check_only":false}}` (only enabled when `--allow-plans` is passed).
 - **MCP:**
-  - When `--experimental-plans` is passed, advertises `bloody_tools_plan` alongside existing tools with a compact, clear schema and concise usage guidance (including `check_only: true` for dry-run verification).
-  - When `--experimental-plans` is **not** passed: `bloody_tools_plan` is **not advertised** and calling it returns `unknown_tool` / `denied`.
+  - When `--allow-plans` is passed, advertises `bloody_tools_plan` alongside existing tools with a compact, clear schema and concise usage guidance (including `check_only: true` for dry-run verification).
+  - When `--allow-plans` is **not** passed: `bloody_tools_plan` is **not advertised** and calling it returns `unknown_tool` / `denied`.
 
 ---
 
@@ -391,7 +392,7 @@ pub(crate) trait PlanHooks {
 1. **Phase 1 (Complete with this doc + Astra review):** Freeze Plan IR, verifier rules, Blood `needs` witness lowering, threat model, and sibling hooks. Cross-check soundness with Codex Astra (`gpt-6.3-astra`).
 2. **Phase 2 (Feasibility Spike):** Compile, verify (both Rust verifier AND real `blood 0.0.23` `needs` witness), and execute one multi-tool plan end-to-end (chaining `grep` -> conditional `if context_clipped` -> `read` + `csv` + `hash` -> compact output) AND confirm an unsafe plan (`net` or `write` escalation / path escape) is rejected at compile time with zero steps executed.
 3. **Phase 3 (Flagged Prototype + Benchmarks + Tests):**
-   - Implement `src/plan/` (`mod.rs`, `ast.rs`, `verify.rs`, `expr.rs`, `exec.rs`, `blood_witness.rs`, `hooks.rs`) behind `--experimental-plans` (OFF by default).
+   - Implement `src/plan/` (`mod.rs`, `ast.rs`, `verify.rs`, `expr.rs`, `exec.rs`, `blood_witness.rs`, `hooks.rs`) behind `--allow-plans` (OFF by default).
    - Add thorough unit + integration tests (`tests/plans.rs`), including flag-off isolation, unsafe-plan compile-time rejection matrix, Blood witness parity test, parallel fan-out, `for_each`, `if`, `exit_if`, and zero-approval verification.
    - Benchmark on the **64-question accuracy set** (all 8 synthetic blocks from `benchmark-inputs.zip` in isolated temp dirs):
      - (A) Deterministic replay benchmark: plain tool calls vs Verified Tool Plans (round-trips, wire/result bytes, wall time, peak RSS, 64/64 accuracy).

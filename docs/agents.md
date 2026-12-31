@@ -57,6 +57,8 @@ Set permissions in the launch arguments. An individual request cannot change the
 
 | Startup option | Added native MCP tools | Scope |
 | --- | --- | --- |
+| `--allow-plans` | `bloody_tools_plan` | [Verified tool plans](plans.md) with the session's existing capabilities |
+| `--plan-blood-check FILE` | `bloody_tools_plan` | Requires `--allow-plans`. Check each plan's declared effects with a trusted Blood compiler before execution. |
 | `--allow-git` | `bloody_tools_git` | Git status, log, and diff in a trusted checkout |
 | `--allow-system` | `bloody_tools_health`, plus `bloody_tools_top` on Linux and Windows | CPU count and disk space. Linux and Windows also report memory and process names. |
 | `--allow-write` | `bloody_tools_edit`, `bloody_tools_write` | File previews and applied changes inside the workspace |
@@ -64,7 +66,9 @@ Set permissions in the launch arguments. An individual request cannot change the
 | `--allow-browser` or `--browser FILE` | `bloody_tools_browse` | [Trusted pages](browser.md) with script execution and network access |
 | `--firecrawl FILE` | `bloody_tools_scrape` | [One public page](scrape.md) with a separate Firecrawl Blood executable, no JavaScript, and cloud fallback off |
 
-These names stay separate in compact mode so the client can ask for approval per tool. `bloody_tools_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
+These names stay separate in compact mode so the client can ask for approval per tool. `bloody_tools_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. The CLI `plan` command uses session permissions. Other direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
+
+A plan can use several enabled tools in one request. Bloody Tools never prompts between steps. Enable only the capabilities you want the entire plan to use. For a read-only example, see [Verified tool plans](plans.md).
 
 A session rejects a catalog inside the workspace root. In read-only sessions it disables a backend whose program, compile cache, working directory, or argument points into the workspace root, names it on stderr, and checks again before each call; writable sessions reject the launch. Use `--trust-workspace-programs` only when the workspace contents are trusted, and never with `--allow-write`. A backend without a working directory runs in the workspace root, and Bloody Tools cannot see modules it loads from there, such as `python -m`. Set an explicit working directory outside the workspace when a server takes plain words or data paths, because an argument matching a workspace entry can disable it. Bloody Tools does not parse short options with attached paths such as `-rPATH`; use `--opt PATH` or `--opt=PATH`. If the workspace is your home folder, choose an output folder outside it with `--out`.
 
