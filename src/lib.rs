@@ -15,6 +15,7 @@ mod git;
 mod health;
 mod protocol;
 mod search;
+mod timetravel;
 mod workspace;
 
 use catalog::{Args, Tool};
@@ -37,7 +38,7 @@ fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Error {
     code: &'static str,
     message: String,
@@ -98,6 +99,7 @@ impl From<io::Error> for Error {
     }
 }
 
+#[derive(Clone)]
 struct Reply {
     data: Value,
     truncated: bool,

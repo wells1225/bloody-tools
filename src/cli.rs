@@ -1,4 +1,5 @@
 use crate::catalog::{self, Access, Args, Kind, Tool};
+use crate::timetravel::{self, Invocation, record_invocation};
 use crate::workspace::{Permissions, Workspace, limited, text};
 use crate::{
     Error, Reply, Result, VERSION,
@@ -16,6 +17,9 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools call                         Read one JSON request from stdin
        bloody-tools rpc                          Read one JSON request per line
        bloody-tools mcp [--full]                 Start an MCP session on stdio
+       bloody-tools --record DIR TOOL [ARGS]     Record calls outside the workspace
+                    [--record-max-bytes N]       Limit a new store (minimum 512 bytes)
+       bloody-tools replay COMMAND DIR           Inspect or retry calls (help replay)
        bloody-tools setup [--from FILE]          Print connection commands and optionally choose servers
        bloody-tools setup --inspect NAME         Show tools on a trusted server
        bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
@@ -38,6 +42,8 @@ Run bloody-tools help grep or bloody-tools help read for examples.";
 
 #[derive(Default)]
 struct Options {
+    record: Option<PathBuf>,
+    record_max_bytes: Option<u64>,
     root: Option<PathBuf>,
     catalog: Option<PathBuf>,
     browser: crate::blood::Browser,
@@ -72,6 +78,37 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
+            _ if name == "--record-max-bytes" => {
+                if o.record_max_bytes.is_some() {
+                    return Err(Error::invalid("Repeated --record-max-bytes"));
+                }
+                o.record_max_bytes = Some(
+                    inline
+                        .map(str::to_owned)
+                        .or_else(|| it.next())
+                        .and_then(|s| s.parse().ok())
+                        .filter(|&n| n >= 512)
+                        .ok_or_else(|| Error::invalid("Expected --record-max-bytes N >= 512"))?,
+                );
+            }
+            _ if o.words.first().is_some_and(|n| n == "replay")
+                && matches!(
+                    name,
+                    "--set"
+                        | "--unset"
+                        | "--set-json"
+                        | "--args"
+                        | "--branch"
+                        | "--name"
+                        | "--externals"
+                        | "--out"
+                        | "--max-bytes"
+                ) =>
+            {
+                o.words.push(name.to_owned());
+                o.words
+                    .extend(inline.map(str::to_owned).or_else(|| it.next()));
+            }
             _ if matches!(
                 (o.words.first().map(String::as_str), s.as_str()),
                 (Some("csv"), "--value")
@@ -84,7 +121,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             }
             _ if matches!(
                 name,
-                "--root" | "--catalog" | "--browser" | "--blood" | "--firecrawl"
+                "--root" | "--catalog" | "--browser" | "--blood" | "--firecrawl" | "--record"
             ) =>
             {
                 let path = inline
@@ -98,6 +135,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                 }
                 let slot = match name {
                     "--root" => &mut o.root,
+                    "--record" => &mut o.record,
                     "--blood" => &mut o.blood,
                     "--firecrawl" => &mut o.firecrawl,
                     _ => &mut o.catalog,
@@ -448,6 +486,14 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if o.record_max_bytes.is_some() && o.record.is_none() {
+        return Err(Error::invalid("--record-max-bytes requires --record"));
+    }
+    if o.record.is_some() && matches!(name, "setup" | "switch" | "index" | "replay") {
+        return Err(Error::invalid(format!(
+            "bloody-tools {name} does not use --record"
+        )));
+    }
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
             writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
@@ -485,6 +531,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
     }
     let backends = Backends::load(o.catalog.as_deref())?;
+    if (name == "replay" && (o.help || words.first().is_some_and(|s| s == "help")))
+        || (name == "help" && words.first().is_some_and(|s| s == "replay"))
+    {
+        return timetravel::help(o.json, w);
+    }
     if (name == "setup" && o.help)
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
     {
@@ -528,7 +579,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     let mut permissions = o.permissions;
     permissions.trust_workspace_programs = o.trust_workspace_programs;
-    permissions.direct = !session;
+    permissions.direct = !session && name != "replay";
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
     let mut ws = Workspace::new(
         root,
@@ -542,6 +593,23 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         o.blood.as_deref(),
         o.firecrawl.as_deref(),
     )?;
+    if name == "replay" {
+        if o.blood.is_none() {
+            ws.blood.clear();
+        }
+        let result = timetravel::run(&mut ws, words)?;
+        if o.json {
+            writeln!(w, "{}", Reply::new(result).wire())?
+        } else {
+            timetravel::render(&words[0], &result, w)?
+        }
+        return Ok(0);
+    }
+    if let Some(dir) = &o.record {
+        ws.recorder = Some(Box::new(
+            timetravel::Recorder::start(&ws, dir, o.record_max_bytes)?.into(),
+        ));
+    }
     if name == "switch" {
         return backends::setup::switch::run(words, &ws.root, o.json, w);
     }
@@ -569,16 +637,32 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         return Ok(0);
     }
     if ws.backends.has(name) {
-        let data = match words {
-            [] => b"{}".to_vec(),
-            [arg] if arg == "--stdin" => limited(io::stdin().lock(), crate::MAX_FRAME)?,
-            [arg] => arg.as_bytes().to_vec(),
-            _ => return Err(Error::invalid("Pass a single JSON object or --stdin")),
-        };
-        let Value::Object(args) = crate::document::parse(crate::without_bom(&data))? else {
-            return Err(Error::invalid("Expected a JSON arguments object"));
-        };
-        let result = ws.backends.call(&ws.root, name, args)?;
+        let args = (|| {
+            let data = match words {
+                [] => b"{}".to_vec(),
+                [arg] if arg == "--stdin" => limited(io::stdin().lock(), crate::MAX_FRAME)?,
+                [arg] => arg.as_bytes().to_vec(),
+                _ => return Err(Error::invalid("Pass a single JSON object or --stdin")),
+            };
+            let Value::Object(args) = crate::document::parse(crate::without_bom(&data))? else {
+                return Err(Error::invalid("Expected a JSON arguments object"));
+            };
+            Ok(args)
+        })();
+        let result = record_invocation(
+            &ws,
+            args,
+            |args| {
+                Invocation::new(
+                    "cli",
+                    name,
+                    args.as_ref()
+                        .map_or_else(|_| json!(words), |a| Value::Object(a.clone())),
+                )
+            },
+            |args| ws.backends.call(&ws.root, name, args?),
+            Clone::clone,
+        )?;
         let failed = result["isError"] == true;
         if o.json {
             writeln!(w, "{}", backends::as_rpc(result))?
@@ -613,9 +697,26 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             w,
         );
     }
-    let tool = catalog::lookup(name)?;
-    let args = bind(tool, words)?;
-    let r = execute(&ws, tool, &args)?;
+    let bound = catalog::lookup(name).and_then(|tool| Ok((tool, bind(tool, words)?)));
+    let (args, r) = record_invocation(
+        &ws,
+        bound,
+        |bound| {
+            Invocation::new(
+                "cli",
+                name,
+                bound
+                    .as_ref()
+                    .map_or_else(|_| json!(words), |(_, a)| Value::Object(a.0.clone())),
+            )
+        },
+        |bound| {
+            let (tool, args) = bound?;
+            let r = execute(&ws, tool, &args)?;
+            Ok((args, r))
+        },
+        |(_, r)| r.clone().wire(),
+    )?;
     let empty =
         matches!(name, "grep" | "find" | "fuzzy") && r.data.as_array().is_some_and(Vec::is_empty);
     if o.json {
