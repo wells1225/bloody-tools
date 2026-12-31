@@ -1,8 +1,8 @@
 # Speculative Pre-Warming for Bloody Tools (1.0 R&D Track)
 
 - **Branch:** `rd/speculative-prewarm` (base `3dd6093`)
-- **Status:** Phase 1 — Design Complete (cross-checked by Codex Astra; ready for Phase 2 spike)
-- **Feature flag:** `--speculative-prewarm` (OFF by default)
+- **Status:** Phase 2 complete. No-go for runtime prewarming. See section 6.
+- **Proposed feature flag:** `--speculative-prewarm` (unimplemented)
 
 ## 1. Goal and Project Compass
 
@@ -152,3 +152,184 @@ Per **Explain the Number** and **Benchmark Checklist**, we freeze the evaluation
      - **Slow `npx`/Python-like** (~450 ms and ~800 ms, ~100–150 MiB — matches `docs/performance.md` 807–959 ms)
    - Alternate runs (`A, B, A, B`, >= 5 paired runs), verify zero errors and real backend execution counts, measure help-reply latency overhead, blocked call time, total session wall time, peak private memory, and incremental MiB-seconds.
    - Check clean exit (zero leftover Node processes, zero leftover console hosts).
+
+## 6. Phase 2 Feasibility Spike Results
+
+**No-go for a Phase 3 runtime implementation.** With two slots and 15 s idle, help-all and hybrid each removed 10 of 47 cold waits (21.28%). The target was 25%. Exact-help removed five (10.64%). With one slot and 15 s idle even perfect lookahead removed only six of 61 (9.84%). Keep lazy startup and the current defaults. Where memory permits, test longer retention first. The switch in section 1 remains a proposal.
+
+The strongest case for continuing is a slow server that follows frequent help lookups. In the two-slot, 15 s replay, eight of the ten help hits came from just two compact traces. Directly advertised tools produced no hits in the added trace at that setting. Before reconsidering a runtime change, use opt-in, offline trace replay to check actual help frequency and free slots. Reopen only if representative sessions clear the section 1 targets against tuned retention. The first candidate would be handshake-only warming after resolved help on slow, explicitly opted-in servers. Drop sequence prediction and eager starts.
+
+### Reproduce the measurements
+
+On Windows 11 with Node on PATH, run these commands in the checkout. The executable writes JSON to stdout and Markdown to stderr. The JSON includes ranked candidates, per-trace counters, both baseline comparisons, and raw process samples. On other operating systems the example runs only A and B.
+
+```powershell
+cargo build --release --locked -j 2 --example prewarm_spike
+Start-Process -FilePath (Resolve-Path target/release/examples/prewarm_spike.exe) -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput target/prewarm.json -RedirectStandardError target/prewarm.md
+```
+
+Measured on Tylers_PC, Windows build 26300, 16 logical processors, Rust 1.100.1 and Node v24.20.0. Before timing, CPU utilization was about 15% and 6,172 MiB of memory was available. Two runs produced identical routing decisions and policy counters. The process tables below use the final run and retain all samples. No production prewarming path or new dependency was added.
+
+### A. Server routing
+
+The example uses the same `Index` ranking as production, all native commands, and 38 flat catalog entries. A deployment that enables fewer native commands can change term weights. The 64-question fixture has 32 questions per split. Adding the four omitted native questions per split from the current search files reproduced both historical `c14bf1b` splits exactly, checked by query and expected IDs.
+
+The cutoff grid was 0 through 8 in 0.25 steps. Tune only on the first 32 questions. Require at least 85% precision and at most 5% false positives in each control group. Maximize correct top choices, then minimize launches, then choose the lowest cutoff. **The selected cutoff was 0**. The index already filters weak results. Blank queries, native winners and first-place ties across owners suppress launches. Exact names bypass scoring and use the same ambiguity check. No held-out or overlap question changed the rule.
+
+P1 counts correct server choices among predictions on backend questions. R1 through R3 count correct choices among all backend questions, including abstentions, using the first one to three distinct aliases after gating. Only the first alias can launch. Macro accuracy averages the four servers' R1 values. False positives show launches over controls. The final row has four positive controls and 16 requests that should abstain.
+
+| Set | P1 % | R1 % | R2 % | R3 % | Macro % | Native FP | Negative/overlap FP |
+|---|---|---|---|---|---|---|---|
+| tune | 100.0 | 95.0 | 95.0 | 95.0 | 87.5 | 0/9 | 0/3 |
+| held-out | 100.0 | 85.0 | 85.0 | 85.0 | 94.64 | 0/9 | 0/3 |
+| 64 | 100.0 | 90.0 | 90.0 | 90.0 | 91.07 | 0/18 | 0/6 |
+| 72 | 100.0 | 90.0 | 90.0 | 90.0 | 91.07 | 0/26 | 0/6 |
+| 72 held-out | 100.0 | 85.0 | 85.0 | 85.0 | 94.64 | 0/13 | 0/3 |
+| 72 + collisions | 97.22 | 87.5 | 90.0 | 90.0 | 84.82 | 0/26 | 0/6 |
+| overlap | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | n/a | 1/16 |
+
+Held-out R3 **missed the 90% target** despite the pooled result. Native `write`, `count` and `health` won the three missed Gateway queries. Across all 72, Gateway scored 25/28, Warden 4/4, memory 4/4 and everything 3/4. Adding duplicate `echo`, `search_nodes` and `read` IDs moved “look up matching nodes” to Warden. The expanded catalog rejected ambiguous short IDs, but “list available tools” incorrectly chose everything. That is 6.25% of overlap controls and 80% precision across all five overlap launches. These small samples cannot establish a 5% field error ceiling.
+
+### B. Opportunity and replay
+
+Seven synthetic sessions contain 154 steps, 76 backend calls and 380.7 s of think time. The seventh, `compact_advertised_direct`, calls Warden and memory directly and looks up only cached Gateway actions. Help labels never drive a prediction. Exact-help checks the qualified name. Help-all adds the frozen search rule. Hybrid also uses the last 16 completed non-help invocations, with two-tool context first and one-tool fallback if support is below two. It counts backend aliases and a non-backend outcome, adds 0.25 per observed outcome and requires two observations of the winner and probability at least 0.60.
+
+An opportunity is a lazy cold call immediately after a help reply with a free slot, an absent target and enough lead to finish before demand and expiry. “Eligible any” allows any preceding reply. Both divide by lazy cold calls. The oracle knows the next demand and starts at the last reply before it. Every gap is at least 800 ms, so earlier starts cannot add lead that matters here. A separate exhaustive check allowing the oracle to skip starts found the same minimum wait in all 84 trace/configuration pairs.
+
+| Cold ms | Slots | Idle ms | Cold calls | Help before cold % | Eligible help % | Eligible any % | Oracle saving % |
+|---|---|---|---|---|---|---|---|
+| 50 | 1 | 5000 | 63 | 22.22 | 14.29 | 25.4 | 25.4 |
+| 50 | 1 | 15000 | 61 | 22.95 | 6.56 | 9.84 | 9.84 |
+| 50 | 2 | 5000 | 63 | 22.22 | 22.22 | 60.32 | 60.32 |
+| 50 | 2 | 15000 | 47 | 27.66 | 21.28 | 31.91 | 31.91 |
+| 250 | 1 | 5000 | 63 | 22.22 | 14.29 | 25.4 | 25.4 |
+| 250 | 1 | 15000 | 61 | 22.95 | 6.56 | 9.84 | 9.84 |
+| 250 | 2 | 5000 | 63 | 22.22 | 22.22 | 60.32 | 60.32 |
+| 250 | 2 | 15000 | 47 | 27.66 | 21.28 | 31.91 | 31.91 |
+| 800 | 1 | 5000 | 63 | 22.22 | 14.29 | 25.4 | 25.4 |
+| 800 | 1 | 15000 | 61 | 22.95 | 6.56 | 9.84 | 9.84 |
+| 800 | 2 | 5000 | 63 | 22.22 | 22.22 | 63.49 | 61.9 |
+| 800 | 2 | 15000 | 47 | 27.66 | 21.28 | 31.91 | 31.91 |
+
+The 800 ms, two-slot, 5 s case has 40 eligible lazy calls but only 39 oracle hits. Removing waits changes when other slots expire. The replay advances time through each blocked start. Demand evicts an unclaimed slot before the least recently used claimed slot. Speculation never evicts, occupies at most one slot and expires after the lesser of 5 s and the idle timeout. The simulation charges full profile memory from launch to eviction, expiry or EOF, including failed predictions. It assumes instant teardown, no startup failures and zero tool execution cost. Real cleanup and useful work can reduce the wall-time benefit.
+
+Results by trace for the 800 ms profile with two slots and 15 s idle follow. Every claim was ready.
+
+| Trace | Calls | Lazy cold | Exact hits | Help-all hits | Hybrid hits | Oracle hits |
+|---|---|---|---|---|---|---|
+| compact_coding_review | 6 | 6 | 2 | 5 | 5 | 5 |
+| full_coding_review | 10 | 2 | 0 | 0 | 0 | 2 |
+| compact_gateway_desktop | 14 | 3 | 2 | 3 | 3 | 3 |
+| alternating_investigation | 20 | 20 | 0 | 0 | 0 | 1 |
+| native_heavy_refactor | 2 | 1 | 1 | 1 | 1 | 1 |
+| long_think_bursts | 14 | 10 | 0 | 1 | 1 | 1 |
+| compact_advertised_direct | 10 | 5 | 0 | 0 | 0 | 2 |
+
+At two slots, raising idle from 5 to 15 s alone cut 63 cold starts to 47. For the 800 ms profile it cost 35,505 extra MiB-s. Adding help-all at 15 s saved another 8,000 ms, or 1.91% of session time, for 735 extra MiB-s on top of 88,995. At 250 ms the same ten hits saved 2,500 ms (0.64%) for 964 extra MiB-s on top of 43,944. At 50 ms the gain was 500 ms (0.13%). No speculative policy exceeded its slot limit or 1.5 times the corresponding longer-idle memory. High hit rates reflect long think gaps and synthetic help followed by demand. The only waste was a hybrid launch in compact coding review with two slots and 5 s idle. Hybrid's three extra hits at 5 s came from the repeated full coding cycle and vanished at 15 s.
+
+<details>
+<summary>All 72 policy comparisons across seven sessions</summary>
+
+The prepared, plain and heavy profiles use 50 ms / 30 MiB, 250 ms / 80 MiB and 800 ms / 150 MiB respectively. Lazy uses the row's idle timeout. Longer-idle always uses 15 s at the same slot count. “Avoided” and extra MiB-s compare with lazy. Savings are signed milliseconds and percentages of baseline blocked wait. Wall percentages divide by think time plus each baseline's wait. Hit rate is claims over launches, undefined without a launch. Waste counts unclaimed launches and their entire lifetime in MiB-s.
+
+| Cold ms | Slots | Idle ms | Policy | Launch/claim/ready | Hit % | Avoided | Lazy ms / % | Longer ms / % | Wall % lazy / longer | Waste # / MiB-s | Extra MiB-s vs lazy |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 50 | 1 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -100 / -3.28 | 0.0 / -0.03 | 0 / 0.0 | 0.0 |
+| 50 | 1 | 5000 | longer-idle | 0/0/0 | n/a | 2 | 100 / 3.17 | 0 / 0.0 | 0.03 / 0.0 | 0 / 0.0 | 2421.0 |
+| 50 | 1 | 5000 | exact-help | 3/3/3 | 100.0 | 3 | 150 / 4.76 | 50 / 1.64 | 0.04 / 0.01 | 0 / 0.0 | 109.5 |
+| 50 | 1 | 5000 | help-all | 9/9/9 | 100.0 | 9 | 450 / 14.29 | 350 / 11.48 | 0.12 / 0.09 | 0 / 0.0 | 382.5 |
+| 50 | 1 | 5000 | hybrid | 12/12/12 | 100.0 | 12 | 600 / 19.05 | 500 / 16.39 | 0.16 / 0.13 | 0 / 0.0 | 678.0 |
+| 50 | 1 | 5000 | oracle | 16/16/16 | 100.0 | 16 | 800 / 25.4 | 700 / 22.95 | 0.21 / 0.18 | 0 / 0.0 | 951.0 |
+| 50 | 1 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 50 | 1 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 50 | 1 | 15000 | exact-help | 1/1/1 | 100.0 | 1 | 50 / 1.64 | 50 / 1.64 | 0.01 / 0.01 | 0 / 0.0 | 43.5 |
+| 50 | 1 | 15000 | help-all | 4/4/4 | 100.0 | 4 | 200 / 6.56 | 200 / 6.56 | 0.05 / 0.05 | 0 / 0.0 | 165.0 |
+| 50 | 1 | 15000 | hybrid | 4/4/4 | 100.0 | 4 | 200 / 6.56 | 200 / 6.56 | 0.05 / 0.05 | 0 / 0.0 | 165.0 |
+| 50 | 1 | 15000 | oracle | 6/6/6 | 100.0 | 6 | 300 / 9.84 | 300 / 9.84 | 0.08 / 0.08 | 0 / 0.0 | 315.0 |
+| 50 | 2 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -800 / -34.04 | 0.0 / -0.21 | 0 / 0.0 | 0.0 |
+| 50 | 2 | 5000 | longer-idle | 0/0/0 | n/a | 16 | 800 / 25.4 | 0 / 0.0 | 0.21 / 0.0 | 0 / 0.0 | 6958.5 |
+| 50 | 2 | 5000 | exact-help | 7/7/7 | 100.0 | 7 | 350 / 11.11 | -450 / -19.15 | 0.09 / -0.12 | 0 / 0.0 | 283.5 |
+| 50 | 2 | 5000 | help-all | 14/14/14 | 100.0 | 14 | 700 / 22.22 | -100 / -4.26 | 0.18 / -0.03 | 0 / 0.0 | 600.0 |
+| 50 | 2 | 5000 | hybrid | 18/17/17 | 94.44 | 17 | 850 / 26.98 | 50 / 2.13 | 0.22 / 0.01 | 1 / 150.0 | 1045.5 |
+| 50 | 2 | 5000 | oracle | 38/38/38 | 100.0 | 38 | 1900 / 60.32 | 1100 / 46.81 | 0.49 / 0.29 | 0 / 0.0 | 2179.5 |
+| 50 | 2 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 50 | 2 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 50 | 2 | 15000 | exact-help | 5/5/5 | 100.0 | 5 | 250 / 10.64 | 250 / 10.64 | 0.07 / 0.07 | 0 / 0.0 | 217.5 |
+| 50 | 2 | 15000 | help-all | 10/10/10 | 100.0 | 10 | 500 / 21.28 | 500 / 21.28 | 0.13 / 0.13 | 0 / 0.0 | 439.5 |
+| 50 | 2 | 15000 | hybrid | 10/10/10 | 100.0 | 10 | 500 / 21.28 | 500 / 21.28 | 0.13 / 0.13 | 0 / 0.0 | 439.5 |
+| 50 | 2 | 15000 | oracle | 15/15/15 | 100.0 | 15 | 750 / 31.91 | 750 / 31.91 | 0.2 / 0.2 | 0 / 0.0 | 754.5 |
+| 250 | 1 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -500 / -3.28 | 0.0 / -0.13 | 0 / 0.0 | 0.0 |
+| 250 | 1 | 5000 | longer-idle | 0/0/0 | n/a | 2 | 500 / 3.17 | 0 / 0.0 | 0.13 / 0.0 | 0 / 0.0 | 6424.0 |
+| 250 | 1 | 5000 | exact-help | 3/3/3 | 100.0 | 3 | 750 / 4.76 | 250 / 1.64 | 0.19 / 0.06 | 0 / 0.0 | 244.0 |
+| 250 | 1 | 5000 | help-all | 9/9/9 | 100.0 | 9 | 2250 / 14.29 | 1750 / 11.48 | 0.57 / 0.44 | 0 / 0.0 | 876.0 |
+| 250 | 1 | 5000 | hybrid | 12/12/12 | 100.0 | 12 | 3000 / 19.05 | 2500 / 16.39 | 0.76 / 0.63 | 0 / 0.0 | 1616.0 |
+| 250 | 1 | 5000 | oracle | 16/16/16 | 100.0 | 16 | 4000 / 25.4 | 3500 / 22.95 | 1.01 / 0.88 | 0 / 0.0 | 2280.0 |
+| 250 | 1 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 250 | 1 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 250 | 1 | 15000 | exact-help | 1/1/1 | 100.0 | 1 | 250 / 1.64 | 250 / 1.64 | 0.06 / 0.06 | 0 / 0.0 | 100.0 |
+| 250 | 1 | 15000 | help-all | 4/4/4 | 100.0 | 4 | 1000 / 6.56 | 1000 / 6.56 | 0.25 / 0.25 | 0 / 0.0 | 376.0 |
+| 250 | 1 | 15000 | hybrid | 4/4/4 | 100.0 | 4 | 1000 / 6.56 | 1000 / 6.56 | 0.25 / 0.25 | 0 / 0.0 | 376.0 |
+| 250 | 1 | 15000 | oracle | 6/6/6 | 100.0 | 6 | 1500 / 9.84 | 1500 / 9.84 | 0.38 / 0.38 | 0 / 0.0 | 744.0 |
+| 250 | 2 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -4000 / -34.04 | 0.0 / -1.02 | 0 / 0.0 | 0.0 |
+| 250 | 2 | 5000 | longer-idle | 0/0/0 | n/a | 16 | 4000 / 25.4 | 0 / 0.0 | 1.01 / 0.0 | 0 / 0.0 | 18616.0 |
+| 250 | 2 | 5000 | exact-help | 7/7/7 | 100.0 | 7 | 1750 / 11.11 | -2250 / -19.15 | 0.44 / -0.57 | 0 / 0.0 | 644.0 |
+| 250 | 2 | 5000 | help-all | 14/14/14 | 100.0 | 14 | 3500 / 22.22 | -500 / -4.26 | 0.88 / -0.13 | 0 / 0.0 | 1376.0 |
+| 250 | 2 | 5000 | hybrid | 18/17/17 | 94.44 | 17 | 4250 / 26.98 | 250 / 2.13 | 1.07 / 0.06 | 1 / 400.0 | 2516.0 |
+| 250 | 2 | 5000 | oracle | 38/38/38 | 100.0 | 38 | 9500 / 60.32 | 5500 / 46.81 | 2.4 / 1.4 | 0 / 0.0 | 5156.0 |
+| 250 | 2 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 250 | 2 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 250 | 2 | 15000 | exact-help | 5/5/5 | 100.0 | 5 | 1250 / 10.64 | 1250 / 10.64 | 0.32 / 0.32 | 0 / 0.0 | 468.0 |
+| 250 | 2 | 15000 | help-all | 10/10/10 | 100.0 | 10 | 2500 / 21.28 | 2500 / 21.28 | 0.64 / 0.64 | 0 / 0.0 | 964.0 |
+| 250 | 2 | 15000 | hybrid | 10/10/10 | 100.0 | 10 | 2500 / 21.28 | 2500 / 21.28 | 0.64 / 0.64 | 0 / 0.0 | 964.0 |
+| 250 | 2 | 15000 | oracle | 15/15/15 | 100.0 | 15 | 3750 / 31.91 | 3750 / 31.91 | 0.96 / 0.96 | 0 / 0.0 | 1676.0 |
+| 800 | 1 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -1600 / -3.28 | 0.0 / -0.37 | 0 / 0.0 | 0.0 |
+| 800 | 1 | 5000 | longer-idle | 0/0/0 | n/a | 2 | 1600 / 3.17 | 0 / 0.0 | 0.37 / 0.0 | 0 / 0.0 | 11880.0 |
+| 800 | 1 | 5000 | exact-help | 3/3/3 | 100.0 | 3 | 2400 / 4.76 | 800 / 1.64 | 0.56 / 0.19 | 0 / 0.0 | 210.0 |
+| 800 | 1 | 5000 | help-all | 9/9/9 | 100.0 | 9 | 7200 / 14.29 | 5600 / 11.48 | 1.67 / 1.3 | 0 / 0.0 | 900.0 |
+| 800 | 1 | 5000 | hybrid | 12/12/12 | 100.0 | 12 | 9600 / 19.05 | 8000 / 16.39 | 2.23 / 1.86 | 0 / 0.0 | 2040.0 |
+| 800 | 1 | 5000 | oracle | 16/16/16 | 100.0 | 16 | 12800 / 25.4 | 11200 / 22.95 | 2.97 / 2.61 | 0 / 0.0 | 2955.0 |
+| 800 | 1 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 800 | 1 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 800 | 1 | 15000 | exact-help | 1/1/1 | 100.0 | 1 | 800 / 1.64 | 800 / 1.64 | 0.19 / 0.19 | 0 / 0.0 | 105.0 |
+| 800 | 1 | 15000 | help-all | 4/4/4 | 100.0 | 4 | 3200 / 6.56 | 3200 / 6.56 | 0.75 / 0.75 | 0 / 0.0 | 375.0 |
+| 800 | 1 | 15000 | hybrid | 4/4/4 | 100.0 | 4 | 3200 / 6.56 | 3200 / 6.56 | 0.75 / 0.75 | 0 / 0.0 | 375.0 |
+| 800 | 1 | 15000 | oracle | 6/6/6 | 100.0 | 6 | 4800 / 9.84 | 4800 / 9.84 | 1.12 / 1.12 | 0 / 0.0 | 900.0 |
+| 800 | 2 | 5000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | -12800 / -34.04 | 0.0 / -3.06 | 0 / 0.0 | 0.0 |
+| 800 | 2 | 5000 | longer-idle | 0/0/0 | n/a | 16 | 12800 / 25.4 | 0 / 0.0 | 2.97 / 0.0 | 0 / 0.0 | 35505.0 |
+| 800 | 2 | 5000 | exact-help | 7/7/7 | 100.0 | 7 | 5600 / 11.11 | -7200 / -19.15 | 1.3 / -1.72 | 0 / 0.0 | 630.0 |
+| 800 | 2 | 5000 | help-all | 14/14/14 | 100.0 | 14 | 11200 / 22.22 | -1600 / -4.26 | 2.6 / -0.38 | 0 / 0.0 | 1425.0 |
+| 800 | 2 | 5000 | hybrid | 18/17/17 | 94.44 | 17 | 13600 / 26.98 | 800 / 2.13 | 3.15 / 0.19 | 1 / 750.0 | 3315.0 |
+| 800 | 2 | 5000 | oracle | 39/39/39 | 100.0 | 39 | 31200 / 61.9 | 18400 / 48.94 | 7.24 / 4.4 | 0 / 0.0 | 6360.0 |
+| 800 | 2 | 15000 | lazy | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 800 | 2 | 15000 | longer-idle | 0/0/0 | n/a | 0 | 0 / 0.0 | 0 / 0.0 | 0.0 / 0.0 | 0 / 0.0 | 0.0 |
+| 800 | 2 | 15000 | exact-help | 5/5/5 | 100.0 | 5 | 4000 / 10.64 | 4000 / 10.64 | 0.96 / 0.96 | 0 / 0.0 | 300.0 |
+| 800 | 2 | 15000 | help-all | 10/10/10 | 100.0 | 10 | 8000 / 21.28 | 8000 / 21.28 | 1.91 / 1.91 | 0 / 0.0 | 735.0 |
+| 800 | 2 | 15000 | hybrid | 10/10/10 | 100.0 | 10 | 8000 / 21.28 | 8000 / 21.28 | 1.91 / 1.91 | 0 / 0.0 | 735.0 |
+| 800 | 2 | 15000 | oracle | 15/15/15 | 100.0 | 15 | 12000 / 31.91 | 12000 / 31.91 | 2.87 / 2.87 | 0 / 0.0 | 1410.0 |
+
+</details>
+
+### C. Windows process measurements
+
+Each profile and lead time used five alternating lazy/overlap pairs. Lazy waits for demand before spawning. Overlap starts one hidden Node child at the start of the same think interval. A background thread checks identity, initialization, notification and the listed schema. Only demand releases the single `tools/call`. Timing includes synchronous stub event logging. The example checks the returned echo, exact event sequence, EOF and exit status. All 60 calls succeeded and all 60 children exited. The six unrelated Node PIDs present before the final run were unchanged afterward.
+
+Values are medians [minimum, maximum] for five samples per cell. Handshake starts before spawn and ends after schema validation. Warm call measures just the exchange. Blocked includes any remaining startup and thread wakeup. Wall includes the simulated lead through the verified response. Working set and private bytes come from `GetProcessMemoryInfo` immediately after the call. The delay and extra allocation are inputs to the stub, separate from the cost assumptions in B.
+
+| Delay / extra MiB | Lead ms | Mode | Handshake ms | Warm call ms | Blocked ms | Wall ms | Working MiB | Private MiB |
+|---|---|---|---|---|---|---|---|---|
+| 0 / 0 | 100 | lazy | 55.04 [47.01, 58.62] | 0.33 [0.31, 0.39] | 55.37 [47.32, 59.01] | 155.52 [147.62, 159.52] | 48.99 [48.95, 49.07] | 20.35 [19.84, 20.41] |
+| 0 / 0 | 100 | overlap | 52.79 [51.08, 53.76] | 0.39 [0.35, 0.76] | 0.41 [0.36, 0.78] | 100.63 [100.51, 100.90] | 48.99 [48.96, 49.00] | 19.98 [19.82, 20.35] |
+| 0 / 0 | 500 | lazy | 58.95 [57.70, 60.24] | 0.34 [0.31, 0.40] | 59.26 [58.10, 60.61] | 559.60 [558.24, 560.98] | 48.96 [48.93, 49.10] | 20.36 [20.09, 20.53] |
+| 0 / 0 | 500 | overlap | 52.44 [51.76, 53.24] | 0.85 [0.54, 0.89] | 0.86 [0.55, 0.91] | 501.04 [500.85, 501.06] | 48.98 [48.92, 49.06] | 20.50 [19.82, 20.62] |
+| 30 / 15 | 100 | lazy | 84.87 [75.46, 90.72] | 0.36 [0.31, 0.36] | 85.18 [75.83, 91.08] | 185.25 [176.00, 191.44] | 64.02 [63.95, 64.11] | 35.38 [34.98, 35.66] |
+| 30 / 15 | 100 | overlap | 84.36 [82.75, 85.85] | 0.40 [0.38, 0.66] | 0.41 [0.39, 0.68] | 100.57 [100.44, 101.12] | 63.98 [63.97, 64.17] | 35.23 [34.92, 35.44] |
+| 30 / 15 | 500 | lazy | 85.32 [81.29, 91.86] | 0.38 [0.31, 0.40] | 85.70 [81.68, 92.18] | 585.81 [581.80, 592.57] | 64.00 [63.93, 64.02] | 35.12 [34.88, 35.18] |
+| 30 / 15 | 500 | overlap | 82.35 [81.55, 85.17] | 0.60 [0.51, 0.77] | 0.62 [0.53, 0.80] | 500.95 [500.69, 501.16] | 64.02 [63.93, 64.15] | 35.30 [34.96, 35.45] |
+| 350 / 60 | 100 | lazy | 402.95 [399.43, 413.79] | 0.35 [0.33, 0.37] | 403.30 [399.80, 414.12] | 503.38 [500.01, 514.52] | 109.21 [109.17, 109.42] | 80.50 [80.31, 80.82] |
+| 350 / 60 | 100 | overlap | 406.86 [405.09, 603.98] | 0.42 [0.35, 0.68] | 307.08 [305.36, 504.09] | 407.27 [405.76, 604.49] | 109.18 [109.12, 109.30] | 80.50 [80.01, 80.57] |
+| 350 / 60 | 500 | lazy | 412.95 [400.95, 413.81] | 0.34 [0.32, 0.41] | 413.27 [401.29, 414.23] | 913.37 [901.66, 914.42] | 109.14 [109.10, 109.25] | 80.25 [79.98, 80.66] |
+| 350 / 60 | 500 | overlap | 405.50 [404.18, 410.46] | 0.57 [0.55, 0.70] | 0.59 [0.57, 0.71] | 500.88 [500.63, 501.06] | 109.15 [109.11, 109.21] | 80.66 [79.98, 80.68] |
+
+For the slow stub, a 500 ms lead reduced median blocked time from 413.27 to 0.59 ms. A 100 ms lead left 307.08 ms of median wait. One handshake took 603.98 ms and lost 104.29 ms against its paired lazy run. The other four pairs saved 91.61 to 107.05 ms. The shorter lead is sensitive to startup jitter. Even the zero-delay stub spent tens of milliseconds starting Node. The warm exchange stayed below 1 ms. The stub profiles peaked at 20.62, 35.67 and 80.82 MiB of commit respectively. Background dispatch itself took 4.12 ms [3.50, 5.46] across 30 launches.
+
+The experiment exercised a standalone stub with `CREATE_NO_WINDOW`. It did not measure production help-reply overhead, console reuse, integration with delivery and cancellation, or real package-manager startup. Memory-time figures in B are modeled. The process samples in C are snapshots. No arbitrary server, Gateway action or approval command ran. Production safety and field opportunity rates remain untested.

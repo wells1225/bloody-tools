@@ -1,0 +1,25 @@
+{
+  "id": "compact_advertised_direct",
+  "mode": "compact",
+  "description": "Use advertised Warden and memory tools directly. Look up only cached Gateway actions.",
+  "steps": [
+    {"kind": "native", "tool": "grep", "think_ms_before": 1500},
+    {"kind": "backend", "tool": "warden__warden_delta_scan", "think_ms_before": 2100},
+    {"kind": "backend", "tool": "memory__search_nodes", "think_ms_before": 1900},
+    {"kind": "native", "tool": "read", "think_ms_before": 1800},
+    {"kind": "native", "tool": "edit", "think_ms_before": 3400},
+    {"kind": "backend", "tool": "warden__warden_list_learnings", "think_ms_before": 2000},
+    {"kind": "help_name", "tool": "bloody_tools_help", "query": "gateway__screen.displays", "think_ms_before": 1800},
+    {"kind": "backend", "tool": "gateway__screen.displays", "think_ms_before": 1400},
+    {"kind": "help_query", "tool": "bloody_tools_help", "query": "inspect accessibility controls on screen", "think_ms_before": 1900},
+    {"kind": "backend", "tool": "gateway__desktop.snapshot_tree", "think_ms_before": 1500},
+    {"kind": "backend", "tool": "memory__add_observations", "think_ms_before": 2600},
+    {"kind": "native", "tool": "diff", "think_ms_before": 3200},
+    {"kind": "native", "tool": "git", "think_ms_before": 1700},
+    {"kind": "backend", "tool": "warden__warden_delta_scan", "think_ms_before": 2500},
+    {"kind": "backend", "tool": "memory__search_nodes", "think_ms_before": 2300},
+    {"kind": "native", "tool": "read", "think_ms_before": 6200},
+    {"kind": "backend", "tool": "warden__warden_pr_command", "think_ms_before": 2200},
+    {"kind": "backend", "tool": "memory__add_observations", "think_ms_before": 1600}
+  ]
+}

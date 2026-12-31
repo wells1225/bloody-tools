@@ -23,6 +23,8 @@ use std::io;
 use workspace::Workspace;
 
 pub use cli::main;
+#[doc(hidden)]
+pub use discovery::discovery_probe;
 
 type Result<T> = std::result::Result<T, Error>;
 type Run = fn(&Workspace, &Args) -> Result<Reply>;

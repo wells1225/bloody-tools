@@ -100,13 +100,21 @@ impl Index {
     }
 
     pub fn search(&self, query: &str) -> Vec<Value> {
+        self.ranked(query, |row, _| row.clone())
+    }
+
+    fn ranked<T>(&self, query: &str, emit: impl Fn(&Value, Option<f32>) -> T) -> Vec<T> {
         let q = query.trim();
         if q.is_empty() {
-            return self.rows.clone();
+            return self.rows.iter().map(|row| emit(row, None)).collect();
         }
         let input = &q[..q.floor_char_boundary(4096.min(q.len()))];
         if let Some(ids) = self.names.get(&input.to_ascii_lowercase()) {
-            return ids.iter().take(5).map(|&i| self.rows[i].clone()).collect();
+            return ids
+                .iter()
+                .take(5)
+                .map(|&i| emit(&self.rows[i], None))
+                .collect();
         }
 
         let mut scores = vec![0.0_f32; self.rows.len()];
@@ -194,8 +202,31 @@ impl Index {
             .into_iter()
             .take(5)
             .take_while(|(_, score)| *score >= cutoff)
-            .map(|(i, _)| self.rows[i].clone())
+            .map(|(i, score)| emit(&self.rows[i], Some(score)))
             .collect()
+    }
+}
+
+/// Replay flat search fixtures with all native tools. Exact matches have no score.
+pub fn discovery_probe(tools: &[Value]) -> impl Fn(&str) -> Vec<(String, Option<f32>)> + use<> {
+    let mut index = Index::new(&Backends::default(), |_| true, false);
+    for tool in tools {
+        index.add(
+            json!({"name":tool["name"]}),
+            tool["description"].as_str().unwrap(),
+            tool["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap()),
+            &[],
+            "",
+        );
+    }
+    move |query| {
+        index.ranked(query, |row, score| {
+            (row["name"].as_str().unwrap().to_owned(), score)
+        })
     }
 }
 
