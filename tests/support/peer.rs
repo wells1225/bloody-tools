@@ -24,7 +24,7 @@ pub fn hidden_console_with(pid: u32) -> bool {
             return true;
         }
         // A static user32 import fails before main in an AppContainer on an
-        // isolated desktop. Only a console with a window needs a visibility check.
+        // isolated desktop.
         let module = LoadLibraryExW(
             windows_sys::w!("user32.dll"),
             std::ptr::null_mut(),

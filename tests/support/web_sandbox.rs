@@ -1,6 +1,11 @@
-use super::{Fixture, bin};
-use serde_json::Value;
-use std::{env, fs, io, path::Path, process::Command};
+use super::{Fixture, bin, frames};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub(super) const URL: &str = "https://example.org/sandbox-probe";
 
@@ -63,13 +68,13 @@ pub(super) fn test() {
     #[cfg(not(any(target_os = "linux", windows)))]
     let supported = false;
 
+    let scratch_parent = f.0.path();
     let command = || {
         let mut cmd = Command::new(bin());
-        // Make the private scratch directory a sibling of the test file.
-        cmd.current_dir(f.0.path())
-            .env("TMPDIR", f.0.path())
-            .env("TMP", f.0.path())
-            .env("TEMP", f.0.path())
+        cmd.current_dir(scratch_parent)
+            .env("TMPDIR", scratch_parent)
+            .env("TMP", scratch_parent)
+            .env("TEMP", scratch_parent)
             .env("BRISK_PRIVATE_MARKER_TEST", "parent only")
             .arg("--json");
         cmd
@@ -122,6 +127,39 @@ pub(super) fn test() {
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(!output.status.success());
         assert_eq!(reply["error"]["code"], "timeout", "{reply}");
+
+        let mut session = command()
+            .args([
+                "--sandbox-web-tools",
+                "--browser",
+                path,
+                "--firecrawl",
+                path,
+                "rpc",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = session.stdin.take().unwrap();
+        for request in [
+            json!({"tool":"browse","args":{"html":"sandbox-probe"}}),
+            json!({"tool":"read","args":{"path":"outside"}}),
+            json!({"tool":"scrape","args":{"url":URL}}),
+        ] {
+            writeln!(input, "{request}").unwrap();
+        }
+        drop(input);
+        let output = session.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let replies = frames(&output.stdout);
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["data"]["content"], "denied", "{replies:?}");
+        assert_eq!(replies[1]["data"]["text"], "readable", "{replies:?}");
+        assert_eq!(replies[2]["data"]["markdown"], "denied", "{replies:?}");
+        let page_dir = replies[0]["data"]["title"].as_str().unwrap();
+        let scrape_dir = replies[2]["data"]["metadata"]["title"].as_str().unwrap();
+        assert_ne!(page_dir, scrape_dir);
         assert_eq!(
             fs::read_dir(f.0.path()).unwrap().count(),
             1,

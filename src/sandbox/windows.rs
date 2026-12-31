@@ -5,6 +5,7 @@ use crate::{
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File};
 use std::io;
+use std::marker::PhantomData;
 use std::os::windows::{
     ffi::OsStrExt,
     fs::OpenOptionsExt,
@@ -27,8 +28,9 @@ use windows_sys::Win32::{
         WinCapabilityInternetClientSid,
     },
     Storage::FileSystem::{
-        FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+        DELETE, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        WRITE_DAC,
     },
     System::{
         SystemServices::SE_GROUP_ENABLED,
@@ -47,7 +49,6 @@ type SidBuffer = [u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>(
 fn internet_client() -> io::Result<SidBuffer> {
     let mut sid = SidBuffer::default();
     let mut bytes = size_of_val(&sid) as u32;
-    // CreateWellKnownSid writes into caller-owned, DWORD-aligned storage.
     if unsafe {
         CreateWellKnownSid(
             WinCapabilityInternetClientSid,
@@ -80,7 +81,7 @@ pub(super) fn capture(
     };
     let (out, writer) = io::pipe()?;
     let profile = Profile::create(scratch)?;
-    let directory = grant_scratch(scratch, profile.sid)?;
+    let directory = grant_and_pin_scratch(scratch, profile.sid)?;
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid,
         Capabilities: &mut capability,
@@ -96,7 +97,7 @@ pub(super) fn capture(
 }
 
 // On Windows 11 a derived SID alone makes CreateProcessW fail with
-// ERROR_FILE_NOT_FOUND. Never reuse or remove a pre-existing profile.
+// ERROR_FILE_NOT_FOUND.
 struct Profile {
     name: Vec<u16>,
     sid: PSID,
@@ -163,8 +164,7 @@ fn check(code: u32) -> io::Result<()> {
     }
 }
 
-fn grant_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
-    // Pin the new directory through launch. Never edit the executable's ACL.
+fn grant_and_pin_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
     let directory = File::options()
         .access_mode(READ_CONTROL | WRITE_DAC)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -172,7 +172,7 @@ fn grant_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
         .open(scratch)?;
     let handle = directory.as_raw_handle();
     let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_ALL_ACCESS,
+        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE,
         grfAccessMode: GRANT_ACCESS,
         grfInheritance: CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
         Trustee: TRUSTEE_W {
@@ -212,9 +212,12 @@ fn grant_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
     Ok(directory)
 }
 
-struct Attributes(Vec<usize>);
+struct Attributes<'a> {
+    storage: Vec<usize>,
+    values: PhantomData<&'a ()>,
+}
 
-impl Attributes {
+impl<'a> Attributes<'a> {
     fn new() -> io::Result<Self> {
         let mut bytes = 0;
         // The sizing call intentionally fails and supplies the required byte count.
@@ -227,14 +230,17 @@ impl Attributes {
             {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self(storage))
+            Ok(Self {
+                storage,
+                values: PhantomData,
+            })
         }
     }
 
-    fn add<T>(&mut self, id: u32, value: &T) -> io::Result<()> {
+    fn add<T>(&mut self, id: u32, value: &'a T) -> io::Result<()> {
         if unsafe {
             UpdateProcThreadAttribute(
-                self.0.as_mut_ptr().cast(),
+                self.storage.as_mut_ptr().cast(),
                 0,
                 id as usize,
                 from_ref(value).cast(),
@@ -250,9 +256,9 @@ impl Attributes {
     }
 }
 
-impl Drop for Attributes {
+impl Drop for Attributes<'_> {
     fn drop(&mut self) {
-        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) };
+        unsafe { DeleteProcThreadAttributeList(self.storage.as_mut_ptr().cast()) };
     }
 }
 
@@ -278,7 +284,6 @@ fn spawn(
             return Err(io::Error::last_os_error());
         }
     }
-    // Both values and everything they reference outlive the attribute list.
     let mut attributes = Attributes::new()?;
     attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
     attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
@@ -291,15 +296,13 @@ fn spawn(
             hStdError: handles[2],
             ..Default::default()
         },
-        lpAttributeList: attributes.0.as_mut_ptr().cast(),
+        lpAttributeList: attributes.storage.as_mut_ptr().cast(),
     };
     let mut info = PROCESS_INFORMATION::default();
     let flags = EXTENDED_STARTUPINFO_PRESENT
         | CREATE_SUSPENDED
         | CREATE_NO_WINDOW
         | CREATE_UNICODE_ENVIRONMENT;
-    // CreateProcessW may modify the command line. The returned handles are ours
-    // only on success, and the parent's copy of the writer closes on return.
     unsafe {
         if CreateProcessW(
             program.as_ptr(),
@@ -370,7 +373,6 @@ fn command_line(cmd: &Command) -> io::Result<Vec<u16>> {
 }
 
 fn environment(cmd: &Command) -> io::Result<Vec<u16>> {
-    // external::isolate clears the environment and uses only ASCII variable names.
     let mut vars: Vec<_> = cmd
         .get_envs()
         .filter_map(|(k, v)| v.map(|v| (k, v)))

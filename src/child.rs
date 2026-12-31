@@ -326,7 +326,6 @@ impl Drop for Suspended {
             Foundation::WAIT_OBJECT_0,
             System::Threading::{INFINITE, TerminateProcess, WaitForSingleObject},
         };
-        // Also cover failures before job assignment, while the child is suspended.
         let handle = self.process.as_raw_handle();
         unsafe {
             if WaitForSingleObject(handle, 0) != WAIT_OBJECT_0 {

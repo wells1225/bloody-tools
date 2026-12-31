@@ -37,7 +37,6 @@ struct PathBeneath {
 
 pub(super) fn supported() -> bool {
     const CREATE_RULESET_VERSION: libc::c_uint = 1;
-    // The version query takes no attribute buffer.
     unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -62,7 +61,7 @@ fn ruleset() -> io::Result<OwnedFd> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // The kernel returns a new close-on-exec descriptor on success.
+    // A successful landlock_create_ruleset transfers ownership of an O_CLOEXEC fd.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
 }
 
@@ -76,7 +75,6 @@ fn allow(rules: &OwnedFd, path: &Path, rights: u64) -> io::Result<()> {
         allowed_access: rights,
         parent_fd: file.as_raw_fd(),
     };
-    // Both descriptors and the packed attribute live through add_rule.
     if unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,

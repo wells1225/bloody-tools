@@ -1,4 +1,3 @@
-//! Measure complete Brisk web requests in alternating pairs. See docs/sandbox-plan.md.
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
@@ -345,7 +344,6 @@ impl LocalServer {
 impl Drop for LocalServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Wake the blocking accept without putting a polling delay in measured requests.
         if TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).is_ok()
             && let Some(thread) = self.thread.take()
         {
@@ -354,8 +352,7 @@ impl Drop for LocalServer {
     }
 }
 
-// Brisk launches this executable as an offline fcb peer. Check isolation on every sample.
-fn probe() -> Result<()> {
+fn run_fcb_fixture() -> Result<()> {
     let result = match fs::read_to_string("../outside") {
         Ok(contents) if contents == MARKER => "readable",
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => "access denied",
@@ -377,7 +374,7 @@ fn main() -> Result<()> {
     if env::args_os().nth(1).is_some_and(|v| v == "scrape")
         && env::args_os().nth(2).is_some_and(|v| v == PROBE_URL)
     {
-        return probe();
+        return run_fcb_fixture();
     }
     let opts = options()?;
     let temp = tempfile::tempdir()?;
