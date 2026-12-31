@@ -261,64 +261,85 @@ reports p95 only at 100 or more measured pairs.
 
 ### Windows 11 x64
 
-Preparing one unused profile cut the median overhead of back-to-back RPC
-calls by about half. The first call still pays for registration. Long gaps
-can erase the saving. No browser process, page state, or scratch contents
-carry over to the next request.
+#### Time to get a result
 
-The [matched runs](results/sandbox-windows-prefetch.jsonl) compare release
-builds `77ebafb` and `ad8a1fe` on Windows 11 build 26300, a Ryzen 7 9800X3D,
-Rust 1.100.1, and Blood Browser 0.1.12. Use the same benchmark executable
-and the PowerShell command above for both builds. Alternate which build goes
-first in each of five sets. Each row covers 101 measured pairs after five
-warmup pairs. All 4,040 pairs passed. The scraper fixture measures local
-launch and file access. It cannot predict a real site's fetch time.
+Brisk now skips the hidden console for sandboxed calls. The launcher prepares
+scratch while Windows removes the profile registration. The ordinary launch
+path still uses the hidden console for compatibility.
 
-The table shows milliseconds added by isolation. For each run, subtract the
-off value from the on value at the same percentile. Take the median of the
-five results. The p95 columns use the same calculation.
+The [release runs](results/sandbox-windows-detached.jsonl) compare `4bb0115`
+and `804608c` on Windows 11 build 26300, a Ryzen 7 9800X3D, Rust 1.100.1
+and Blood Browser 0.1.12. Run the PowerShell command
+above against both builds with the benchmark from `4bb0115`. Alternate the
+first build across five sets. Each row covers 101 measured pairs after five
+warmup pairs. All 4,040 pairs passed. The table shows total time with the
+sandbox enabled, in milliseconds. Each column uses the middle of five runs.
+Percentages compare the two medians.
 
-| Workload | Median before | Median after | p95 before | p95 after |
-| --- | ---: | ---: | ---: | ---: |
-| RPC, inline browser | 16.036 | 7.077 | 21.031 | 9.682 |
-| RPC, scraper fixture | 13.889 | 6.159 | 18.564 | 8.547 |
-| CLI, inline browser | 19.729 | 19.309 | 24.187 | 22.417 |
-| CLI, scraper fixture | 18.336 | 18.908 | 22.167 | 23.616 |
+| Workload | Median before | Median after | Reduction | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RPC, inline browser | 26.034 | 16.834 | 35.3% | 30.058 | 20.567 |
+| RPC, scraper fixture | 20.530 | 12.289 | 40.1% | 28.273 | 16.351 |
+| CLI, inline browser | 45.105 | 37.741 | 16.3% | 56.150 | 49.365 |
+| CLI, scraper fixture | 42.729 | 32.804 | 23.2% | 51.575 | 42.107 |
 
-With isolation on, the browser RPC response arrived 9.382 ms sooner across
-matched runs, with savings of 7.177 to 11.836 ms. The scraper fixture saved
-8.280 ms, with a range of 7.341 to 9.770 ms. These are medians of the
-within-set differences in response time. The PC also ran other workloads.
-With isolation off, the browser and fixture medians also fell by 1.263 ms
-and 0.167 ms respectively. Treat the figures as measurements on this host.
+Within matched sets the median RPC saving was 8.797 ms (7.608 to 10.953)
+for the browser and 8.802 ms (6.921 to 10.013) for the scraper fixture.
+The corresponding changes in the unsandboxed controls were +0.422 and
+−0.092 ms. Differences within each set need not equal the difference
+between the two medians in the table.
 
-A separate trace of 41 inline calls after five warmups put the median cost
-of profile registration at 6.668 ms. Creating the suspended child took
-3.620 ms and deleting the registration took 2.820 ms. Both still happen
-before each tool runs. The next registration runs while the current tool
-works. Granting scratch access before creating subdirectories also avoids
-a recursive permission update.
+The fixture checks file access without a network request. These measurements
+do not predict the rendering or network time of a live site.
 
-The [session check](results/sandbox-windows-sessions.jsonl) measured process
-start through exit, including the last profile cleanup. Each of five sets
-alternated builds for 21 pairs per session length after two warmup pairs.
-The client checked every inline browser response ID, both page markers,
-and scratch cleanup. For a single page, first response times overlapped.
-Closing the session took about 3 ms longer. Four-page sessions finished
-sooner in all five sets, with savings of 21.8 to 54.4 ms including cleanup.
+A [session check](results/sandbox-windows-detached-sessions.jsonl) measured
+startup through exit, including unused profile cleanup. In each of five sets
+the client alternated builds for 21 pairs after two warmup pairs and checked
+every reply ID, page markers and scratch cleanup. Median time for a one-page
+session went from 61.8 to 50.8 ms. For four pages it went from 143.3 to 101.4 ms.
 
-One-shot CLI measurements showed no consistent speedup. The scraper fixture
-looked slower in the main comparison. A [second check](results/sandbox-windows-cli.jsonl)
-alternated builds within each trial. Each of five runs covered 101 trials
-after five warmups, with both flag settings on each build. The client timed
-process start through exit and checked each sibling read. Each row reports
-the four medians in microseconds. The new sandboxed CLI median ranged from
-0.157 ms slower to 0.814 ms faster across runs.
+#### Cost of isolation
 
-The [initial measurements](results/sandbox-windows-x64.jsonl) cover the
-earlier build `d8353a1`. Both Windows builds in the new comparison exceed
-the provisional targets of 2 ms added at the median and 5 ms at p95.
-Keep isolation opt-in while evaluating compatibility and latency.
+The sandboxed tool can start faster than the ordinary tool because it skips
+console setup. To isolate that effect, the [matched console runs](results/sandbox-windows-matched.jsonl) used temporary
+copies of both builds with `DETACHED_PROCESS` in place of `CREATE_NO_WINDOW`
+in `src/child.rs` and, where present, `src/sandbox/windows.rs`. Only the
+benchmark copies changed. Both modes ran without a console.
+
+For each workload, open four RPC sessions in this order. A and B run the
+previous build with the flag off and on. C and D run the new build the same
+way. Cycle the request order through ABDC, BCAD, CDBA and DACB. Check the
+same replies as the benchmark. Run five sets of five warmup rounds and 101
+measured rounds. All 2,020 pairs passed. Subtract the off median from the on
+median within each set, then take the middle difference in milliseconds.
+
+| Workload | Added before | Added after | Reduction |
+| --- | ---: | ---: | ---: |
+| RPC, inline browser | 7.871 | 6.966 | 11.5% |
+| RPC, scraper fixture | 6.876 | 5.863 | 14.7% |
+
+Computing the reduction within each matched set first gives a median saving
+of 0.759 ms for the browser and 1.004 ms for the fixture. The saving was
+positive in every set. The added cost did not halve again. The browser p95
+with isolation enabled reached 50.840 ms in one of the five matched runs.
+
+In a separate trace of the previous launcher, deleting the profile alone
+took 2.610 ms for the browser and 3.776 ms for the fixture at the median
+across 61 calls after five warmups. Tool code must wait for deletion.
+Keep the flag off by default. These results still exceed the provisional
+targets of 2 ms added at the median and 5 ms at p95.
+
+#### Earlier measurements
+
+The [first Windows runs](results/sandbox-windows-x64.jsonl) used `d8353a1`.
+Preparing a single unused profile during the preceding call then cut the
+[median added RPC time](results/sandbox-windows-prefetch.jsonl) from 16.036
+to 7.077 ms for the browser and 13.889 to 6.159 ms for the fixture between
+`77ebafb` and `ad8a1fe`. That change helped [four-page sessions](results/sandbox-windows-sessions.jsonl)
+but produced no consistent [one-shot CLI gain](results/sandbox-windows-cli.jsonl).
+The median reductions in added RPC time within each set were 8.119 ms for
+the browser and 7.965 ms for the fixture. The first call and calls after
+expiry still pay for a new registration.
 
 ### Linux x86-64
 
