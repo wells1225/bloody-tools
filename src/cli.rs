@@ -28,7 +28,7 @@ const GUIDE: &str = "Usage: brisk [--root DIR] [--json] TOOL [ARGS]
        brisk --allow-browser mcp          Allow agents to browse trusted pages (unaudited)
        brisk --browser FILE browse URL    Use a specific absolute browser path
        brisk --firecrawl FILE scrape URL  Fetch a public page with a separate fcb executable
-       brisk --sandbox-web-tools ...      Require Linux Landlock for browse and scrape (off by default)
+       brisk --sandbox-web-tools ...      Require Linux Landlock or Windows AppContainer for browse and scrape (off by default)
        brisk --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).

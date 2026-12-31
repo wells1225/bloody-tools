@@ -13,9 +13,7 @@ pub(super) fn peer() {
         assert!(env::var_os(name).is_none(), "{name} leaked");
     }
     let cwd = env::current_dir().unwrap();
-    for name in ["TMP", "HOME", "USERPROFILE"] {
-        assert!(same_file::is_same_file(env::var_os(name).unwrap(), &cwd).unwrap());
-    }
+    super::web_sandbox::check_scratch(&cwd);
     fs::write("page.tmp", "fixture").unwrap();
     let argv = env::args().skip(1).collect::<Vec<_>>();
     assert_eq!(argv[1..3], ["--json", "--concurrency=1"]);

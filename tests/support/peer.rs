@@ -7,16 +7,41 @@ use std::time::Duration;
 #[cfg(windows)]
 pub fn hidden_console_with(pid: u32) -> bool {
     use windows_sys::Win32::{
-        System::Console::{GetConsoleProcessList, GetConsoleWindow},
-        UI::WindowsAndMessaging::IsWindowVisible,
+        Foundation::{FreeLibrary, HWND},
+        System::{
+            Console::{GetConsoleProcessList, GetConsoleWindow},
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        },
     };
     let mut ids = [0; 8];
     unsafe {
         let count = GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) as usize;
+        if count > ids.len() || !ids[..count].contains(&pid) {
+            return false;
+        }
         let window = GetConsoleWindow();
-        count <= ids.len()
-            && ids[..count].contains(&pid)
-            && (window.is_null() || IsWindowVisible(window) == 0)
+        if window.is_null() {
+            return true;
+        }
+        // A static user32 import fails before main in an AppContainer on an
+        // isolated desktop. Only a console with a window needs a visibility check.
+        let module = LoadLibraryExW(
+            windows_sys::w!("user32.dll"),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if module.is_null() {
+            return false;
+        }
+        type Visible = unsafe extern "system" fn(HWND) -> i32;
+        let hidden =
+            GetProcAddress(module, c"IsWindowVisible".as_ptr().cast()).is_some_and(|addr| {
+                let visible =
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, Visible>(addr);
+                visible(window) == 0
+            });
+        FreeLibrary(module);
+        hidden
     }
 }
 

@@ -1,7 +1,5 @@
 use crate::{
-    Args, Error, MAX_FRAME, Reply, Result, Workspace,
-    child::{Captured, Managed},
-    document, encoded_len,
+    Args, Error, MAX_FRAME, Reply, Result, Workspace, child::Captured, document, encoded_len,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -165,12 +163,14 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
     let timeout = args.num("timeout_ms", 5000);
     let mut cmd = command(program, args, format, timeout)?;
     let scratch = crate::external::isolate(&mut cmd, "brisk-page-")?;
-    ws.permissions.web_sandbox.apply(&mut cmd, scratch.path())?;
     ws.backends.disconnect_if_exclusive();
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 1000);
-    match Managed::capture(cmd, None, MAX_OUTPUT, deadline, || {
-        Error::new("timeout", "Blood Browser exceeded its process deadline.").uncertain()
-    })? {
+    match ws
+        .permissions
+        .web_sandbox
+        .capture(cmd, scratch.path(), MAX_OUTPUT, deadline, || {
+            Error::new("timeout", "Blood Browser exceeded its process deadline.").uncertain()
+        })? {
         Captured::Truncated(_) => Err(Error::limit(
             "Page exceeds the response budget. Narrow the selection",
         )),

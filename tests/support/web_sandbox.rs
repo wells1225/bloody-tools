@@ -1,8 +1,30 @@
 use super::{Fixture, bin};
 use serde_json::Value;
-use std::{env, fs, io, process::Command};
+use std::{env, fs, io, path::Path, process::Command};
 
 pub(super) const URL: &str = "https://example.org/sandbox-probe";
+
+pub(super) fn check_scratch(cwd: &Path) {
+    for name in ["HOME", "USERPROFILE", "TMPDIR"] {
+        assert!(same_file::is_same_file(env::var_os(name).unwrap(), cwd).unwrap());
+    }
+    let tmp = std::path::PathBuf::from(env::var_os("TMP").unwrap());
+    assert!(same_file::is_same_file(env::var_os("TEMP").unwrap(), &tmp).unwrap());
+    #[cfg(windows)]
+    if tmp.starts_with(cwd.join("Packages")) {
+        // Windows redirects AppContainer TEMP and TMP under LOCALAPPDATA.
+        let local = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        assert_eq!(
+            local.parent().unwrap().parent().unwrap(),
+            cwd.join("Packages")
+        );
+        assert_eq!(local.file_name().unwrap(), "AC");
+        assert_eq!(tmp, local.join("Temp"));
+        fs::write(tmp.join("temp-probe"), "inside").unwrap();
+        return;
+    }
+    assert!(same_file::is_same_file(tmp, cwd).unwrap());
+}
 
 pub(super) fn probe() -> String {
     fs::write("inside", "scratch").unwrap();
@@ -36,9 +58,22 @@ pub(super) fn test() {
             1u32,
         ) >= 3
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    let supported = true;
+    #[cfg(not(any(target_os = "linux", windows)))]
     let supported = false;
 
+    let command = || {
+        let mut cmd = Command::new(bin());
+        // Make the private scratch directory a sibling of the test file.
+        cmd.current_dir(f.0.path())
+            .env("TMPDIR", f.0.path())
+            .env("TMP", f.0.path())
+            .env("TEMP", f.0.path())
+            .env("BRISK_PRIVATE_MARKER_TEST", "parent only")
+            .arg("--json");
+        cmd
+    };
     for (args, field) in [
         (
             &["--browser", path, "browse", "--html", "sandbox-probe"][..],
@@ -47,12 +82,7 @@ pub(super) fn test() {
         (&["--firecrawl", path, "scrape", URL][..], "markdown"),
     ] {
         for sandbox in [false, true] {
-            let mut cmd = Command::new(bin());
-            // Make the private scratch directory a sibling of the test file.
-            cmd.current_dir(f.0.path())
-                .env("TMPDIR", f.0.path())
-                .env("TMP", f.0.path())
-                .arg("--json");
+            let mut cmd = command();
             if sandbox {
                 cmd.arg("--sandbox-web-tools");
             }
@@ -76,8 +106,36 @@ pub(super) fn test() {
         "readable"
     );
     if supported {
-        println!("ok: Landlock denied browser and scraper access outside scratch");
+        let output = command()
+            .args([
+                "--sandbox-web-tools",
+                "--browser",
+                path,
+                "browse",
+                "--html",
+                "hang",
+                "--timeout-ms",
+                "100",
+            ])
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success());
+        assert_eq!(reply["error"]["code"], "timeout", "{reply}");
+        assert_eq!(
+            fs::read_dir(f.0.path()).unwrap().count(),
+            1,
+            "scratch was not removed"
+        );
+        let engine = if cfg!(windows) {
+            "Windows AppContainer"
+        } else {
+            "Landlock"
+        };
+        println!(
+            "ok: {engine} denied browser and scraper access outside scratch and cleaned up after timeout"
+        );
     } else {
-        println!("ok: unsupported web sandbox refused before launch (Landlock denial untested)");
+        println!("ok: unsupported web sandbox refused before launch");
     }
 }

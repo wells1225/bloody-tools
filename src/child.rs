@@ -1,7 +1,10 @@
 use crate::{Error, Result};
 use std::io::{self, Read, Write};
 #[cfg(windows)]
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::{
+    io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+    process::{ChildExt, ExitStatusExt},
+};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -53,32 +56,15 @@ impl Managed {
         } else {
             None
         };
-        let (send, recv) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("brisk-output".into())
-            .spawn(move || {
-                let mut buf = vec![];
-                let result = out
-                    .take(bytes as u64 + 1)
-                    .read_to_end(&mut buf)
-                    .map(|_| buf);
-                let _ = send.send(result);
-            })?;
-        let mut buf = recv
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| timeout())??;
-        if buf.len() > bytes {
-            buf.truncate(bytes);
-            return Ok(Captured::Truncated(buf));
-        }
-        let status = child.wait_until(deadline)?.ok_or_else(timeout)?;
-        if status.success()
+        let result = capture_output(out, bytes, deadline, timeout, |end| child.wait_until(end))?;
+        if let Captured::Complete(status, _) = &result
+            && status.success()
             && let Some(rx) = sent
         {
             rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| timeout())??;
         }
-        Ok(Captured::Complete(status, buf))
+        Ok(result)
     }
 
     pub fn spawn(cmd: &mut Command, #[cfg(windows)] reuse_console: bool) -> io::Result<Self> {
@@ -95,7 +81,7 @@ impl Managed {
         }
         let child = cmd.spawn()?;
         #[cfg(windows)]
-        let job = match assign_job_and_resume(&child) {
+        let job = match assign_job_and_resume(child.as_handle(), child.main_thread_handle()) {
             Ok(job) => job,
             Err(e) => {
                 let mut child = child;
@@ -115,18 +101,9 @@ impl Managed {
     pub fn wait_until(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         #[cfg(windows)]
         {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::{
-                Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-                System::Threading::WaitForSingleObject,
-            };
-            let handle = self.child.as_raw_handle();
-            let ms = millis_left(deadline);
-            match unsafe { WaitForSingleObject(handle, ms) } {
-                WAIT_OBJECT_0 => self.try_wait(),
-                WAIT_TIMEOUT => Ok(None),
-                _ => Err(io::Error::last_os_error()),
-            }
+            let status = wait_for_process(self.child.as_handle(), deadline)?;
+            self.reaped = status.is_some();
+            Ok(status)
         }
         #[cfg(not(windows))]
         {
@@ -171,6 +148,7 @@ impl Managed {
         }
     }
 
+    #[cfg(not(windows))]
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -209,6 +187,35 @@ impl Managed {
     }
 }
 
+fn capture_output(
+    out: impl Read + Send + 'static,
+    bytes: usize,
+    deadline: Instant,
+    timeout: fn() -> Error,
+    wait_until: impl FnOnce(Instant) -> io::Result<Option<ExitStatus>>,
+) -> Result<Captured> {
+    let (send, recv) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("brisk-output".into())
+        .spawn(move || {
+            let mut buf = vec![];
+            let result = out
+                .take(bytes as u64 + 1)
+                .read_to_end(&mut buf)
+                .map(|_| buf);
+            let _ = send.send(result);
+        })?;
+    let mut buf = recv
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| timeout())??;
+    if buf.len() > bytes {
+        buf.truncate(bytes);
+        return Ok(Captured::Truncated(buf));
+    }
+    let status = wait_until(deadline)?.ok_or_else(timeout)?;
+    Ok(Captured::Complete(status, buf))
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 fn millis_left(deadline: Instant) -> u32 {
     let left = deadline.saturating_duration_since(Instant::now());
@@ -229,9 +236,10 @@ impl Drop for Managed {
 }
 
 #[cfg(windows)]
-fn assign_job_and_resume(child: &Child) -> io::Result<OwnedHandle> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::os::windows::process::ChildExt;
+fn assign_job_and_resume(
+    process: BorrowedHandle<'_>,
+    thread: BorrowedHandle<'_>,
+) -> io::Result<OwnedHandle> {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -253,11 +261,78 @@ fn assign_job_and_resume(child: &Child) -> io::Result<OwnedHandle> {
             std::ptr::from_ref(&limits).cast(),
             size_of_val(&limits) as u32,
         ) == 0
-            || AssignProcessToJobObject(handle, child.as_raw_handle()) == 0
-            || ResumeThread(child.main_thread_handle().as_raw_handle()) == u32::MAX
+            || AssignProcessToJobObject(handle, process.as_raw_handle()) == 0
+            || ResumeThread(thread.as_raw_handle()) == u32::MAX
         {
             return Err(io::Error::last_os_error());
         }
         Ok(job)
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_process(
+    process: BorrowedHandle<'_>,
+    deadline: Instant,
+) -> io::Result<Option<ExitStatus>> {
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+    };
+    let handle = process.as_raw_handle();
+    let mut code = 0;
+    unsafe {
+        match WaitForSingleObject(handle, millis_left(deadline)) {
+            WAIT_OBJECT_0 if GetExitCodeProcess(handle, &mut code) != 0 => {
+                Ok(Some(ExitStatus::from_raw(code)))
+            }
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+// CreateProcessW returns raw handles that cannot be converted to std::process::Child.
+#[cfg(windows)]
+pub(crate) struct Suspended {
+    pub process: OwnedHandle,
+    pub thread: OwnedHandle,
+}
+
+#[cfg(windows)]
+impl Suspended {
+    pub fn capture(
+        self,
+        out: io::PipeReader,
+        bytes: usize,
+        deadline: Instant,
+        timeout: fn() -> Error,
+    ) -> Result<Captured> {
+        if Instant::now() >= deadline {
+            return Err(timeout());
+        }
+        let process = self.process.as_handle();
+        let _job = assign_job_and_resume(process, self.thread.as_handle())?;
+        capture_output(out, bytes, deadline, timeout, |end| {
+            wait_for_process(process, end)
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0,
+            System::Threading::{INFINITE, TerminateProcess, WaitForSingleObject},
+        };
+        // Also cover failures before job assignment, while the child is suspended.
+        let handle = self.process.as_raw_handle();
+        unsafe {
+            if WaitForSingleObject(handle, 0) != WAIT_OBJECT_0 {
+                TerminateProcess(handle, 1);
+                WaitForSingleObject(handle, INFINITE);
+            }
+        }
     }
 }

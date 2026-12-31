@@ -1,0 +1,447 @@
+use crate::{
+    Error, Result,
+    child::{Captured, Suspended},
+};
+use std::ffi::{OsStr, c_void};
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::{
+    ffi::OsStrExt,
+    fs::OpenOptionsExt,
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
+};
+use std::path::Path;
+use std::process::Command;
+use std::ptr::{from_ref, null, null_mut};
+use std::time::Instant;
+use windows_sys::Win32::{
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, TRUE},
+    Security::{
+        Authorization::{
+            EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_FILE_OBJECT, SetEntriesInAclW,
+            SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_W,
+        },
+        CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, FreeSid,
+        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
+        OBJECT_INHERIT_ACE, PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+        WinCapabilityInternetClientSid,
+    },
+    Storage::FileSystem::{
+        FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+    },
+    System::{
+        SystemServices::SE_GROUP_ENABLED,
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+            InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+        },
+    },
+};
+
+type SidBuffer = [u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
+
+fn internet_client() -> io::Result<SidBuffer> {
+    let mut sid = SidBuffer::default();
+    let mut bytes = size_of_val(&sid) as u32;
+    // CreateWellKnownSid writes into caller-owned, DWORD-aligned storage.
+    if unsafe {
+        CreateWellKnownSid(
+            WinCapabilityInternetClientSid,
+            null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(sid)
+}
+
+pub(super) fn supported() -> bool {
+    internet_client().is_ok()
+}
+
+pub(super) fn capture(
+    cmd: Command,
+    scratch: &Path,
+    bytes: usize,
+    deadline: Instant,
+    timeout: fn() -> Error,
+) -> Result<Captured> {
+    let mut internet = internet_client()?;
+    let mut capability = SID_AND_ATTRIBUTES {
+        Sid: internet.as_mut_ptr().cast(),
+        Attributes: SE_GROUP_ENABLED as u32,
+    };
+    let (out, writer) = io::pipe()?;
+    let profile = Profile::create(scratch)?;
+    let directory = grant_scratch(scratch, profile.sid)?;
+    let security = SECURITY_CAPABILITIES {
+        AppContainerSid: profile.sid,
+        Capabilities: &mut capability,
+        CapabilityCount: 1,
+        Reserved: 0,
+    };
+    let child = spawn(&cmd, scratch, &security, writer);
+    // The suspended child already has its token. Remove registration before
+    // running any tool code, even if the tool later hangs or spawns children.
+    profile.delete()?;
+    drop(directory);
+    child?.capture(out, bytes, deadline, timeout)
+}
+
+// On Windows 11 a derived SID alone makes CreateProcessW fail with
+// ERROR_FILE_NOT_FOUND. Never reuse or remove a pre-existing profile.
+struct Profile {
+    name: Vec<u16>,
+    sid: PSID,
+}
+
+impl Profile {
+    fn create(scratch: &Path) -> io::Result<Self> {
+        let suffix = scratch.file_name().unwrap().to_string_lossy();
+        let label = format!("brisk.{}.{suffix}", std::process::id()).to_ascii_lowercase();
+        // Windows relocates TEMP/TMP under the explicitly supplied LOCALAPPDATA.
+        fs::create_dir_all(scratch.join("Packages").join(&label).join(r"AC\Temp"))?;
+        let name = wide(OsStr::new(&label))?;
+        let mut sid = null_mut();
+        let hr = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        if hr < 0 {
+            return Err(io::Error::from_raw_os_error(hr & 0xffff));
+        }
+        Ok(Self { name, sid })
+    }
+
+    fn delete(mut self) -> io::Result<()> {
+        let hr = unsafe { DeleteAppContainerProfile(self.name.as_ptr()) };
+        if hr < 0 {
+            return Err(io::Error::from_raw_os_error(hr & 0xffff));
+        }
+        self.name.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.name.is_empty() {
+                DeleteAppContainerProfile(self.name.as_ptr());
+            }
+            FreeSid(self.sid);
+        }
+    }
+}
+
+struct Local(*mut c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn check(code: u32) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code as i32))
+    }
+}
+
+fn grant_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
+    // Pin the new directory through launch. Never edit the executable's ACL.
+    let directory = File::options()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(scratch)?;
+    let handle = directory.as_raw_handle();
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: FILE_ALL_ACCESS,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_SID,
+            ptstrName: sid.cast(),
+            ..Default::default()
+        },
+    };
+    let mut descriptor = null_mut();
+    let mut old = null_mut();
+    let mut new = null_mut();
+    // The old DACL borrows the descriptor. SetEntriesInAclW allocates a separate DACL.
+    unsafe {
+        check(GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            null_mut(),
+            &mut descriptor,
+        ))?;
+        let _descriptor = Local(descriptor);
+        check(SetEntriesInAclW(1, &entry, old, &mut new))?;
+        let _acl = Local(new.cast());
+        check(SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            new,
+            null(),
+        ))?;
+    }
+    Ok(directory)
+}
+
+struct Attributes(Vec<usize>);
+
+impl Attributes {
+    fn new() -> io::Result<Self> {
+        let mut bytes = 0;
+        // The sizing call intentionally fails and supplies the required byte count.
+        unsafe {
+            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes);
+            let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+            if bytes == 0
+                || InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut bytes)
+                    == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(storage))
+        }
+    }
+
+    fn add<T>(&mut self, id: u32, value: &T) -> io::Result<()> {
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.0.as_mut_ptr().cast(),
+                0,
+                id as usize,
+                from_ref(value).cast(),
+                size_of::<T>(),
+                null_mut(),
+                null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) };
+    }
+}
+
+fn spawn(
+    cmd: &Command,
+    scratch: &Path,
+    security: &SECURITY_CAPABILITIES,
+    writer: io::PipeWriter,
+) -> io::Result<Suspended> {
+    let program = wide(cmd.get_program())?;
+    let mut line = command_line(cmd)?;
+    let env = environment(cmd)?;
+    let cwd = wide(scratch.as_os_str())?;
+    let stdin = File::open(r"\\.\NUL")?;
+    let stderr = File::options().write(true).open(r"\\.\NUL")?;
+    let handles: [HANDLE; 3] = [
+        stdin.as_raw_handle(),
+        writer.as_raw_handle(),
+        stderr.as_raw_handle(),
+    ];
+    for handle in handles {
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // Both values and everything they reference outlive the attribute list.
+    let mut attributes = Attributes::new()?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: handles[0],
+            hStdOutput: handles[1],
+            hStdError: handles[2],
+            ..Default::default()
+        },
+        lpAttributeList: attributes.0.as_mut_ptr().cast(),
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    let flags = EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_SUSPENDED
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT;
+    // CreateProcessW may modify the command line. The returned handles are ours
+    // only on success, and the parent's copy of the writer closes on return.
+    unsafe {
+        if CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            TRUE,
+            flags,
+            env.as_ptr().cast(),
+            cwd.as_ptr(),
+            from_ref(&startup).cast(),
+            &mut info,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Suspended {
+            process: OwnedHandle::from_raw_handle(info.hProcess),
+            thread: OwnedHandle::from_raw_handle(info.hThread),
+        })
+    }
+}
+
+fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
+    let mut units: Vec<_> = value.encode_wide().collect();
+    if units.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "embedded NUL"));
+    }
+    units.push(0);
+    Ok(units)
+}
+
+fn command_line(cmd: &Command) -> io::Result<Vec<u16>> {
+    const QUOTE: u16 = b'"' as u16;
+    const SLASH: u16 = b'\\' as u16;
+    let mut line = vec![QUOTE];
+    line.extend(cmd.get_program().encode_wide());
+    line.push(QUOTE);
+    for arg in cmd.get_args() {
+        line.push(b' ' as u16);
+        let quoted = arg.is_empty()
+            || arg
+                .as_encoded_bytes()
+                .iter()
+                .any(|c| matches!(c, b' ' | b'\t'));
+        if quoted {
+            line.push(QUOTE);
+        }
+        // MSVC only interprets runs of backslashes immediately before a quote.
+        let mut slashes = 0;
+        for unit in arg.encode_wide() {
+            if unit == QUOTE {
+                line.extend(std::iter::repeat_n(SLASH, slashes + 1));
+            }
+            line.push(unit);
+            slashes = if unit == SLASH { slashes + 1 } else { 0 };
+        }
+        if quoted {
+            line.extend(std::iter::repeat_n(SLASH, slashes));
+            line.push(QUOTE);
+        }
+    }
+    if line.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "embedded NUL"));
+    }
+    line.push(0);
+    Ok(line)
+}
+
+fn environment(cmd: &Command) -> io::Result<Vec<u16>> {
+    // external::isolate clears the environment and uses only ASCII variable names.
+    let mut vars: Vec<_> = cmd
+        .get_envs()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect();
+    vars.sort_unstable_by_key(|(key, _)| key.to_ascii_uppercase());
+    let mut block = vec![];
+    for (key, value) in vars {
+        if key.as_encoded_bytes().contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "embedded NUL"));
+        }
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(wide(value)?);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_msvc_arguments_without_changing_html_or_backslashes() {
+        let mut cmd = Command::new(r"C:\Web Tools\read.exe");
+        cmd.args([
+            "",
+            "text",
+            "two words",
+            "a\tb",
+            r#"a"b"#,
+            r#"a\"b"#,
+            r"C:\no\space\",
+            r"C:\has space\",
+            r#"--html=<h1 class="greeting">你好</h1>"#,
+        ]);
+        assert_eq!(
+            String::from_utf16(&command_line(&cmd).unwrap()).unwrap(),
+            concat!(
+                r#""C:\Web Tools\read.exe" "" text "two words" "#,
+                "\"a\tb\" ",
+                r#"a\"b a\\\"b C:\no\space\ "C:\has space\\" "#,
+                r#""--html=<h1 class=\"greeting\">你好</h1>""#,
+                "\0"
+            )
+        );
+    }
+
+    #[test]
+    fn passes_only_explicit_variables_in_a_sorted_unicode_block() {
+        let mut cmd = Command::new("reader.exe");
+        cmd.env_clear();
+        assert_eq!(environment(&cmd).unwrap(), [0, 0]);
+        cmd.env("WINDIR", r"C:\Windows")
+            .env("alpha", "β=2")
+            .env("TMP", "")
+            .env_remove("BRISK_PRIVATE_MARKER_TEST");
+        assert_eq!(
+            String::from_utf16(&environment(&cmd).unwrap()).unwrap(),
+            "alpha=β=2\0TMP=\0WINDIR=C:\\Windows\0\0"
+        );
+    }
+
+    #[test]
+    fn rejects_embedded_nuls_before_launch() {
+        let mut cmd = Command::new("reader.exe");
+        cmd.arg("first\0second").env("TMP", "a\0b");
+        assert!(command_line(&cmd).is_err());
+        assert!(environment(&cmd).is_err());
+    }
+}

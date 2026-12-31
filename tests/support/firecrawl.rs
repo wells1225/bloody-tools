@@ -17,9 +17,7 @@ pub(super) fn peer() {
         assert!(env::var_os(name).is_none(), "{name} leaked");
     }
     let cwd = env::current_dir().unwrap();
-    for name in ["TMP", "HOME", "USERPROFILE"] {
-        assert!(same_file::is_same_file(env::var_os(name).unwrap(), &cwd).unwrap());
-    }
+    super::web_sandbox::check_scratch(&cwd);
     let args = env::args().skip(1).collect::<Vec<_>>();
     let url = args[1].as_str();
     let timeout = if matches!(url, URL | super::web_sandbox::URL) {

@@ -1,7 +1,6 @@
 use crate::{
-    Args, Error, MAX_FRAME, Reply, Result, Workspace, browser,
-    child::{Captured, Managed},
-    document, encoded_len, external,
+    Args, Error, MAX_FRAME, Reply, Result, Workspace, browser, child::Captured, document,
+    encoded_len, external,
 };
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::process::Command;
@@ -121,13 +120,15 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
         .arg(timeout.to_string())
         .args(["--concurrency", "1", "--format", "markdown,links"]);
     let scratch = external::isolate(&mut cmd, "brisk-scrape-")?;
-    ws.permissions.web_sandbox.apply(&mut cmd, scratch.path())?;
     cmd.env("FIRECRAWL_CLOUD", "off");
     ws.backends.disconnect_if_exclusive();
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 1000);
-    match Managed::capture(cmd, None, MAX_OUTPUT, deadline, || {
-        Error::new("timeout", "Firecrawl Blood exceeded its process deadline.").uncertain()
-    })? {
+    match ws
+        .permissions
+        .web_sandbox
+        .capture(cmd, scratch.path(), MAX_OUTPUT, deadline, || {
+            Error::new("timeout", "Firecrawl Blood exceeded its process deadline.").uncertain()
+        })? {
         Captured::Truncated(_) => Err(Error::limit("Scraped page exceeds the response budget")),
         Captured::Complete(status, body) if status.success() => page(&body, args.bytes()),
         Captured::Complete(_, body) => Err(failure(&body)),
