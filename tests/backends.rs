@@ -10,6 +10,8 @@ mod fixture;
 mod gateway;
 #[path = "support/live.rs"]
 mod live;
+#[path = "support/prewarm.rs"]
+mod prewarm;
 mod support;
 #[cfg(windows)]
 use fixture::hidden_console_with;
@@ -1122,6 +1124,9 @@ fn main() {
         std::thread::sleep(Duration::from_secs(8));
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--prewarm-peer") {
+        return prewarm::peer(&std::env::args().nth(2).unwrap());
+    }
     if matches!(std::env::args().nth(1).as_deref(), Some("--peer" | "mcp")) {
         return peer();
     }
@@ -1147,6 +1152,8 @@ fn main() {
     live::test();
     println!("ok: bounded reuse, eviction, failure isolation and concurrent shutdown");
     println!("ok: serial switches, slow shutdown and isolated Node cache paths");
+    prewarm::test();
+    println!("ok: opt-in speculative prewarm, accuracy, budgets, eviction and cleanup");
     browser::test();
     println!("ok: isolated browser, startup flags, budget, timeout and specialist switching");
     firecrawl::test();
