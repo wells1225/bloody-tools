@@ -1,8 +1,12 @@
 # Isolate Brisk's web tools
 
-This draft adds an experimental Linux filesystem policy. It is **off by default**.
+The experimental `--sandbox-web-tools` flag isolates the native browser and
+scraper on Linux and Windows. It is **off by default**. Brisk adds no approval
+dialogs or background service. No additional programs are required for isolation.
+
 Keep using [trusted browser pages](browser.md) and [public scrape URLs](scrape.md)
-under an isolated, low-privilege account. The policy leaves network access open.
+under an isolated, low-privilege account. Both tools can still send data over
+the network.
 
 ## Threat model
 
@@ -11,7 +15,9 @@ the unaudited Blood Browser. Firecrawl Blood processes remote documents and uses
 pre-alpha TLS. Assume either child can run attacker-controlled native code.
 Protect the user's files, the workspace, Brisk's configuration, and credentials
 even if a parser fails. The parent, kernel, system runtime paths, temporary
-directory parent, and operator-selected executables must be trusted.
+directory parent, and operator-selected executables must be trusted. A hostile
+local administrator, kernel exploit or compromised parent process is outside
+this model.
 
 Brisk already clears the environment, sets a private working directory, limits
 output and time, and manages process lifetime. A child can still open an absolute
@@ -29,19 +35,29 @@ brisk --sandbox-web-tools --firecrawl /opt/tools/fcb scrape https://example.org/
 brisk --sandbox-web-tools --allow-browser --firecrawl /opt/tools/fcb mcp
 ```
 
+On Windows, pass the same flag with absolute paths to the trusted executables.
+
+```powershell
+brisk.exe --sandbox-web-tools --browser 'C:\Tools\blood-browser.exe' browse --html '<h1>Ready</h1>'
+brisk.exe --sandbox-web-tools --firecrawl 'C:\Tools\fcb.exe' rpc
+```
+
 The flag grants no tool access. The usual executable selection and workspace
 checks still apply. It works for direct commands, `call`, `rpc`, and `mcp`.
 Requests cannot change the policy. `setup` and `switch` reject the flag.
-Unsupported hosts return `unsupported` at startup. If rule creation, child setup,
-or execution fails, Brisk reports an error and never retries unsandboxed.
+macOS and Linux without Landlock ABI 3 or newer return `unsupported` at startup.
+Windows checks the internet capability SID at startup. Profile creation, ACL
+checks and process creation happen on each web call. A failure returns an
+error. Brisk never retries with isolation turned off.
 
-| Child | Network | File access under the proposed policy |
+| Child | Network | File access requested by Brisk |
 | --- | --- | --- |
 | Blood Browser | Page, scripts, redirects, and subresources can make requests | One private scratch directory per page plus runtime exceptions below. No persistent profile. |
 | Local Firecrawl Blood | Fetches with `--public-only` and `FIRECRAWL_CLOUD=off` | One private scratch directory per scrape plus the same runtime exceptions. No persistent cache. |
 
-Neither child gets a rule for the workspace, real home, SSH keys, agent
-configuration, browser profiles, or the shared temporary directory. Keep private
+Brisk grants neither child access to the workspace, real home, SSH keys, agent
+configuration, browser profiles, or the shared temporary directory. Windows
+can still allow resources already shared with app containers. Keep private
 data out of the allowed system locations. Brisk redirects home and temp variables
 to scratch and drops the directory after capture. URLs and inline HTML remain
 visible in process arguments. Never pass secrets.
@@ -51,12 +67,14 @@ visible in process arguments. Never pass secrets.
 Indexed MCP servers start lazily in [the backend client](../src/backends/client.rs)
 and can stay alive. The native [browser](../src/browser.rs) and
 [scraper](../src/firecrawl.rs) instead build a fresh command per request.
-Both call [external::isolate](../src/external.rs), then apply the
-[workspace policy](../src/sandbox.rs) before [Managed::capture](../src/child.rs)
-calls `Managed::spawn`. The common spawn code retains its pipes, deadlines,
-process groups, and Windows jobs. Catalog servers, Git, and Blood data utilities
-never receive the web policy. A catalog entry that launches the same executable
-independently is outside this protection.
+Both call [external::isolate](../src/external.rs) to create scratch and set
+the environment. [Policy::capture](../src/sandbox.rs) then selects the launch
+path. The ordinary path calls `Managed::capture`. Linux configures the command
+before that call. Windows uses `CreateProcessW` and shares [bounded output,
+deadlines and job handling](../src/child.rs) with the ordinary path.
+Catalog servers, Git, and Blood data utilities never receive the web policy.
+An indexed server that starts the same executable independently is outside
+this protection.
 
 ## Platform choices
 
@@ -74,10 +92,11 @@ even on a recent kernel.
 2. Grant scratch file reads, writes, truncation, directory listing, creation of
    regular files and directories, removal, and moves inside scratch. Deny
    execution there. Allow read and execute on the exact tool and known ELF loaders.
-3. Allow file reads under the system library trees, certificate locations, and
-   selected DNS and loader files, plus `/dev/urandom`. Allow listing the system
-   certificate directory. See [the Linux rules](../src/sandbox/linux.rs) for
-   exact paths. Missing optional paths grant nothing. Never grant all of `/etc`.
+3. Allow file reads in system library trees and selected loader, DNS, TLS,
+   time zone and font locations. Allow listing selected runtime directories.
+   Allow reads of `/dev/urandom` and `/dev/zero`, and reads, writes and
+   truncation on `/dev/null`. See [the Linux rules](../src/sandbox/linux.rs)
+   for exact paths. Missing optional paths grant nothing.
 4. In the child before exec, mark descriptors above stderr close-on-exec,
    set `no_new_privs`, and apply the ruleset. This keeps pre-opened user files
    out of the executable. Descendants inherit Landlock. Brisk stays unrestricted.
@@ -105,19 +124,33 @@ selection, and scratch handoff. [Notarization and Hardened Runtime](https://deve
 alone give a CLI no per-child filesystem policy. A helper changes packaging
 and signing. Keep that decision separate from this draft.
 
-### Windows x64
+### Windows x64, Windows 10 or newer
 
-The stub refuses the flag. Keep the existing suspended launch and
-[Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
-for process lifetime. Prototype [AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)
-with [security capabilities at process creation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
-Give the container SID access to private scratch and read/execute access to the
-tool and required runtime files. Request only Internet client access. Restrict
-inherited handles to intended pipes. Verify ACLs, profile cleanup, broadly
-readable package resources, and job assignment before resuming the child.
-[Restricted tokens](https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens)
-can remove privileges and limit SIDs. They still require careful ACL design.
-A job or a low-integrity label alone cannot prevent reads of personal files.
+The [Windows launcher](../src/sandbox/windows.rs) creates a fresh
+[AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
+for each request. It asks for `internetClient` only. It does not request private
+network or inbound server capabilities. Windows network isolation can prevent
+access to loopback and LAN services. Do not assume a local development URL works.
+
+1. Create a disposable profile. A derived SID without a profile failed to
+   launch the tools on the tested Windows 11 host.
+2. Grant the new SID file operations in scratch. Pin that directory through
+   child creation. Leave executable and installation permissions alone.
+   Windows redirects `TMP` and `TEMP` into a package subdirectory inside scratch.
+3. Pass the explicit Unicode environment, the [security capabilities and handle list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+   and a [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+   to `CreateProcessW`. The child starts suspended, already in a kill-on-close
+   job, with no console window. Only the stdout pipe and null stdin and stderr
+   handles are inheritable by this child.
+4. Delete the profile registration before resuming the child. A setup failure
+   discards the suspended child. A crash during setup can leave a profile
+   behind. A parent crash at any time can leave scratch files on disk.
+
+Windows still permits system resources and files whose ACLs already grant
+access to the container, including files shared with all application packages.
+A job controls lifetime. [Restricted tokens](https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens)
+can limit privileges, but need their own ACL design. Neither mechanism alone
+provides this filesystem boundary.
 
 ## Blood server declarations
 
@@ -131,32 +164,130 @@ Memory the same set or Blood rejects the workspace. None declares `.Net`.
 Existing FFI symbol lists remain unchanged. These declarations do not isolate
 the servers at runtime.
 
-## Verification and remaining decisions
+## How to verify isolation
 
-Run the following on a Landlock-enabled Linux host.
+Use a Linux host with Landlock enabled, or Windows with permission to create
+temporary AppContainer profiles. Use synthetic inputs and trusted binaries
+outside the test workspace.
 
 ```sh
 cargo clippy --locked -j 2 --all-targets -- -D warnings
 cargo test --locked -j 2 --test backends -- --test-threads=2
+cargo test --locked -j 2 --example bench_sandbox -- --test-threads=2
+cargo build --release --locked -j 2 --bin brisk --example bench_sandbox
 ```
 
-Require the line `Landlock denied browser and scraper access outside scratch`.
-The [test](../tests/support/web_sandbox.rs) runs the real CLI with synthetic
-peers. Both must read a sibling file by default and get `PermissionDenied` on
-read and write with the flag. Scratch must stay readable and writable.
-An unsupported result tests refusal only. Repeat on Windows, macOS, and a
-kernel without Landlock to confirm refusal. Run the full Rust suite and
-typecheck the three servers and lock test with the pinned Blood compiler.
+Require the line reporting that Landlock or Windows AppContainer denied both
+children access outside scratch and removed scratch after timeout. The [test](../tests/support/web_sandbox.rs)
+checks that a sibling file is readable by default. With the flag, reads and writes
+must fail with `PermissionDenied`. Scratch must stay readable and writable.
+Direct commands, `call`, RPC and MCP exercise this policy. One RPC session
+alternates a browser request, a native read of the same file and a scrape.
+Only the native read should succeed in reading that file. A refusal on macOS
+or a kernel without Landlock tests the unsupported path only.
 
-Before enabling this by default, verify real binaries on both Linux architectures
-where available. Check DNS, TLS trust roots, fonts, redirects, timeout cleanup,
-and a second RPC call. Test symlinks, inherited files, and synthetic home and
-agent directories. Review the runtime read exceptions for each distribution.
-Narrow them if the real tools can run with fewer files.
+On Windows 11, the release executable passed these checks. A separate RPC
+session rendered JavaScript, returned a PNG and fetched a public HTTPS page
+with local Firecrawl. A loopback page loaded with the flag off. With the flag
+on, the browser timed out and the loopback server received no requests. In a
+manual crash check, stopping Brisk while a synthetic browser slept also ended
+that browser. Its scratch files remained on disk.
 
-Decide whether to require an egress proxy or external network policy. The draft
-does not block private networks, loopback, listening sockets, or local IPC.
-Landlock ABI 3 leaves metadata operations such as `stat` and `chmod` outside
-this policy. CPU, memory, and disk exhaustion remain possible. Keep the
-trusted-page guidance until platform tests and independent security review
-justify changing it.
+## How to measure the overhead
+
+The [benchmark](../examples/bench_sandbox.rs) measures paired calls with the
+flag off and on. Each pair reverses the previous order. CLI time includes the
+Brisk process. RPC time runs from the request write through the response line
+in two persistent sessions. Both include tool startup and cleanup. Warmups
+are verified and excluded. An error, unexpected reply or missing marker fails
+the run. Discard partial output if the command exits unsuccessfully.
+
+```sh
+target/release/examples/bench_sandbox target/release/brisk --fixture --trials 101 --warmup 5
+target/release/examples/bench_sandbox target/release/brisk --browser /opt/brisk/blood/blood-browser --trials 101 --warmup 5
+```
+
+```powershell
+.\target\release\examples\bench_sandbox.exe .\target\release\brisk.exe --fixture --browser 'C:\Tools\blood-browser.exe' --trials 101 --warmup 5
+```
+
+- `--fixture` substitutes the benchmark executable for Firecrawl. Every sample
+  checks the expected outcome of opening a sibling file. This isolates launch
+  overhead without network traffic.
+- `--browser` renders fixed inline HTML with the actual engine. Add
+  `--local-http` only where loopback is permitted. A blocked connection is a
+  compatibility result. It yields no valid HTTP latency comparison.
+- `--firecrawl PATH --scrape-url URL --expect TEXT` sends real requests.
+  Use only a public test page you control, with a stable Markdown marker.
+  Each mode sends one request per warmup and trial for both CLI and RPC.
+  The benchmark requires unblocked local output with a 2xx status.
+
+Each JSON line reports microseconds. Deltas subtract the unsandboxed median
+or p95 from its sandboxed counterpart. The median uses the middle element
+after sorting, choosing the higher one for an even count. The benchmark
+reports p95 only at 100 or more measured pairs.
+
+## Measured cost
+
+The [Windows results](results/sandbox-windows-x64.jsonl) come from release
+build `d8353a1` on Windows 11 x64 (build 26300), Ryzen 7 9800X3D, Rust 1.100.1
+and Blood Browser 0.1.12. Each of five runs used 101 measured pairs per
+workload after five warmup pairs. All 2,020 measured pairs passed. The scraper
+fixture avoids network variability. It cannot predict a real site's fetch time.
+
+All times below are milliseconds. Each column reports the median across runs
+except the range, which spans all five differences in medians. Calculate each
+difference within a run before summarizing it. The last column compares the
+two p95s within each run. It does not measure the p95 of paired differences.
+
+| Workload | Off median | On median | Median difference | Range of differences | p95 difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scraper fixture, CLI | 22.220 | 41.781 | +19.557 | 18.464–25.641 | +25.600 |
+| Scraper fixture, RPC | 13.865 | 28.219 | +13.797 | 12.916–17.640 | +20.279 |
+| Blood Browser inline HTML, CLI | 24.506 | 45.343 | +19.758 | 18.346–26.466 | +25.898 |
+| Blood Browser inline HTML, RPC | 17.301 | 33.024 | +14.912 | 13.405–19.147 | +19.813 |
+
+For a possible default, this plan proposes measuring the difference against
+2 ms at the median and 5 ms at p95. These are provisional targets for keeping
+overhead small relative to an inline page. Windows exceeded both targets in
+every run. A persistent RPC session saves Brisk startup time, but each web
+request still launches a child. In an earlier instrumented build,
+creating and removing the Windows profile took a combined median of about
+11 ms across 30 calls. Reusing an identity could expose state between pages.
+Keep disposable profiles until an alternative proves the same isolation.
+
+A separate Linux x86-64 probe on Ubuntu 26.04, kernel 7.0.0-44 with Landlock
+ABI 8, ran the Linux module from `40bbdf8` with a native file probe.
+Off and on medians were 0.820 and 0.963 ms across 101 alternating pairs after
+five warmup pairs. The median paired difference was 0.158 ms. This measured
+launcher setup through child exit, excluding scratch preparation and the rest
+of Brisk. Do not compare it directly with Windows end-to-end measurements.
+On that host the sandbox denied the sibling read, allowed scratch writes and
+supported a real inline browser page and a public HTTPS scrape. Check the
+scraped body for a phrase from the page text. Its title can appear only in
+`metadata.title`.
+
+## Remaining risks and decisions
+
+- **Network and IPC.** Linux leaves network access unrestricted, including
+  loopback and private networks. Windows can block local pages but provides
+  no domain allowlist. Neither platform makes scraping a defense against
+  malicious redirects or data exfiltration. Decide whether a separate proxy
+  or network policy is required before broadening the trusted-page guidance.
+- **Filesystem and runtime.** Landlock ABI 3 does not cover every metadata
+  operation, including `stat` and `chmod`. Check distribution-specific
+  certificate symlinks, dynamic libraries, resolver settings and fonts before
+  extending the allowlist. On Windows, test shared package ACLs and denied
+  profile creation under managed user policies.
+- **Resource limits.** Deadlines and output limits leave CPU, memory and disk
+  exhaustion possible. Check cancellation, descendants, parent termination,
+  handle inheritance, symlinks and leftover profiles with synthetic inputs.
+- **Portability.** Exercise both Linux architectures, disabled Landlock,
+  Windows 10 and 11 and the macOS refusal path. Verify real tool binaries
+  wherever available, including redirects, TLS roots, screenshots and a
+  second request in the same session. Run the full Rust suite and build all
+  four [Blood test executables](build.md#check-bundled-memory-sequential-thinking-and-time-tools).
+- **Rollout.** Keep the default off. Decide whether Windows overhead is
+  acceptable, whether macOS can ship a signed helper and what network access
+  users expect. Require independent security review and owner approval before
+  enabling a new default.

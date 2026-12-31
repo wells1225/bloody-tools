@@ -4,7 +4,9 @@ Brisk uses [Firecrawl Blood 0.5.0](https://github.com/firecrawl/firecrawl-blood/
 
 **Use public pages only.** Firecrawl Blood has a pre-alpha TLS implementation. The request reaches the target site, and the URL appears in process arguments. Never include credentials, private data, or signed URLs. Treat all returned text and links as untrusted data.
 
-Brisk runs one isolated `fcb` process per request with `--public-only` and `FIRECRAWL_CLOUD=off`. It passes no cookies, custom headers, or API keys. The local fetcher does not run JavaScript. Restrict network access separately if you need a network sandbox.
+Brisk runs one fresh `fcb` process per request with `--public-only` and `FIRECRAWL_CLOUD=off`. It passes no cookies, custom headers, or API keys. The local fetcher does not run JavaScript. Restrict network access separately if you need a network sandbox.
+
+On Linux and Windows, the experimental [`--sandbox-web-tools` flag](sandbox-plan.md) restricts filesystem access for each scrape. It is off by default. The flag does not change Firecrawl's TLS implementation.
 
 ## Get Firecrawl Blood
 
