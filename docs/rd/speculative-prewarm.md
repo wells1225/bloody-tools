@@ -1,8 +1,8 @@
 # Speculative Pre-Warming for Bloody Tools (1.0 R&D Track)
 
 - **Branch:** `rd/speculative-prewarm` (base `3dd6093`)
-- **Status:** Phase 2 complete. No-go for runtime prewarming. See section 6.
-- **Proposed feature flag:** `--speculative-prewarm` (unimplemented)
+- **Status:** Phase 3 measured. Keep lazy startup for 1.0. See sections 6 and 7.
+- **Prototype flag:** `--speculative-prewarm` (off by default on this R&D branch)
 
 ## 1. Goal and Project Compass
 
@@ -333,3 +333,60 @@ Values are medians [minimum, maximum] for five samples per cell. Handshake start
 For the slow stub, a 500 ms lead reduced median blocked time from 413.27 to 0.59 ms. A 100 ms lead left 307.08 ms of median wait. One handshake took 603.98 ms and lost 104.29 ms against its paired lazy run. The other four pairs saved 91.61 to 107.05 ms. The shorter lead is sensitive to startup jitter. Even the zero-delay stub spent tens of milliseconds starting Node. The warm exchange stayed below 1 ms. The stub profiles peaked at 20.62, 35.67 and 80.82 MiB of commit respectively. Background dispatch itself took 4.12 ms [3.50, 5.46] across 30 launches.
 
 The experiment exercised a standalone stub with `CREATE_NO_WINDOW`. It did not measure production help-reply overhead, console reuse, integration with delivery and cancellation, or real package-manager startup. Memory-time figures in B are modeled. The process samples in C are snapshots. No arbitrary server, Gateway action or approval command ran. Production safety and field opportunity rates remain untested.
+
+## 7. Phase 3 Prototype & End-to-End Benchmark Results
+
+**Keep lazy startup for 1.0.** The opt-in prototype hides most of a slow launch when help identifies the next server and a slot is free. The broader Phase 2 replay still misses the 25% target against tuned retention. This branch implements the experiment requested after that decision.
+
+### What the flag does
+
+Use `--speculative-prewarm` with `rpc` or compact `mcp`. Without it, help only reads cached data. Full MCP has no compact help tool. A successful exact lookup can select a tool or a cached Gateway action. A nonblank query uses the Phase 2 winner and tie rule. The proxy flushes the reply before it checks launch paths and starts a process. Those checks and the spawn still run on the session thread and can delay the next frame.
+
+One unclaimed client can use a free slot. The background request checks identity and allowed schemas through initialization and `tools/list`. It skips Gateway indexing, extras, and tool calls. A real request claims that client through the usual delivery channel. If the handshake fails, speculation stops for that alias for the session. Demand can start a fresh client because the real request has yet to be sent.
+
+The handshake deadline is the smallest of the server timeout, idle interval, and five seconds. After success, the unclaimed idle limit is the smaller of the idle interval and five seconds. Claim restores the configured idle interval. An idle interval of zero disables warming. Demand can cancel an unclaimed client before evicting a claimed one. Speculative launches skip Windows console reuse.
+
+### Reproduce the measurements
+
+Run from this checkout on Windows with Node on PATH. The measurements used Windows 11 on Tylers_PC, Cargo 1.100.1 and Node 24.20.0.
+
+```powershell
+cargo build --release --locked -j 2 --bin bloody-tools --example prewarm_bench
+& '.\target\release\examples\prewarm_bench.exe' (Get-Command node.exe).Source
+```
+
+Each row summarizes five fresh proxy sessions, alternating off then on for each pair. Values are medians with [minimum, maximum]. The first column gives the Node stub's injected delay in ms and allocation in MiB. The lead is the requested wait in ms after the help reply. The benchmark checks the log and job counters before sending demand. It times each call from writing the request through reading its reply line. Wall time includes proxy startup, initialization, listing, lead time, calls and exit after EOF. Catalog construction runs outside the timer. Peak commit covers the Windows job containing the proxy and descendants.
+
+| delay / MiB | lead | flag | help ms | blocked ms | wall ms | peak commit MiB |
+|---|---|---|---|---|---|---|
+| 0 / 0 | 100 | off | 0.052 [0.044, 0.069] | 79.931 [69.127, 84.468] | 252.190 [239.901, 254.300] | 22.418 [22.160, 22.719] |
+| 0 / 0 | 100 | on | 0.063 [0.036, 0.114] | 24.527 [23.894, 28.083] | 201.571 [197.522, 211.875] | 22.699 [22.188, 22.934] |
+| 0 / 0 | 500 | off | 0.039 [0.038, 0.044] | 76.585 [68.049, 83.439] | 649.438 [646.047, 655.930] | 22.531 [22.230, 22.590] |
+| 0 / 0 | 500 | on | 0.057 [0.036, 0.094] | 24.921 [23.410, 27.185] | 598.387 [595.181, 606.134] | 22.266 [22.047, 22.645] |
+| 30 / 15 | 100 | off | 0.045 [0.038, 0.127] | 106.427 [103.140, 113.605] | 274.878 [273.742, 298.976] | 37.605 [37.566, 37.801] |
+| 30 / 15 | 100 | on | 0.057 [0.037, 0.105] | 29.149 [26.179, 35.179] | 204.116 [198.345, 230.427] | 37.738 [37.691, 38.016] |
+| 30 / 15 | 500 | off | 0.064 [0.059, 0.099] | 107.507 [102.248, 113.976] | 682.834 [674.201, 687.263] | 37.332 [37.137, 37.773] |
+| 30 / 15 | 500 | on | 0.042 [0.038, 0.056] | 25.620 [23.363, 27.917] | 603.205 [598.528, 619.834] | 37.562 [37.195, 37.711] |
+| 350 / 60 | 100 | off | 0.042 [0.039, 0.061] | 432.647 [428.702, 451.425] | 616.360 [606.983, 641.968] | 82.711 [82.516, 82.734] |
+| 350 / 60 | 100 | on | 0.054 [0.042, 0.060] | 334.135 [324.717, 334.726] | 517.139 [503.286, 535.758] | 82.770 [82.453, 82.996] |
+| 350 / 60 | 500 | off | 0.071 [0.035, 0.090] | 432.933 [423.749, 436.573] | 1010.655 [1000.380, 1037.842] | 82.703 [82.277, 82.910] |
+| 350 / 60 | 500 | on | 0.056 [0.039, 0.074] | 28.581 [24.444, 39.005] | 605.095 [601.888, 711.983] | 82.867 [82.836, 82.969] |
+| replay | 500 | off | 0.293 [0.260, 0.403] | 1305.181 [1286.031, 1319.594] | 2900.796 [2884.488, 2916.332] | 83.133 [82.988, 83.211] |
+| replay | 500 | on | 0.292 [0.255, 0.383] | 904.763 [891.393, 909.954] | 2490.926 [2481.442, 2507.322] | 83.117 [82.895, 83.430] |
+
+The replay uses the 350 ms / 60 MiB profile and one slot. It runs three groups of native operation, help, then demand. The groups are grep and a Warden query, read and a memory name lookup, then grep and a Warden query again. Each group uses a 500 ms lead. The table sums help and backend wait separately within each session. This is a short synthetic coding session. The two aliases run the local stub.
+
+### Interpretation and limits
+
+- With a 500 ms lead, the slow profile saved 404.352 ms of median blocked time. With 100 ms it saved 98.512 ms. A shorter lead leaves the rest of the handshake on the call path. The proxy still checks launch paths on demand. The benchmark does not isolate their share of the remaining wait.
+- Across the six single-call cases, all median help latencies were below 0.08 ms. The largest increase was 0.018 ms. Five pairs cannot rule out small changes or tail regressions.
+- The replay could overlap only the first launch. The claimed server occupied the slot at each later lookup. Median backend wait fell 30.68% and median wall time fell 14.13%. All lookups deliberately targeted the next call. This favorable trace cannot establish the field hit rate.
+- The highest measured tree peak was 83.430 MiB. Warming starts memory use earlier. Similar peaks leave the incremental MiB-seconds target unverified. Package-manager startup, console reuse on prepared bundles, unused predictions in real sessions and resource contention remain open risks.
+
+### Verification
+
+All 70 sessions returned the expected replies. The event logs recorded 90 demanded calls, 90 launches and 90 stops, with zero speculative calls. Every measured job reached zero active processes after EOF. The benchmark never stopped unrelated Node processes.
+
+The backend tests exercise disabled and idle-zero sessions, ambiguous lookups, cached shortcuts, root checks, in-flight claims, idle expiry, non-eviction, cancellation, exclusive disconnect and EOF. Identity and schema errors disable further speculation. A timed-out warmup falls back to a fresh client. A lost reply after actual delivery returns `outcome_unknown` without replay.
+
+Formatting, Clippy with warnings denied, and the release build passed. The full suite passed with normal Windows path access and process-local `TEMP` and `TMP` pointing to `target/phase3-temp` in the worktree. Cargo reported 162 passing tests and two ignored, plus successful serial backend, setup and switch executables. The default Windows temp directory reproduced a control-file access descriptor failure on both `fadecf8` and the prototype. With worktree-local temp files, two short-path tests failed under sandbox restrictions and passed with normal path access. No test or access control was relaxed.
