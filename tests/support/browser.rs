@@ -21,6 +21,8 @@ pub(super) fn peer() {
     let mut result = json!({"url":"about:blank","status":0,"title":cwd,"content":"aéx"});
     match input {
         "--html=sandbox-probe" => result["content"] = super::web_sandbox::probe().into(),
+        #[cfg(windows)]
+        "--html=sandbox-identity" => result["content"] = super::web_sandbox::identity().into(),
         "--html=oversize" => return println!("{}", "x".repeat(1_048_576)),
         "--html=page-timeout" => std::process::exit(5),
         "--html=oversized-png" => {

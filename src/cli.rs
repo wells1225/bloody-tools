@@ -43,6 +43,7 @@ struct Options {
     root: Option<PathBuf>,
     catalog: Option<PathBuf>,
     browser: crate::blood::Browser,
+    sandbox_web_tools: bool,
     firecrawl: Option<PathBuf>,
     blood: Option<PathBuf>,
     json: bool,
@@ -74,7 +75,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
-            "--sandbox-web-tools" => o.permissions.web_sandbox = crate::sandbox::Policy::Web,
+            "--sandbox-web-tools" => o.sandbox_web_tools = true,
             _ if matches!(
                 (o.words.first().map(String::as_str), s.as_str()),
                 (Some("csv"), "--value")
@@ -462,7 +463,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
                 "brisk {name} does not use --firecrawl"
             )));
         }
-        if matches!(o.permissions.web_sandbox, crate::sandbox::Policy::Web) {
+        if o.sandbox_web_tools {
             return Err(Error::invalid(format!(
                 "brisk {name} does not use --sandbox-web-tools"
             )));
@@ -532,7 +533,8 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         ));
     }
     let mut permissions = o.permissions;
-    permissions.web_sandbox.check()?;
+    let web_sandbox =
+        crate::sandbox::Policy::new(o.sandbox_web_tools, matches!(name, "rpc" | "mcp"))?;
     permissions.trust_workspace_programs = o.trust_workspace_programs;
     permissions.direct = !session;
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
@@ -547,6 +549,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         },
         o.blood.as_deref(),
         o.firecrawl.as_deref(),
+        web_sandbox,
     )?;
     if name == "switch" {
         return backends::setup::switch::run(words, &ws.root, o.json, w);

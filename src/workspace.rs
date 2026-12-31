@@ -10,7 +10,6 @@ pub(crate) struct Permissions {
     pub git: bool,
     pub system: bool,
     pub trust_workspace_programs: bool,
-    pub web_sandbox: crate::sandbox::Policy,
 }
 
 pub(crate) struct Workspace {
@@ -20,6 +19,7 @@ pub(crate) struct Workspace {
     pub backends: crate::backends::Backends,
     pub browser: Option<PathBuf>,
     pub firecrawl: Option<PathBuf>,
+    pub web_sandbox: crate::sandbox::Policy,
     pub blood: crate::blood::Programs,
 }
 
@@ -92,6 +92,7 @@ impl Workspace {
         browser: &crate::blood::Browser,
         blood: Option<&Path>,
         firecrawl: Option<&Path>,
+        web_sandbox: crate::sandbox::Policy,
     ) -> Result<Self> {
         let root = root.canonicalize()?;
         if !root.is_dir() {
@@ -105,6 +106,7 @@ impl Workspace {
                 .map(|path| crate::external::resolve(path, &root, programs_outside))
                 .transpose()?,
             blood: crate::blood::programs(blood, &root, programs_outside)?,
+            web_sandbox,
             root,
             permissions,
             discovery: Default::default(),

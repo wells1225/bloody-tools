@@ -22,6 +22,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(windows)'.dependencies]
+getrandom = "0.4"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

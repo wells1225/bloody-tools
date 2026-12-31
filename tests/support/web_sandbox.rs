@@ -45,6 +45,30 @@ pub(super) fn probe() -> String {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn identity() -> String {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Security::Isolation::GetAppContainerNamedObjectPath;
+
+    assert_eq!(probe(), "denied");
+    let mut path = [0u16; 512];
+    let mut length = 0;
+    // Null inputs ask Windows for this process's AppContainer namespace.
+    let ok = unsafe {
+        GetAppContainerNamedObjectPath(
+            null_mut(),
+            null_mut(),
+            path.len() as u32,
+            path.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    let end = path.iter().position(|&c| c == 0).unwrap();
+    assert!(end > 0);
+    String::from_utf16(&path[..end]).unwrap()
+}
+
 pub(super) fn test() {
     let f = Fixture::new();
     for command in ["setup", "switch"] {
@@ -169,24 +193,46 @@ pub(super) fn test() {
         let page_dir = replies[0]["data"]["title"].as_str().unwrap();
         let scrape_dir = replies[2]["data"]["metadata"]["title"].as_str().unwrap();
         assert_ne!(page_dir, scrape_dir);
-        let replies = session(
-            "mcp",
-            &[
+        let mcp = |calls: &[(&str, Value)]| {
+            let mut requests = vec![
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
                 json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-                "params":{"name":"brisk_scrape","arguments":{"url":URL}}}),
-                json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
-                "params":{"name":"brisk_browse","arguments":{"html":"sandbox-probe"}}}),
-            ],
-        );
-        assert_eq!(replies.len(), 3);
-        for (reply, field) in replies[1..].iter().zip(["markdown", "content"]) {
-            let result = &reply["result"];
-            assert_eq!(result["isError"], false, "{reply}");
-            let page: Value =
-                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(page["data"][field], "denied", "{page}");
+            ];
+            for (i, (name, args)) in calls.iter().enumerate() {
+                requests.push(json!({"jsonrpc":"2.0","id":i + 2,"method":"tools/call",
+                    "params":{"name":name,"arguments":args}}));
+            }
+            let replies = session("mcp", &requests);
+            assert_eq!(replies.len(), calls.len() + 1);
+            replies[1..]
+                .iter()
+                .map(|reply| {
+                    let result = &reply["result"];
+                    assert_eq!(result["isError"], false, "{reply}");
+                    serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let replies = mcp(&[
+            ("brisk_scrape", json!({"url":URL})),
+            ("brisk_browse", json!({"html":"sandbox-probe"})),
+        ]);
+        assert_eq!(replies[0]["data"]["markdown"], "denied", "{replies:?}");
+        assert_eq!(replies[1]["data"]["content"], "denied", "{replies:?}");
+        #[cfg(windows)]
+        {
+            let args = json!({"html":"sandbox-identity"});
+            let rpc_pages = session("rpc", &vec![json!({"tool":"browse","args":args}); 3]);
+            let mcp_pages = mcp(&vec![("brisk_browse", args); 3]);
+            assert_eq!(rpc_pages.len(), 3);
+            let mut identities = std::collections::HashSet::new();
+            for reply in rpc_pages.iter().chain(&mcp_pages) {
+                let id = reply["data"]["content"]
+                    .as_str()
+                    .expect("missing AppContainer");
+                assert!(identities.insert(id), "AppContainer identity reused");
+            }
         }
         assert_eq!(
             fs::read_dir(f.0.path()).unwrap().count(),

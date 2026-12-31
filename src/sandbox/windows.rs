@@ -2,19 +2,22 @@ use crate::{
     Error, Result,
     child::{Captured, Suspended, kill_on_close_job},
 };
-use std::ffi::{OsStr, c_void};
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{self, File};
 use std::io;
 use std::marker::PhantomData;
 use std::os::windows::{
-    ffi::OsStrExt,
+    ffi::{OsStrExt, OsStringExt},
     fs::OpenOptionsExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use std::path::Path;
 use std::process::Command;
 use std::ptr::{from_ref, null, null_mut};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, TRUE},
     Security::{
@@ -22,7 +25,7 @@ use windows_sys::Win32::{
             EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_FILE_OBJECT, SetEntriesInAclW,
             SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_W,
         },
-        CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, FreeSid,
+        CONTAINER_INHERIT_ACE, CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION, FreeSid,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
         OBJECT_INHERIT_ACE, PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
         WinCapabilityInternetClientSid,
@@ -68,12 +71,65 @@ pub(super) fn supported() -> bool {
     internet_client().is_ok()
 }
 
+#[derive(Default)]
+pub(crate) struct NextProfile(Cell<Option<Pending>>);
+
+struct Pending {
+    claim: mpsc::Sender<()>,
+    worker: thread::JoinHandle<io::Result<Option<Profile>>>,
+}
+
+impl NextProfile {
+    fn take(&self) -> io::Result<Profile> {
+        if let Some(Pending { claim, worker }) = self.0.take() {
+            let _ = claim.send(());
+            let prepared = worker
+                .join()
+                .map_err(|_| io::Error::other("profile worker stopped"))??;
+            if let Some(profile) = prepared {
+                return Ok(profile);
+            }
+        }
+        Profile::create()
+    }
+
+    fn prepare(&self) {
+        let (claim, request) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("brisk-profile".into())
+            .spawn(move || {
+                let Ok(profile) = Profile::create() else {
+                    return Ok(None);
+                };
+                if request.recv_timeout(Duration::from_secs(2)).is_ok() {
+                    Ok(Some(profile))
+                } else {
+                    profile.delete()?;
+                    Ok(None)
+                }
+            });
+        if let Ok(worker) = worker {
+            self.0.set(Some(Pending { claim, worker }));
+        }
+    }
+}
+
+impl Drop for NextProfile {
+    fn drop(&mut self) {
+        if let Some(Pending { claim, worker }) = self.0.take() {
+            drop(claim);
+            let _ = worker.join();
+        }
+    }
+}
+
 pub(super) fn capture(
     cmd: Command,
     scratch: &Path,
     bytes: usize,
     deadline: Instant,
     timeout: fn() -> Error,
+    next: Option<&NextProfile>,
 ) -> Result<Captured> {
     let mut internet = internet_client()?;
     let mut capability = SID_AND_ATTRIBUTES {
@@ -81,10 +137,14 @@ pub(super) fn capture(
         Attributes: SE_GROUP_ENABLED as u32,
     };
     let (out, writer) = io::pipe()?;
-    let profile = Profile::create(scratch)?;
-    let directory = grant_and_pin_scratch(scratch, profile.sid)?;
+    let mut profile = next.map_or_else(Profile::create, NextProfile::take)?;
+    let sid = profile.sid.as_mut_ptr().cast();
+    let directory = grant_and_pin_scratch(scratch, sid)?;
+    // Windows relocates TEMP/TMP under the explicitly supplied LOCALAPPDATA.
+    let label = OsString::from_wide(&profile.name[..profile.name.len() - 1]);
+    fs::create_dir_all(scratch.join("Packages").join(label).join(r"AC\Temp"))?;
     let security = SECURITY_CAPABILITIES {
-        AppContainerSid: profile.sid,
+        AppContainerSid: sid,
         Capabilities: &mut capability,
         CapabilityCount: 1,
         Reserved: 0,
@@ -94,6 +154,9 @@ pub(super) fn capture(
     // running any tool code, even if the tool later hangs or spawns children.
     profile.delete()?;
     drop(directory);
+    if let Some(next) = next {
+        next.prepare();
+    }
     child.capture(out, bytes, deadline, timeout)
 }
 
@@ -101,15 +164,18 @@ pub(super) fn capture(
 // ERROR_FILE_NOT_FOUND.
 struct Profile {
     name: Vec<u16>,
-    sid: PSID,
+    sid: SidBuffer,
 }
 
 impl Profile {
-    fn create(scratch: &Path) -> io::Result<Self> {
-        let suffix = scratch.file_name().unwrap().to_string_lossy();
-        let label = format!("brisk.{}.{suffix}", std::process::id()).to_ascii_lowercase();
-        // Windows relocates TEMP/TMP under the explicitly supplied LOCALAPPDATA.
-        fs::create_dir_all(scratch.join("Packages").join(&label).join(r"AC\Temp"))?;
+    fn create() -> io::Result<Self> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(io::Error::other)?;
+        let label = format!(
+            "brisk.{}.{:032x}",
+            std::process::id(),
+            u128::from_le_bytes(random)
+        );
         let name = wide(OsStr::new(&label))?;
         let mut sid = null_mut();
         let hr = unsafe {
@@ -125,7 +191,19 @@ impl Profile {
         if hr < 0 {
             return Err(io::Error::from_raw_os_error(hr & 0xffff));
         }
-        Ok(Self { name, sid })
+        let mut profile = Self {
+            name,
+            sid: SidBuffer::default(),
+        };
+        let copied =
+            unsafe { CopySid(SECURITY_MAX_SID_SIZE, profile.sid.as_mut_ptr().cast(), sid) };
+        let result = if copied == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(profile)
+        };
+        unsafe { FreeSid(sid) };
+        result
     }
 
     fn delete(mut self) -> io::Result<()> {
@@ -144,7 +222,6 @@ impl Drop for Profile {
             if !self.name.is_empty() {
                 DeleteAppContainerProfile(self.name.as_ptr());
             }
-            FreeSid(self.sid);
         }
     }
 }

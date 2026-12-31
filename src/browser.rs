@@ -166,7 +166,6 @@ pub(crate) fn run(ws: &Workspace, args: &Args) -> Result<Reply> {
     ws.backends.disconnect_if_exclusive();
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 1000);
     match ws
-        .permissions
         .web_sandbox
         .capture(cmd, scratch.path(), MAX_OUTPUT, deadline, || {
             Error::new("timeout", "Blood Browser exceeded its process deadline.").uncertain()
