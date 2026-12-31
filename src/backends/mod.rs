@@ -13,12 +13,12 @@ use crate::{
     Error, MAX_FRAME, Result, encoded_len,
     workspace::{limited, regular},
 };
-use client::{Client, Delivery, Request};
+use client::{Client, Delivery, PendingWarm, Request};
 use schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsString,
     io::Write,
@@ -929,6 +929,10 @@ pub(crate) struct Backends {
     servers: BTreeMap<String, Arc<Server>>,
     max_live: usize,
     live: RefCell<Vec<(String, Client)>>,
+    pub prewarm: bool,
+    pub help_hint: Cell<Option<String>>,
+    pending: RefCell<Option<PendingWarm>>,
+    prewarm_disabled: RefCell<BTreeSet<String>>,
     policy: Option<(PathBuf, bool)>,
 }
 
@@ -938,12 +942,18 @@ impl Drop for Backends {
         for (_, client) in self.live.get_mut() {
             client.shutdown();
         }
+        if let Some(warm) = self.pending.get_mut().take() {
+            warm.cancel();
+        }
     }
 }
 
 impl Backends {
     pub fn disconnect_if_exclusive(&self) {
         if self.max_live == 1 {
+            if let Some(warm) = self.pending.take() {
+                warm.cancel();
+            }
             self.live.borrow_mut().clear();
         }
     }
@@ -988,6 +998,10 @@ impl Backends {
                 .collect(),
             max_live: manifest.max_live,
             live: RefCell::default(),
+            prewarm: false,
+            help_hint: Cell::default(),
+            pending: RefCell::default(),
+            prewarm_disabled: RefCell::default(),
             policy: None,
         })
     }
@@ -1130,12 +1144,70 @@ impl Backends {
         self.deliver(root, alias, Request::Call(tool.into(), args))
     }
 
+    fn reap(&self, live: &mut Vec<(String, Client)>) {
+        live.retain(|(_, client)| client.running());
+        let mut pending = self.pending.borrow_mut();
+        if let Some(warm) = pending.take_if(|warm| warm.stopped()) {
+            let alias = warm.alias.clone();
+            if warm.claim().is_none() {
+                self.prewarm_disabled.borrow_mut().insert(alias);
+            }
+        }
+    }
+
+    pub fn prewarm(&self, root: &Path, alias: String) {
+        let Some(server) = self.servers.get(&alias) else {
+            return;
+        };
+        if !self.prewarm || server.idle_ms == 0 {
+            return;
+        }
+        let mut live = self.live.borrow_mut();
+        self.reap(&mut live);
+        if self.pending.borrow().is_some()
+            || live.len() >= self.max_live
+            || live.iter().any(|(name, _)| name == &alias)
+            || self.prewarm_disabled.borrow().contains(&alias)
+            || check_server_roots(
+                root,
+                &alias,
+                server,
+                self.policy.as_ref().is_some_and(|(_, write)| *write),
+            )
+            .is_err()
+        {
+            return;
+        }
+        match PendingWarm::start(alias.clone(), server.clone(), root) {
+            Ok(warm) => *self.pending.borrow_mut() = Some(warm),
+            Err(_) => {
+                self.prewarm_disabled.borrow_mut().insert(alias);
+            }
+        };
+    }
+
     fn deliver(&self, root: &Path, alias: &str, request: Request) -> Result<Value> {
         let server = &self.servers[alias];
         if let Some((policy_root, require_cwd)) = &self.policy {
             check_server_roots(policy_root, alias, server, *require_cwd)?;
         }
         let mut live = self.live.borrow_mut();
+        if self.prewarm {
+            self.reap(&mut live);
+            let mut pending = self.pending.borrow_mut();
+            if let Some(warm) = pending.take_if(|warm| warm.alias == alias) {
+                if let Some(client) = warm.claim() {
+                    live.push((alias.into(), client));
+                } else {
+                    self.prewarm_disabled.borrow_mut().insert(alias.into());
+                }
+            } else if live.len() + 1 >= self.max_live
+                && !live.iter().any(|(name, _)| name == alias)
+                && let Some(warm) = pending.take()
+            {
+                warm.cancel();
+            }
+        }
         let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
             let entry = live.remove(i);
             match entry.1.request(request) {

@@ -429,6 +429,7 @@ impl Peer {
         }
         match request {
             Request::Probe => self.probe(),
+            Request::Warm => Ok(Value::Null),
             Request::List => {
                 let actions = if self.config.cache_gateway {
                     self.gateway_index(&mut budget)?

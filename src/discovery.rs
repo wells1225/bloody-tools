@@ -103,6 +103,22 @@ impl Index {
         self.ranked(query, |row, _| row.clone())
     }
 
+    pub fn search_with_hint(&self, query: &str) -> (Vec<Value>, Option<String>) {
+        let hits = self.ranked(query, |row, score| (row.clone(), score));
+        fn alias(row: &Value) -> Option<&str> {
+            row["name"].as_str()?.split_once("__").map(|(a, _)| a)
+        }
+        let hint = hits.first().and_then(|(first, score)| {
+            let top = alias(first)?;
+            // Exact shortcuts all have score None. A native or other owner tied
+            // for first place makes the prediction ambiguous.
+            hits.iter()
+                .all(|(row, s)| s != score || alias(row) == Some(top))
+                .then(|| top.to_owned())
+        });
+        (hits.into_iter().map(|(row, _)| row).collect(), hint)
+    }
+
     fn ranked<T>(&self, query: &str, emit: impl Fn(&Value, Option<f32>) -> T) -> Vec<T> {
         let q = query.trim();
         if q.is_empty() {

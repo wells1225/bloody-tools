@@ -1145,6 +1145,8 @@ fn main() {
     println!("ok: explicit Repo Warden workspace and separate launch directory");
     switching();
     live::test();
+    live::prewarm();
+    println!("ok: help-only speculative handshakes, claim, eviction, timeout and teardown");
     println!("ok: bounded reuse, eviction, failure isolation and concurrent shutdown");
     println!("ok: serial switches, slow shutdown and isolated Node cache paths");
     browser::test();

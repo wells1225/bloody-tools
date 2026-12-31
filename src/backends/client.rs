@@ -84,6 +84,7 @@ pub(super) const INHERITED: &[&str] = &[
 
 pub(super) enum Request {
     Probe,
+    Warm,
     List,
     Call(String, Map<String, Value>),
     Prompt(String, Map<String, Value>),
@@ -175,9 +176,25 @@ impl Client {
         previous: Option<Self>,
         overlay: &Overlay,
     ) -> Result<Self> {
+        Self::launch(server, root, previous, overlay, None)
+    }
+
+    fn start_speculative(server: Arc<Server>, root: &Path, warm_ttl: Duration) -> Result<Self> {
+        Self::launch(server, root, None, &Overlay::new(), Some(warm_ttl))
+    }
+
+    fn launch(
+        server: Arc<Server>,
+        root: &Path,
+        previous: Option<Self>,
+        overlay: &Overlay,
+        warm_ttl: Option<Duration>,
+    ) -> Result<Self> {
         #[cfg(windows)]
-        let keep_console =
-            server.node_bundle_sha256.is_some() && !server.tools.is_empty() && server.idle_ms > 0;
+        let keep_console = warm_ttl.is_none()
+            && server.node_bundle_sha256.is_some()
+            && !server.tools.is_empty()
+            && server.idle_ms > 0;
         #[cfg(windows)]
         let inherited = previous
             .as_ref()
@@ -260,12 +277,17 @@ impl Client {
                 let mut timed_out = false;
                 let mut job = rx.recv();
                 while let Ok(work) = job {
+                    let next_idle = if matches!(work.request, Request::Warm) {
+                        warm_ttl.unwrap_or(idle)
+                    } else {
+                        idle
+                    };
                     let response = peer.execute(work.request);
                     let failed = response.is_err();
                     if work.reply.send(response).is_err() || failed || idle.is_zero() {
                         break;
                     }
-                    match rx.recv_timeout(idle) {
+                    match rx.recv_timeout(next_idle) {
                         Ok(work) => job = Ok(work),
                         #[cfg(windows)]
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -311,12 +333,16 @@ impl Client {
     }
 
     pub fn request(&self, request: Request) -> Delivery {
+        self.request_with_timeout(request, self.timeout)
+    }
+
+    fn request_with_timeout(&self, request: Request, timeout: Duration) -> Delivery {
         let (tx, rx) = mpsc::sync_channel(1);
         let jobs = self.jobs.as_ref().unwrap();
         if let Err(e) = jobs.send(Job { request, reply: tx }) {
             return Delivery::Undelivered(e.0.request);
         }
-        Delivery::Delivered(match rx.recv_timeout(self.timeout) {
+        Delivery::Delivered(match rx.recv_timeout(timeout) {
             Ok(v) => v,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.process.finish(Duration::ZERO);
@@ -339,5 +365,56 @@ impl Drop for Client {
         {
             self.process.finish(Duration::ZERO);
         }
+    }
+}
+
+pub(super) struct PendingWarm {
+    pub alias: String,
+    process: Arc<Process>,
+    task: std::thread::JoinHandle<Result<Client>>,
+}
+
+impl PendingWarm {
+    pub fn start(alias: String, server: Arc<Server>, root: &Path) -> Result<Self> {
+        let ttl = Duration::from_millis(server.idle_ms.min(5_000));
+        let client = Client::start_speculative(server, root, ttl)?;
+        let process = client.process.clone();
+        let deadline = Instant::now() + client.timeout.min(ttl);
+        let task = std::thread::Builder::new()
+            .name("bloody-tools-warm".into())
+            .spawn(move || {
+                let result = client
+                    .request_with_timeout(
+                        Request::Warm,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
+                    .into_result();
+                if result.is_err() {
+                    client.process.finish(Duration::ZERO);
+                }
+                result.map(|_| client)
+            })?;
+        Ok(Self {
+            alias,
+            process,
+            task,
+        })
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.task.is_finished() && self.process.0.lock().is_ok_and(|slot| slot.is_none())
+    }
+
+    pub fn claim(self) -> Option<Client> {
+        // The coordinator's watchdog already includes time spent warming
+        // before demand arrived. Never restart that timeout here.
+        self.task.join().ok()?.ok()
+    }
+
+    pub fn cancel(self) {
+        if !self.task.is_finished() {
+            self.process.finish(Duration::ZERO);
+        }
+        drop(self.task.join());
     }
 }

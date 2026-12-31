@@ -7,6 +7,9 @@ use std::{
 
 pub(super) fn peer() {
     let mode = fs::read_to_string("mode").unwrap_or_default();
+    if mode == "warm" {
+        event("start");
+    }
     for input in io::stdin().lock().lines() {
         let frame: Value = serde_json::from_str(&input.unwrap()).unwrap();
         let id = &frame["id"];

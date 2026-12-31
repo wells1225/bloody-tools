@@ -115,7 +115,10 @@ pub fn peer() {
     }
     event("start");
     let mut background_helper = None;
-    let _lock = if matches!(mode.as_str(), "slow-exit" | "launcher") {
+    let _lock = if matches!(
+        mode.as_str(),
+        "slow-exit" | "launcher" | "stall" | "slow-warm" | "warm"
+    ) {
         let file = fs::File::create("peer.lock").unwrap();
         file.try_lock().unwrap();
         Some(file)
@@ -151,6 +154,14 @@ pub fn peer() {
         }
         let result = match message["method"].as_str().unwrap() {
             "initialize" => {
+                if matches!(mode.as_str(), "stall" | "slow-warm") {
+                    event("handshake");
+                    std::thread::sleep(Duration::from_millis(if mode == "stall" {
+                        10_000
+                    } else {
+                        300
+                    }));
+                }
                 let capabilities = if extras_mode {
                     json!({"tools":{},"prompts":{},"resources":{}})
                 } else {
@@ -257,6 +268,9 @@ pub fn peer() {
                     "annotations":{"readOnlyHint":true,"destructiveHint":false}}],"nextCursor":"2"}),
             "tools/list" => {
                 assert_eq!(message["params"]["cursor"], "2");
+                if matches!(mode.as_str(), "warm" | "slow-warm") {
+                    event("listed");
+                }
                 json!({"tools":[{"name":"deny","inputSchema":{"type":"object"}},
                     {"name":"hang","inputSchema":{"type":"object"}}]})
             }

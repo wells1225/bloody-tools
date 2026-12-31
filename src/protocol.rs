@@ -130,6 +130,11 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
             ws.backends.describe(name)
         };
         if let Some(t) = backend {
+            if ws.backends.prewarm && ws.backends.has(name) {
+                ws.backends
+                    .help_hint
+                    .set(name.split_once("__").map(|(alias, _)| alias.into()));
+            }
             return Ok(t);
         }
         let t = catalog::lookup(name.strip_prefix("bloody_tools_").unwrap_or(name))?;
@@ -156,7 +161,13 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         .discovery
         .get_or_init(|| Index::new(&ws.backends, |t| ws.check(t).is_ok(), false));
     let query = a.text("query").trim();
-    let rows = index.search(query);
+    let rows = if ws.backends.prewarm && !query.is_empty() {
+        let (rows, hint) = index.search_with_hint(query);
+        ws.backends.help_hint.set(hint);
+        rows
+    } else {
+        index.search(query)
+    };
     Ok(if query.is_empty() {
         tool_list(rows)
     } else {
@@ -504,9 +515,10 @@ fn parse(bytes: &[u8]) -> Result<Value> {
     })
 }
 
-fn send(w: &mut impl Write, v: Value, mcp: bool) -> Result<()> {
+fn send(w: &mut impl Write, v: Value, mcp: bool) -> Result<bool> {
     let mut body = serde_json::to_vec(&v).expect("JSON values serialize");
-    if body.len() >= MAX_FRAME {
+    let fits = body.len() < MAX_FRAME;
+    if !fits {
         let id = &v["id"];
         let mut error = if mcp {
             fail(id.clone(), -32001, "Response exceeds 1 MiB")
@@ -521,7 +533,7 @@ fn send(w: &mut impl Write, v: Value, mcp: bool) -> Result<()> {
     body.push(b'\n');
     w.write_all(&body)?;
     w.flush()?;
-    Ok(())
+    Ok(fits)
 }
 
 #[cfg(windows)]
@@ -589,7 +601,12 @@ pub(crate) fn serve(
             Err(e) => Some(e.wire()),
         };
         if let Some(v) = response {
-            send(w, v, mcp)?
+            let sent = send(w, v, mcp)?;
+            if let Some(alias) = ws.backends.help_hint.take()
+                && sent
+            {
+                ws.backends.prewarm(&ws.root, alias);
+            }
         }
     }
     Ok(0)

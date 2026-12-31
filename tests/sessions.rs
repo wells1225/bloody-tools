@@ -35,6 +35,31 @@ fn content(message: &Value) -> Value {
 }
 
 #[test]
+fn speculative_prewarm_only_applies_to_long_lived_sessions() {
+    let f = Fixture::new();
+    for name in [
+        "switch",
+        "setup",
+        "index",
+        "call",
+        "tools",
+        "help",
+        "ls",
+        "demo__echo",
+    ] {
+        let error = f.value(&[name, "--speculative-prewarm", "--json"]);
+        assert_eq!(
+            error["error"]["code"], "invalid_argument",
+            "{name}: {error}"
+        );
+        assert_eq!(
+            error["error"]["message"],
+            "--speculative-prewarm is for rpc or mcp only"
+        );
+    }
+}
+
+#[test]
 fn global_paths_accept_inline_values_and_reject_ambiguity() {
     let f = Fixture::new();
     f.file("repo=1/log", "--root=unchanged");

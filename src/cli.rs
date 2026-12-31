@@ -46,6 +46,7 @@ struct Options {
     json: bool,
     help: bool,
     full: bool,
+    speculative_prewarm: bool,
     trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
@@ -67,6 +68,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--json" => o.json = true,
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
+            "--speculative-prewarm" => o.speculative_prewarm = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
@@ -447,6 +449,11 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
+    if o.speculative_prewarm && !matches!(name, "rpc" | "mcp") {
+        return Err(Error::invalid(
+            "--speculative-prewarm is for rpc or mcp only",
+        ));
+    }
     let words = o.words.get(1..).unwrap_or_default();
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
@@ -605,6 +612,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
         }
+        ws.backends.prewarm = o.speculative_prewarm;
         return protocol::serve(
             name,
             &ws,
