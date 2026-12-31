@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -30,8 +32,7 @@ struct Options {
     warmup: usize,
 }
 
-fn options() -> Result<Options> {
-    let mut args = env::args_os().skip(1);
+fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
     let mut opts = Options {
         exe: PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?,
         browser: None,
@@ -43,11 +44,25 @@ fn options() -> Result<Options> {
         trials: 11,
         warmup: 2,
     };
-    while let Some(flag) = args.next() {
-        let mut next = || args.next().filter(|v| !v.is_empty()).ok_or(USAGE);
-        match flag.to_str().ok_or(USAGE)? {
-            "--fixture" => opts.fixture = true,
-            "--local-http" => opts.local_http = true,
+    let mut seen = HashSet::new();
+    while let Some(arg) = args.next() {
+        let raw = arg.to_str().ok_or(USAGE)?;
+        let (flag, value) = raw
+            .split_once('=')
+            .map_or((raw, None), |(k, v)| (k, Some(v)));
+        if !seen.insert(flag.to_owned()) {
+            return Err("duplicate benchmark option".into());
+        }
+        let mut next = || {
+            value
+                .map(OsString::from)
+                .or_else(|| args.next())
+                .filter(|v| !v.is_empty())
+                .ok_or(USAGE)
+        };
+        match flag {
+            "--fixture" if value.is_none() => opts.fixture = true,
+            "--local-http" if value.is_none() => opts.local_http = true,
             "--browser" => opts.browser = Some(PathBuf::from(next()?).canonicalize()?),
             "--firecrawl" => opts.firecrawl = Some(PathBuf::from(next()?).canonicalize()?),
             "--scrape-url" => opts.url = Some(next()?.into_string().map_err(|_| USAGE)?),
@@ -148,6 +163,9 @@ impl Workload<'_> {
         }
         let data = &reply["data"];
         let (field, marker) = match self {
+            Self::Loopback(_) if data["status"] != 200 => {
+                return Err("unexpected local HTTP status".into());
+            }
             Self::Inline | Self::Loopback(_) => ("content", MARKER),
             Self::Fixture | Self::Scrape { .. } => {
                 if data["source"] != "local"
@@ -164,7 +182,11 @@ impl Workload<'_> {
                 ("markdown", expected)
             }
         };
-        if !data[field].as_str().is_some_and(|s| s.contains(marker)) {
+        let valid = match self {
+            Self::Fixture => data[field] == marker,
+            _ => data[field].as_str().is_some_and(|s| s.contains(marker)),
+        };
+        if !valid {
             return Err("response missing the required marker".into());
         }
         Ok(())
@@ -214,6 +236,7 @@ impl Rpc {
 
     fn close(mut self) -> Result<()> {
         drop(self.input);
+        drop(self.output);
         if !self.child.wait()?.success() {
             return Err("RPC process failed".into());
         }
@@ -371,12 +394,19 @@ fn run_fcb_fixture() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--help" || v == "-h")
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
     if env::args_os().nth(1).is_some_and(|v| v == "scrape")
         && env::args_os().nth(2).is_some_and(|v| v == PROBE_URL)
     {
         return run_fcb_fixture();
     }
-    let opts = options()?;
+    let opts = options(env::args_os().skip(1))?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     if opts.fixture {
@@ -418,6 +448,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_require_one_unambiguous_value_per_flag() {
+        let exe = env::current_exe().unwrap();
+        let parse = |args: &[&str]| {
+            options(
+                std::iter::once(exe.clone().into_os_string())
+                    .chain(args.iter().map(OsString::from)),
+            )
+        };
+        let opts = parse(&["--fixture", "--trials=101", "--warmup", "5"]).unwrap();
+        assert_eq!((opts.trials, opts.warmup), (101, 5));
+        assert!(parse(&["--fixture", "--trials=5", "--trials", "1"]).is_err());
+        assert!(parse(&["--fixture", "--fixture"]).is_err());
+        assert!(parse(&["--fixture=false"]).is_err());
+        assert!(parse(&["--fixture", "--trials=", "1"]).is_err());
+    }
 
     #[test]
     fn exclude_warmup_from_stats() {
@@ -482,7 +529,14 @@ mod tests {
         };
         let mut page = json!({"ok":true,"data":{"markdown":"readable","source":"local","blocked":false,"metadata":{"statusCode":200}}});
         assert!(workload.check(&page, true).is_ok());
+        assert!(Workload::Fixture.check(&page, false).is_ok());
         assert!(Workload::Fixture.check(&page, true).is_err());
+        page["truncated"] = true.into();
+        assert!(workload.check(&page, false).is_err());
+        page["truncated"] = false.into();
+        page["data"]["source"] = "cloud".into();
+        assert!(workload.check(&page, false).is_err());
+        page["data"]["source"] = "local".into();
         page["data"]["blocked"] = true.into();
         assert!(workload.check(&page, true).is_err());
         page["data"]["blocked"] = false.into();
@@ -491,6 +545,23 @@ mod tests {
         page["data"]["metadata"]["statusCode"] = 200.into();
         page["data"]["markdown"] = "other page".into();
         assert!(workload.check(&page, true).is_err());
+        page["data"]["markdown"] = "unreadable".into();
+        assert!(Workload::Fixture.check(&page, false).is_err());
+        page["data"]["markdown"] = "access denied".into();
+        assert!(Workload::Fixture.check(&page, true).is_ok());
+        assert!(Workload::Fixture.check(&page, false).is_err());
+    }
+
+    #[test]
+    fn loopback_requires_the_fixture_status_and_page_marker() {
+        let local = Workload::Loopback("http://127.0.0.1/");
+        let mut page = json!({"ok":true,"data":{"status":200,"content":MARKER}});
+        assert!(local.check(&page, true).is_ok());
+        page["data"]["status"] = 500.into();
+        assert!(local.check(&page, false).is_err());
+        page["data"]["status"] = 200.into();
+        page["data"]["content"] = "other page".into();
+        assert!(local.check(&page, true).is_err());
     }
 
     #[test]
