@@ -2,6 +2,8 @@
 
 **Blood inside. Rust outside.**
 
+This project is changing its name from Brisk to Bloody Tools. The source on `main` already uses Bloody Tools. The published 0.7.0 downloads and installers still use the Brisk name, including the `brisk` command. The 0.8 or 1.0 release will switch the published archives, installers, and command names over to Bloody Tools.
+
 AI coding agents keep every connected tool server running. Bloody Tools opens a server when your agent needs it and closes it when idle. You also get fast tools for finding files, searching text, and working with data.
 
 [On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory one minute after listing tools was 259.6 MiB for the direct connections and 2.04 MiB for Bloody Tools and its console host.

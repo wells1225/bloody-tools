@@ -1,5 +1,7 @@
 # Bloody Tools downloads
 
+This project is changing its name from Brisk to Bloody Tools. The published 0.7.0 archives and installers still use the Brisk name, including the `brisk` command. The 0.8 or 1.0 release will switch the published downloads over to Bloody Tools.
+
 ## Bloody Tools 0.7.0
 
 Choose the installer for a guided setup or the archive for a portable copy. Both include the data tools, Blood Browser, and the Memory, Thinking, and Time servers. Apple Silicon requires [macOS 15 or later](apple-silicon.md).
