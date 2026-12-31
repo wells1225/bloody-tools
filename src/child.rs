@@ -318,7 +318,7 @@ pub(crate) struct Suspended {
 
 #[cfg(windows)]
 impl Suspended {
-    pub fn capture(
+    pub fn resume_and_capture(
         self,
         out: io::PipeReader,
         bytes: usize,

@@ -9,6 +9,45 @@ use std::{
 
 pub(super) const URL: &str = "https://example.org/sandbox-probe";
 
+#[cfg(windows)]
+fn check_detached_tool() {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType},
+        System::{
+            Console::{
+                GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+                STD_OUTPUT_HANDLE,
+            },
+            Threading::{
+                GetCurrentProcess, GetProcessMitigationPolicy, GetStartupInfoW,
+                ProcessChildProcessPolicy, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+                STARTUPINFOW,
+            },
+        },
+        UI::WindowsAndMessaging::SW_HIDE,
+    };
+    let mut start = STARTUPINFOW::default();
+    let mut policy = 0u32;
+    unsafe {
+        assert!(GetConsoleWindow().is_null());
+        GetStartupInfoW(&mut start);
+        assert_ne!(start.dwFlags & STARTF_USESHOWWINDOW, 0);
+        assert_eq!(start.wShowWindow, SW_HIDE as u16);
+        assert_ne!(start.dwFlags & STARTF_USESTDHANDLES, 0);
+        assert_eq!(GetFileType(GetStdHandle(STD_INPUT_HANDLE)), FILE_TYPE_CHAR);
+        assert_eq!(GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)), FILE_TYPE_PIPE);
+        assert_eq!(GetFileType(GetStdHandle(STD_ERROR_HANDLE)), FILE_TYPE_CHAR);
+        let ok = GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessChildProcessPolicy,
+            std::ptr::from_mut(&mut policy).cast(),
+            size_of_val(&policy),
+        );
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    }
+    assert_ne!(policy & 1, 0, "child process creation was not restricted");
+}
+
 pub(super) fn check_scratch(cwd: &Path) {
     for name in ["HOME", "USERPROFILE", "TMPDIR"] {
         assert!(same_file::is_same_file(env::var_os(name).unwrap(), cwd).unwrap());
@@ -17,6 +56,7 @@ pub(super) fn check_scratch(cwd: &Path) {
     assert!(same_file::is_same_file(env::var_os("TEMP").unwrap(), &tmp).unwrap());
     #[cfg(windows)]
     if tmp.starts_with(cwd.join("Packages")) {
+        check_detached_tool();
         // Windows redirects AppContainer TEMP and TMP under LOCALAPPDATA.
         let local = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
         assert_eq!(
@@ -28,6 +68,8 @@ pub(super) fn check_scratch(cwd: &Path) {
         fs::write(tmp.join("temp-probe"), "inside").unwrap();
         return;
     }
+    #[cfg(windows)]
+    assert!(super::hidden_console_with(std::process::id()));
     assert!(same_file::is_same_file(tmp, cwd).unwrap());
 }
 

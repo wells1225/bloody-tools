@@ -38,14 +38,16 @@ use windows_sys::Win32::{
     System::{
         SystemServices::SE_GROUP_ENABLED,
         Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-            InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-            UpdateProcThreadAttribute,
+            InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
         },
+        WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     },
+    UI::WindowsAndMessaging::SW_HIDE,
 };
 
 type SidBuffer = [u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
@@ -137,27 +139,33 @@ pub(super) fn capture(
         Attributes: SE_GROUP_ENABLED as u32,
     };
     let (out, writer) = io::pipe()?;
-    let mut profile = next.map_or_else(Profile::create, NextProfile::take)?;
-    let sid = profile.sid.as_mut_ptr().cast();
-    let directory = grant_and_pin_scratch(scratch, sid)?;
+    let profile = next.map_or_else(Profile::create, NextProfile::take)?;
+    let mut sid = profile.sid;
+    let directory = pin_scratch(scratch)?;
     // Windows relocates TEMP/TMP under the explicitly supplied LOCALAPPDATA.
     let label = OsString::from_wide(&profile.name[..profile.name.len() - 1]);
-    fs::create_dir_all(scratch.join("Packages").join(label).join(r"AC\Temp"))?;
+    let temp = scratch.join("Packages").join(label).join(r"AC\Temp");
     let security = SECURITY_CAPABILITIES {
-        AppContainerSid: sid,
+        AppContainerSid: sid.as_mut_ptr().cast(),
         Capabilities: &mut capability,
         CapabilityCount: 1,
         Reserved: 0,
     };
     let child = spawn(&cmd, scratch, &security, writer)?;
-    // The suspended child already has its token. Remove registration before
-    // running any tool code, even if the tool later hangs or spawns children.
-    profile.delete()?;
+    let removal = thread::Builder::new()
+        .name("brisk-profile-delete".into())
+        .spawn(move || profile.delete())?;
+    let setup =
+        grant_scratch(&directory, sid.as_mut_ptr().cast()).and_then(|()| fs::create_dir_all(temp));
+    removal
+        .join()
+        .map_err(|_| io::Error::other("profile cleanup stopped"))??;
+    setup?;
     drop(directory);
     if let Some(next) = next {
         next.prepare();
     }
-    child.capture(out, bytes, deadline, timeout)
+    child.resume_and_capture(out, bytes, deadline, timeout)
 }
 
 // On Windows 11 a derived SID alone makes CreateProcessW fail with
@@ -242,12 +250,15 @@ fn check(code: u32) -> io::Result<()> {
     }
 }
 
-fn grant_and_pin_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
-    let directory = File::options()
+fn pin_scratch(scratch: &Path) -> io::Result<File> {
+    File::options()
         .access_mode(READ_CONTROL | WRITE_DAC)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(scratch)?;
+        .open(scratch)
+}
+
+fn grant_scratch(directory: &File, sid: PSID) -> io::Result<()> {
     let handle = directory.as_raw_handle();
     let entry = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE,
@@ -287,7 +298,7 @@ fn grant_and_pin_scratch(scratch: &Path, sid: PSID) -> io::Result<File> {
             null(),
         ))?;
     }
-    Ok(directory)
+    Ok(())
 }
 
 struct Attributes<'a> {
@@ -300,7 +311,7 @@ impl<'a> Attributes<'a> {
         let mut bytes = 0;
         // The sizing call intentionally fails and supplies the required byte count.
         unsafe {
-            const COUNT: u32 = 3;
+            const COUNT: u32 = 4;
             InitializeProcThreadAttributeList(null_mut(), COUNT, 0, &mut bytes);
             let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
             if bytes == 0
@@ -371,14 +382,17 @@ fn spawn(
     // deletion cannot orphan a suspended child.
     let job = kill_on_close_job()?;
     let jobs = [job.as_raw_handle()];
+    let child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     let mut attributes = Attributes::new()?;
     attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
     attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
     let startup = STARTUPINFOEXW {
         StartupInfo: STARTUPINFOW {
             cb: size_of::<STARTUPINFOEXW>() as u32,
-            dwFlags: STARTF_USESTDHANDLES,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+            wShowWindow: SW_HIDE as u16,
             hStdInput: handles[0],
             hStdOutput: handles[1],
             hStdError: handles[2],
@@ -389,7 +403,7 @@ fn spawn(
     let mut info = PROCESS_INFORMATION::default();
     let flags = EXTENDED_STARTUPINFO_PRESENT
         | CREATE_SUSPENDED
-        | CREATE_NO_WINDOW
+        | DETACHED_PROCESS
         | CREATE_UNICODE_ENVIRONMENT;
     unsafe {
         if CreateProcessW(
@@ -486,6 +500,45 @@ fn environment(cmd: &Command) -> io::Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_setup_failure_does_not_run_the_tool() {
+        const PROBE: &str = "BRISK_TEST_PACKAGE_SETUP";
+        if let Some(scratch) = std::env::var_os(PROBE) {
+            assert!(same_file::is_same_file(scratch, ".").unwrap());
+            fs::write("ran", b"yes").unwrap();
+            return;
+        }
+        for conflict in [false, true] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            let scratch = crate::external::isolate(&mut cmd, "brisk-setup-").unwrap();
+            cmd.env(PROBE, scratch.path()).args([
+                "--exact",
+                "sandbox::windows::tests::package_setup_failure_does_not_run_the_tool",
+                "--test-threads=1",
+            ]);
+            if conflict {
+                fs::write(scratch.path().join("Packages"), b"occupied").unwrap();
+            }
+            let result = capture(
+                cmd,
+                scratch.path(),
+                4096,
+                Instant::now() + Duration::from_secs(5),
+                || Error::new("timeout", "probe timed out"),
+                None,
+            );
+            if conflict {
+                let Err(error) = result else {
+                    panic!("setup succeeded")
+                };
+                assert_eq!(error.code, "conflict", "{}", error.message);
+            } else {
+                assert!(matches!(result, Ok(Captured::Complete(status, _)) if status.success()));
+            }
+            assert_eq!(scratch.path().join("ran").try_exists().unwrap(), !conflict);
+        }
+    }
 
     #[test]
     fn quotes_msvc_arguments_without_changing_html_or_backslashes() {

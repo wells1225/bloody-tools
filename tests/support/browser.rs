@@ -7,8 +7,6 @@ use std::{
 };
 
 pub(super) fn peer() {
-    #[cfg(windows)]
-    assert!(super::hidden_console_with(std::process::id()));
     for name in ["PATH", "NODE_COMPILE_CACHE", "BRISK_PRIVATE_MARKER_TEST"] {
         assert!(env::var_os(name).is_none(), "{name} leaked");
     }

@@ -6,7 +6,7 @@ Brisk can run [Context.dev's Blood Browser 0.1.12](https://github.com/context-do
 
 A page can run scripts, load subresources, follow redirects, and reach services available to that account. Inline HTML can make requests too. The workspace boundary and scratch directory do not sandbox the renderer. Disabling scripts still allows network access. Never put credentials or private content in a request. The engine receives the URL, HTML, and selectors in process arguments.
 
-On Linux and Windows, the experimental [`--sandbox-web-tools` flag](sandbox-plan.md) restricts filesystem access for each page. It is off by default. Windows may block localhost and LAN pages in this mode.
+On Linux and Windows, the experimental [`--sandbox-web-tools` flag](sandbox-plan.md) restricts filesystem access for each page. It is off by default. In this mode Windows prevents the browser from starting helper processes and may block localhost and LAN pages.
 
 ## Check the bundled engine
 

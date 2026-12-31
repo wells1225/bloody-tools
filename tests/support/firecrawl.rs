@@ -5,8 +5,6 @@ use std::{env, path::Path, process::Command, time::Duration};
 const URL: &str = "https://example.org/page?a=1&b=2";
 
 pub(super) fn peer() {
-    #[cfg(windows)]
-    assert!(super::hidden_console_with(std::process::id()));
     assert_eq!(env::var("FIRECRAWL_CLOUD").unwrap(), "off");
     for name in [
         "PATH",

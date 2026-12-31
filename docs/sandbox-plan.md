@@ -134,16 +134,19 @@ access to loopback and LAN services. Do not assume a local development URL works
 
 1. Register a disposable profile with a random 128-bit suffix. A derived SID
    without a profile failed to launch the tools on the tested Windows 11 host.
-2. Pin the empty scratch directory through child creation. Grant the new SID
-   file access there, then create the package subdirectory so it inherits
-   that grant. Windows redirects `TMP` and `TEMP` there. Leave executable and
-   installation permissions alone.
-3. Pass the explicit Unicode environment, the [security capabilities and handle list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+2. Pin the empty scratch directory and pass the explicit Unicode environment,
+   the [security capabilities, handle list and child process policy](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
    and a [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
    to `CreateProcessW`. The child starts suspended, already in a kill-on-close
-   job, with no console window. Only the stdout pipe and null stdin and stderr
-   handles are inheritable by this child.
-4. Delete the profile registration before resuming the child. A setup failure
+   job. [`DETACHED_PROCESS`](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
+   avoids creating a console. The child inherits only the stdout pipe and
+   null stdin and stderr handles. Windows blocks it from starting helpers.
+   Custom executables that require a console or helpers are incompatible.
+3. Delete the registration on a worker thread. In parallel, grant the new SID
+   access to the pinned directory, then create the package subdirectory so
+   it inherits the grant. Windows redirects `TMP` and `TEMP` there. Leave
+   executable and installation permissions alone.
+4. Resume the child only after both operations succeed. A setup failure
    discards the suspended child. A crash during setup can leave a profile
    behind. A parent crash at any time can leave scratch files on disk.
 
@@ -202,7 +205,11 @@ Direct commands, `call`, RPC and MCP exercise this policy. One RPC session
 alternates a browser request, a native read of the same file and a scrape.
 Only the native read should succeed in reading that file. The Windows test
 also checks six distinct AppContainer namespaces across three browser calls
-each in RPC and MCP. Each child must pass the scratch and sibling checks.
+each in RPC and MCP. Both tools check their console state, redirected handles
+and the Windows restriction on creating child processes. The
+[`package_setup_failure_does_not_run_the_tool` test](../src/sandbox/windows.rs)
+blocks package directory creation with a file. The test child writes a marker
+in the successful control. The failed launch must leave no marker.
 A separate RPC session checks that the unused profile folder disappears
 after idle expiry and again when the client closes its input.
 A refusal on macOS or a kernel without Landlock tests the unsupported path only.
