@@ -161,8 +161,11 @@ fn check_profile_cleanup(mut command: Command, browser: &str) {
         assert!(Instant::now() < deadline, "unused profile did not expire");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let claimed = browse();
+    assert_ne!(idle, claimed);
     let pending = browse();
-    assert_ne!(idle, pending);
+    assert_ne!(claimed, pending);
+    assert!(!claimed.try_exists().unwrap(), "claimed profile remained");
     drop(input);
     assert!(child.wait().unwrap().success());
     assert!(!pending.try_exists().unwrap(), "profile remained after EOF");

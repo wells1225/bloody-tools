@@ -74,54 +74,96 @@ pub(super) fn supported() -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct NextProfile(Cell<Option<Pending>>);
+pub(crate) struct NextProfile(Cell<Option<ProfileWorker>>);
 
-struct Pending {
-    claim: mpsc::Sender<()>,
-    worker: thread::JoinHandle<io::Result<Option<Profile>>>,
+enum ProfileTask {
+    Remove(Profile, mpsc::Sender<io::Result<()>>),
+    Prepare,
+    Claim(mpsc::Sender<Profile>),
+    Stop,
+}
+
+struct ProfileWorker {
+    tasks: mpsc::Sender<ProfileTask>,
+    thread: Option<thread::JoinHandle<io::Result<()>>>,
+}
+
+fn worker_stopped<T>(_: T) -> io::Error {
+    io::Error::other("profile worker stopped")
+}
+
+impl ProfileWorker {
+    fn start() -> io::Result<Self> {
+        let (tasks, requests) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("brisk-profile".into())
+            .spawn(move || Self::run(requests, Duration::from_secs(2), Profile::delete))?;
+        Ok(Self {
+            tasks,
+            thread: Some(thread),
+        })
+    }
+
+    fn run(
+        requests: mpsc::Receiver<ProfileTask>,
+        idle: Duration,
+        mut delete: impl FnMut(Profile) -> io::Result<()>,
+    ) -> io::Result<()> {
+        while let Ok(ProfileTask::Remove(current, done)) = requests.recv() {
+            if done.send(delete(current)).is_err() {
+                break;
+            }
+            if !matches!(requests.recv(), Ok(ProfileTask::Prepare)) {
+                break;
+            }
+            let Ok(fresh) = Profile::create() else {
+                break;
+            };
+            let Ok(ProfileTask::Claim(reply)) = requests.recv_timeout(idle) else {
+                return delete(fresh);
+            };
+            if reply.send(fresh).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self, profile: Profile) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+        let (done, removal) = mpsc::channel();
+        self.tasks
+            .send(ProfileTask::Remove(profile, done))
+            .map_err(worker_stopped)?;
+        Ok(removal)
+    }
+
+    fn stop_and_join(&mut self) -> io::Result<()> {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.tasks.send(ProfileTask::Stop);
+            thread.join().map_err(worker_stopped)??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ProfileWorker {
+    fn drop(&mut self) {
+        let _ = self.stop_and_join();
+    }
 }
 
 impl NextProfile {
-    fn take(&self) -> io::Result<Profile> {
-        if let Some(Pending { claim, worker }) = self.0.take() {
-            let _ = claim.send(());
-            let prepared = worker
-                .join()
-                .map_err(|_| io::Error::other("profile worker stopped"))??;
-            if let Some(profile) = prepared {
-                return Ok(profile);
+    fn take(&self) -> io::Result<(Profile, Option<ProfileWorker>)> {
+        if let Some(mut worker) = self.0.take() {
+            let (reply, claim) = mpsc::channel();
+            if worker.tasks.send(ProfileTask::Claim(reply)).is_ok()
+                && let Ok(profile) = claim.recv()
+            {
+                return Ok((profile, Some(worker)));
             }
+            worker.stop_and_join()?;
         }
-        Profile::create()
-    }
-
-    fn prepare(&self) {
-        let (claim, request) = mpsc::channel();
-        let worker = thread::Builder::new()
-            .name("brisk-profile".into())
-            .spawn(move || {
-                let Ok(profile) = Profile::create() else {
-                    return Ok(None);
-                };
-                if request.recv_timeout(Duration::from_secs(2)).is_ok() {
-                    Ok(Some(profile))
-                } else {
-                    profile.delete()?;
-                    Ok(None)
-                }
-            });
-        if let Ok(worker) = worker {
-            self.0.set(Some(Pending { claim, worker }));
-        }
-    }
-}
-
-impl Drop for NextProfile {
-    fn drop(&mut self) {
-        if let Some(Pending { claim, worker }) = self.0.take() {
-            drop(claim);
-            let _ = worker.join();
-        }
+        Ok((Profile::create()?, None))
     }
 }
 
@@ -139,7 +181,10 @@ pub(super) fn capture(
         Attributes: SE_GROUP_ENABLED as u32,
     };
     let (out, writer) = io::pipe()?;
-    let profile = next.map_or_else(Profile::create, NextProfile::take)?;
+    let (profile, worker) = match next {
+        Some(slot) => slot.take()?,
+        None => (Profile::create()?, None),
+    };
     let mut sid = profile.sid;
     let directory = pin_scratch(scratch)?;
     // Windows relocates TEMP/TMP under the explicitly supplied LOCALAPPDATA.
@@ -152,18 +197,21 @@ pub(super) fn capture(
         Reserved: 0,
     };
     let child = spawn(&cmd, scratch, &security, writer)?;
-    let removal = thread::Builder::new()
-        .name("brisk-profile-delete".into())
-        .spawn(move || profile.delete())?;
+    let worker = worker.map_or_else(ProfileWorker::start, Ok)?;
+    let removal = worker.remove(profile)?;
     let setup =
         grant_scratch(&directory, sid.as_mut_ptr().cast()).and_then(|()| fs::create_dir_all(temp));
-    removal
-        .join()
-        .map_err(|_| io::Error::other("profile cleanup stopped"))??;
+    removal.recv().map_err(worker_stopped)??;
     setup?;
     drop(directory);
-    if let Some(next) = next {
-        next.prepare();
+    if let Some(slot) = next {
+        worker
+            .tasks
+            .send(ProfileTask::Prepare)
+            .map_err(worker_stopped)?;
+        slot.0.set(Some(worker));
+    } else {
+        drop(worker);
     }
     child.resume_and_capture(out, bytes, deadline, timeout)
 }
@@ -501,33 +549,39 @@ fn environment(cmd: &Command) -> io::Result<Vec<u16>> {
 mod tests {
     use super::*;
 
+    const PROBE: &str = "BRISK_TEST_PACKAGE_SETUP";
+
+    fn launch_probe(conflict: bool, next: Option<&NextProfile>) -> (Result<Captured>, bool) {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        let scratch = crate::external::isolate(&mut cmd, "brisk-setup-").unwrap();
+        cmd.env(PROBE, scratch.path()).args([
+            "--exact",
+            "sandbox::windows::tests::package_setup_failure_does_not_run_the_tool",
+            "--test-threads=1",
+        ]);
+        if conflict {
+            fs::write(scratch.path().join("Packages"), b"occupied").unwrap();
+        }
+        let result = capture(
+            cmd,
+            scratch.path(),
+            4096,
+            Instant::now() + Duration::from_secs(5),
+            || Error::new("timeout", "probe timed out"),
+            next,
+        );
+        (result, scratch.path().join("ran").try_exists().unwrap())
+    }
+
     #[test]
     fn package_setup_failure_does_not_run_the_tool() {
-        const PROBE: &str = "BRISK_TEST_PACKAGE_SETUP";
         if let Some(scratch) = std::env::var_os(PROBE) {
             assert!(same_file::is_same_file(scratch, ".").unwrap());
             fs::write("ran", b"yes").unwrap();
             return;
         }
         for conflict in [false, true] {
-            let mut cmd = Command::new(std::env::current_exe().unwrap());
-            let scratch = crate::external::isolate(&mut cmd, "brisk-setup-").unwrap();
-            cmd.env(PROBE, scratch.path()).args([
-                "--exact",
-                "sandbox::windows::tests::package_setup_failure_does_not_run_the_tool",
-                "--test-threads=1",
-            ]);
-            if conflict {
-                fs::write(scratch.path().join("Packages"), b"occupied").unwrap();
-            }
-            let result = capture(
-                cmd,
-                scratch.path(),
-                4096,
-                Instant::now() + Duration::from_secs(5),
-                || Error::new("timeout", "probe timed out"),
-                None,
-            );
+            let (result, ran) = launch_probe(conflict, None);
             if conflict {
                 let Err(error) = result else {
                     panic!("setup succeeded")
@@ -536,8 +590,88 @@ mod tests {
             } else {
                 assert!(matches!(result, Ok(Captured::Complete(status, _)) if status.success()));
             }
-            assert_eq!(scratch.path().join("ran").try_exists().unwrap(), !conflict);
+            assert_eq!(ran, !conflict);
         }
+    }
+
+    #[test]
+    fn profile_cleanup_errors_block_launch_even_during_a_claim() {
+        const WAIT: Duration = Duration::from_secs(5);
+        for expired in [false, true] {
+            let (tasks, requests) = mpsc::channel();
+            let (expiring, expiry) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let thread = thread::spawn(move || {
+                let idle = if expired { Duration::ZERO } else { WAIT };
+                let mut first = true;
+                ProfileWorker::run(requests, idle, |profile| {
+                    profile.delete()?;
+                    if std::mem::take(&mut first) {
+                        return Ok(());
+                    }
+                    if expired {
+                        expiring.send(()).unwrap();
+                        paused.recv_timeout(WAIT).unwrap();
+                    }
+                    Err(io::Error::other("forced deletion failure"))
+                })
+            });
+            let worker = ProfileWorker {
+                tasks,
+                thread: Some(thread),
+            };
+            let removed = worker.remove(Profile::create().unwrap()).unwrap();
+            removed.recv_timeout(WAIT).unwrap().unwrap();
+            worker.tasks.send(ProfileTask::Prepare).unwrap();
+            if expired {
+                expiry.recv_timeout(WAIT).unwrap();
+                let (reply, claim) = mpsc::channel();
+                worker.tasks.send(ProfileTask::Claim(reply)).unwrap();
+                resume.send(()).unwrap();
+                assert!(matches!(
+                    claim.recv_timeout(WAIT),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ));
+            }
+            let next = NextProfile(Cell::new(Some(worker)));
+            let (result, ran) = launch_probe(false, Some(&next));
+            let Err(error) = result else {
+                panic!("launch succeeded despite failed cleanup")
+            };
+            assert_eq!(error.message, "forced deletion failure");
+            assert!(!ran);
+            let (result, ran) = launch_probe(false, Some(&next));
+            assert!(matches!(result, Ok(Captured::Complete(status, _)) if status.success()));
+            assert!(ran);
+        }
+    }
+
+    #[test]
+    fn session_recovers_from_setup_and_spawn_errors() {
+        let next = NextProfile::default();
+        let success = || {
+            let (result, ran) = launch_probe(false, Some(&next));
+            assert!(matches!(result, Ok(Captured::Complete(status, _)) if status.success()));
+            assert!(ran);
+        };
+        success();
+        let (conflict, ran) = launch_probe(true, Some(&next));
+        assert_eq!(conflict.err().unwrap().code, "conflict");
+        assert!(!ran);
+        success();
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new(temp.path().join("absent.exe"));
+        let scratch = crate::external::isolate(&mut cmd, "brisk-missing-").unwrap();
+        let missing = capture(
+            cmd,
+            scratch.path(),
+            4096,
+            Instant::now() + Duration::from_secs(5),
+            || Error::new("timeout", "probe timed out"),
+            Some(&next),
+        );
+        assert_eq!(missing.err().unwrap().code, "not_found");
+        success();
     }
 
     #[test]
