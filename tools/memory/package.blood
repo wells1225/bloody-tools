@@ -2,6 +2,7 @@ Package {
     name: "brisk_memory"
     version: "0.1.0"
     entry: "brisk_memory.main"
+    caps: [.Stdio, .Clock, .Process, .Scheduler, .Env, .Fs, .Random]
     deps: [
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }

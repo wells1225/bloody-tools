@@ -4,6 +4,6 @@ Package {
     entry: "brisk_memory_lock_test.main"
     deps: [
         Dep { name: "brisk_mcp_stdio", source: .Path { path: "../mcp-stdio" }, caps: [.Stdio, .Clock, .Process, .Scheduler] }
-        Dep { name: "brisk_memory", source: .Path { path: "../memory" }, caps: [.Stdio, .Clock, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "brisk_memory", source: .Path { path: "../memory" }, caps: [.Stdio, .Clock, .Process, .Scheduler, .Env, .Fs, .Random], allow_ffi: true }
     ]
 }
