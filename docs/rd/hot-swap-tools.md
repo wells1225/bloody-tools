@@ -1,7 +1,7 @@
 # R&D Track: Hot-Swappable Tool Definitions (`--hot-swap`)
 
 - **Branch:** `rd/hot-swap-tools` (base commit `3dd6093`)
-- **Status:** Phase 1 & 2 Complete (Astra-reviewed design + live Claude Code & Codex spikes verified); ready for Phase 3 prototype
+- **Status:** Phase 3 Complete & Verified (prototype behind `--hot-swap` OFF by default, Astra cross-checked, live E2E verified with compiled release binary + Codex `0.177.4`)
 - **Feature Flag:** `--hot-swap` (OFF by default; `mcp` mode with `--catalog FILE` only)
 
 ---
@@ -114,7 +114,7 @@ A catalog is executable configuration (`docs/backends.md`). Because hot-swap mus
 **Allowed mid-session changes (transactional, fail-closed):**
 - Adding, modifying, or removing tools in `allow` and `tools` on existing configured server aliases.
 - Updating `actions` (cached Gateway actions) on an existing `cache_gateway: true` server.
-- Updating `idle_ms`, `timeout_ms`, `max_live`, and `node_bundle_sha256` (verified via existing `Server::verify_bundle()` before launching).
+- Updating `idle_ms`, `timeout_ms`, `max_live`, and rotating `node_bundle_sha256` (adding or changing a bundle SHA-256 is permitted and verified via `Server::verify_bundle()`; removing an existing `node_bundle_sha256` is rejected fail-closed).
 
 **Rejected mid-session changes (require session restart; retain last-known-good):**
 - Adding a brand-new server alias or changing an existing server's launch envelope: `server_name`, `command`, `args`, `cwd`, `pass_env`, `node_compile_cache`, `cache_gateway`, `warden_workspace`, `extras`.
@@ -263,3 +263,19 @@ All three Codex scenarios ran against unmodified `codex app-server --stdio` (`0.
 | **Codex CLI `0.177.4`** + `--enable mcp_tool_list_changed` | Lazy at next turn start (**+7 ms**) | **Works immediately on next turn** | **Full in-place schema refresh on next turn** (0 retries) | None needed across turns (flag is `under development` in `0.177.4`) |
 
 **Phase 2 Go/No-Go Decision:** **GO for Phase 3 prototype behind `--hot-swap` (OFF by default).** Both target clients have working paths (Claude Code out of the box with 2–6 ms refetch; Codex with `--enable mcp_tool_list_changed` at +7 ms on turn start), AND Bloody Tools' conservative `schema_mismatch` inline-schema error was empirically proven to self-heal stale in-place schema callers on Codex default mode and compensate for Claude Code's mid-turn prompt-cached schema!
+
+---
+
+## 9. Phase 3 Prototype Verification & 1.0 Recommendation
+
+### End-to-End Live Verification (Compiled Release Binary)
+Tested `target/release/bloody-tools.exe mcp --root <tmp-ws> --catalog <tmp-catalog> --hot-swap` directly inside live `codex app-server --stdio --enable mcp_tool_list_changed` (`0.177.4`, `gpt-6.3-astra`, thread `01a2cd70-0b02-70e2-9eca-3348716ec74f`):
+1. **Turn 1:** Codex called `demo__spike_echo({"msg":"e2e-v1"})`; `bloody-tools.exe` lazily spawned the backend (`pid=69572`), verified the v1 schema, and returned `v1-echo:e2e-v1`.
+2. **Mid-session atomic swap:** While Codex and `bloody-tools.exe` stayed alive, `catalog.json` was atomically replaced with v2 (updated `demo__spike_echo(payload, tag)` + brand-new `demo__spike_ping(code)`). `bloody-tools.exe` detected the swap, cleanly retired the v1 backend (`pid=69572` received `server_eof`), and emitted `notifications/tools/list_changed`.
+3. **Turn 2 (same session, zero restarts, zero approval prompts):** Codex refreshed `tools/list` from `bloody-tools.exe`, saw both new and updated schemas, and called `demo__spike_ping({"code":"BLOODY-LIVE"})` (`v2-pong:BLOODY-LIVE`) and `demo__spike_echo({"payload":"e2e-v2","tag":"rust"})` (`v2-echo:e2e-v2[rust]`) on a lazily spawned v2 backend (`pid=45476`).
+
+### Does Hot-Swap Deserve to Ship in 1.0?
+**Conditional YES — as an opt-in `--hot-swap` flag (OFF by default).**
+- **Why yes:** The implementation is small (~600 lines across 6 files), adds zero crate dependencies (`--locked`), imposes zero overhead when OFF, preserves Bloody Tools' zero-idle-backend model and static launch-pinning security without human approval prompts, and is empirically proven end-to-end on both Claude Code `2.1.358` (default) and Codex `0.177.4` (`--enable mcp_tool_list_changed`), with conservative `schema_mismatch` self-healing for lagging or default-mode Codex clients.
+- **Why keep it opt-in (OFF by default) for 1.0:** (1) Codex's `mcp_tool_list_changed` feature is still `under development` (`false` by default in `0.177.4`); (2) Claude Code `2.1.358` mid-turn updates expose new tool names immediately but can keep an existing tool's prompt-cached schema stale until a mismatch occurs; (3) adding brand-new servers, changing executables/env/cwd, or changing prompts/resources still intentionally requires a session restart to preserve static launch authority.
+- **Open risks before merging to `main`:** Requires independent Opus merge review per owner rules (`AGENTS.md`); `bloody-tools index` currently refuses overwriting an existing file (atomic rename workflow should be documented in `docs/backends.md` if promoted to 1.0).

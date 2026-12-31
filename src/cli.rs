@@ -15,7 +15,7 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools tools [QUERY]                Search names, descriptions or equivalents such as rg, jq, tail
        bloody-tools call                         Read one JSON request from stdin
        bloody-tools rpc                          Read one JSON request per line
-       bloody-tools mcp [--full]                 Start an MCP session on stdio
+       bloody-tools mcp [--full] [--hot-swap]    Start MCP on stdio. Hot-swap requires --catalog FILE
        bloody-tools setup [--from FILE]          Print connection commands and optionally choose servers
        bloody-tools setup --inspect NAME         Show tools on a trusted server
        bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
@@ -46,6 +46,7 @@ struct Options {
     json: bool,
     help: bool,
     full: bool,
+    hot_swap: bool,
     trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
@@ -67,6 +68,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--json" => o.json = true,
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
+            "--hot-swap" => o.hot_swap = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
@@ -448,6 +450,11 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if o.hot_swap && (name != "mcp" || o.catalog.is_none()) {
+        return Err(Error::invalid(
+            "--hot-swap requires mcp with --catalog FILE",
+        ));
+    }
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
             writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
@@ -484,7 +491,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             )));
         }
     }
-    let backends = Backends::load(o.catalog.as_deref())?;
+    let backends = Backends::load(o.catalog.as_deref(), o.hot_swap)?;
     if (name == "setup" && o.help)
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
     {
@@ -604,6 +611,16 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
+        }
+        if o.hot_swap
+            && let Some(path) = &o.catalog
+        {
+            return protocol::serve_hot_swap(
+                &mut ws,
+                &protocol::BloodyTools { full: o.full },
+                path,
+                w,
+            );
         }
         return protocol::serve(
             name,

@@ -57,6 +57,11 @@ path = "tests/backends.rs"
 harness = false
 
 [[test]]
+name = "hot_swap"
+path = "tests/hot_swap.rs"
+harness = false
+
+[[test]]
 name = "setup"
 path = "tests/setup.rs"
 harness = false

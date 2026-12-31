@@ -225,6 +225,9 @@ pub fn peer() {
                 }
                 json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":format!("read {uri}")}]})
             }
+            "tools/list" if mode == "hot-swap" => {
+                serde_json::from_slice(&fs::read(format!("{tag}.json")).unwrap()).unwrap()
+            }
             "tools/list" if mode == "heavy-pages" || mode == "large-pages" => {
                 let page = message["params"]["cursor"]
                     .as_str()
@@ -264,6 +267,13 @@ pub fn peer() {
                 let name = message["params"]["name"].as_str().unwrap();
                 called = true;
                 event(name);
+                if mode == "hot-swap" && name == "slow" {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while !std::path::Path::new("release").exists() {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 match mode.as_str() {
                     "heavy-reply" => {
                         println!(

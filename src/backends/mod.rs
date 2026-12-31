@@ -17,6 +17,7 @@ use client::{Client, Delivery, Request};
 use schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -51,7 +52,7 @@ impl SchemaBudget {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(crate) struct Manifest {
     version: u8,
     #[serde(
         default = "one",
@@ -83,7 +84,7 @@ fn timeout() -> u64 {
     15000
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Server {
     server_name: String,
@@ -128,6 +129,22 @@ fn valid_name(s: &str) -> bool {
 }
 
 impl Server {
+    fn same_launch(&self, other: &Self) -> bool {
+        // Path equality normalizes some spellings. Pin the actual launch strings.
+        self.server_name == other.server_name
+            && self.command.as_os_str() == other.command.as_os_str()
+            && self.args == other.args
+            && self.cwd.as_deref().map(Path::as_os_str) == other.cwd.as_deref().map(Path::as_os_str)
+            && self.pass_env == other.pass_env
+            && self.node_compile_cache.as_deref().map(Path::as_os_str)
+                == other.node_compile_cache.as_deref().map(Path::as_os_str)
+            && (self.node_bundle_sha256.is_none() || other.node_bundle_sha256.is_some())
+            && self.cache_gateway == other.cache_gateway
+            && self.warden_workspace == other.warden_workspace
+            && self.extras == other.extras
+            && self.offered == other.offered
+    }
+
     fn verify_bundle(&self) -> Result<()> {
         let Some(expected) = &self.node_bundle_sha256 else {
             return Ok(());
@@ -313,7 +330,11 @@ fn valid_tool(v: &Value, name: &str) -> bool {
 impl Manifest {
     fn load(path: &Path, indexed: bool) -> Result<Self> {
         let data = limited(regular(path)?, MAX_CATALOG)?;
-        let bytes = crate::without_bom(&data);
+        Self::load_bytes(&data, indexed)
+    }
+
+    fn load_bytes(bytes: &[u8], indexed: bool) -> Result<Self> {
+        let bytes = crate::without_bom(bytes);
         crate::document::check_complexity(bytes).map_err(|e| {
             if e.code == "limit" {
                 Error::limit("Manifest is too complex. Reduce the catalog")
@@ -924,12 +945,29 @@ pub(crate) fn check_server_roots(
     Ok(())
 }
 
+struct HotSwap {
+    digest: [u8; 32],
+    last_error: Option<(&'static str, Option<[u8; 32]>)>,
+    generation: u64,
+    removed_tools: BTreeMap<String, u64>,
+}
+
+pub(crate) enum PreflightError {
+    Removed(u64),
+    SchemaMismatch {
+        generation: u64,
+        message: String,
+        current_schema: Option<Value>,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct Backends {
     servers: BTreeMap<String, Arc<Server>>,
     max_live: usize,
     live: RefCell<Vec<(String, Client)>>,
     policy: Option<(PathBuf, bool)>,
+    hot_swap: Option<Box<HotSwap>>,
 }
 
 impl Drop for Backends {
@@ -955,11 +993,13 @@ impl Backends {
         require_cwd: bool,
     ) -> Result<()> {
         check_catalog_root(root, catalog)?;
-        if require_cwd {
+        // Hot-swap pins the complete startup alias set. Never start it with a
+        // filtered subset that could silently change the pin.
+        if require_cwd || self.hot_swap.is_some() {
             for (alias, server) in &self.servers {
-                check_server_roots(root, alias, server, true)?;
+                check_server_roots(root, alias, server, require_cwd)?;
             }
-            self.policy = Some((root.to_path_buf(), true));
+            self.policy = Some((root.to_path_buf(), require_cwd));
             return Ok(());
         }
         let mut invalid = Vec::new();
@@ -975,11 +1015,12 @@ impl Backends {
         self.policy = Some((root.to_path_buf(), false));
         Ok(())
     }
-    pub fn load(path: Option<&Path>) -> Result<Self> {
+    pub fn load(path: Option<&Path>, hot_swap: bool) -> Result<Self> {
         let Some(path) = path else {
             return Ok(Self::default());
         };
-        let manifest = Manifest::load(path, true)?;
+        let bytes = limited(regular(path)?, MAX_CATALOG)?;
+        let manifest = Manifest::load_bytes(&bytes, true)?;
         Ok(Self {
             servers: manifest
                 .servers
@@ -989,6 +1030,173 @@ impl Backends {
             max_live: manifest.max_live,
             live: RefCell::default(),
             policy: None,
+            hot_swap: hot_swap.then(|| {
+                Box::new(HotSwap {
+                    digest: Sha256::digest(&bytes).into(),
+                    last_error: None,
+                    generation: 1,
+                    removed_tools: BTreeMap::new(),
+                })
+            }),
+        })
+    }
+
+    pub fn poll_catalog(&mut self, path: &Path) -> Option<Manifest> {
+        let watch = self.hot_swap.as_mut()?;
+        let mut digest = None;
+        let mut read = || -> Result<Option<Manifest>> {
+            if let Some((root, _)) = &self.policy {
+                check_catalog_root(root, path)?;
+            }
+            let bytes = limited(regular(path)?, MAX_CATALOG)?;
+            let hash = Sha256::digest(&bytes).into();
+            if watch.digest == hash {
+                return Ok(None);
+            }
+            digest = Some(hash);
+            let manifest = Manifest::load_bytes(&bytes, true)?;
+            // Every accepted generation has the startup envelope, so comparing
+            // to the active one avoids retaining a second copy of the catalog.
+            if manifest.servers.len() != self.servers.len()
+                || manifest.servers.iter().any(|(alias, server)| {
+                    !self
+                        .servers
+                        .get(alias)
+                        .is_some_and(|pinned| pinned.same_launch(server))
+                })
+            {
+                return Err(config_error(
+                    "Server launch settings or extras changed. Restart the session",
+                ));
+            }
+            if let Some((root, require_cwd)) = &self.policy {
+                for (alias, server) in &manifest.servers {
+                    check_server_roots(root, alias, server, *require_cwd)?;
+                }
+            }
+            watch.digest = hash;
+            let changed = manifest.max_live != self.max_live
+                || manifest
+                    .servers
+                    .iter()
+                    .any(|(alias, server)| self.servers[alias].as_ref() != server);
+            Ok(changed.then_some(manifest))
+        };
+        match read() {
+            Ok(candidate) => {
+                watch.last_error = None;
+                candidate
+            }
+            Err(error) => {
+                // Only remember deterministic failures. Path checks and the
+                // compile cache directory can recover without a byte change.
+                if let Some(hash) = digest
+                    && (error.code == "limit"
+                        || error.code == "catalog"
+                            && self
+                                .servers
+                                .values()
+                                .all(|s| s.node_compile_cache.is_none()))
+                {
+                    watch.digest = hash;
+                }
+                let key = (error.code, digest);
+                if watch.last_error != Some(key) {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "bloody-tools: catalog reload rejected: {}",
+                        error.message
+                    );
+                    watch.last_error = Some(key);
+                }
+                None
+            }
+        }
+    }
+
+    pub fn reload_catalog(&mut self, manifest: Manifest) {
+        let live = self.live.get_mut();
+        let mut retiring = live
+            .extract_if(.., |(alias, _)| {
+                self.servers[alias].as_ref() != &manifest.servers[alias]
+            })
+            .collect::<Vec<_>>();
+        retiring.extend(live.drain(..live.len().saturating_sub(manifest.max_live)));
+        for (_, client) in &mut retiring {
+            client.shutdown();
+        }
+        self.max_live = manifest.max_live;
+        for (alias, server) in manifest.servers {
+            let slot = self.servers.get_mut(&alias).expect("pinned server");
+            if slot.as_ref() != &server {
+                *slot = Arc::new(server);
+            }
+        }
+        self.hot_swap.as_mut().expect("hot-swap session").generation += 1;
+    }
+
+    pub fn record_removed(&mut self, before: &[Value], after: &[Value]) {
+        let watch = self.hot_swap.as_mut().expect("hot-swap session");
+        let present: BTreeSet<_> = after.iter().filter_map(|t| t["name"].as_str()).collect();
+        watch
+            .removed_tools
+            .retain(|name, _| !present.contains(name.as_str()));
+        for name in before.iter().filter_map(|t| t["name"].as_str()) {
+            if !present.contains(name) {
+                watch.removed_tools.insert(name.into(), watch.generation);
+            }
+        }
+        while watch.removed_tools.len() > 256 {
+            let (oldest, _) = watch
+                .removed_tools
+                .iter()
+                .min_by_key(|(_, generation)| *generation)
+                .unwrap();
+            watch.removed_tools.remove(&oldest.clone());
+        }
+    }
+
+    pub fn preflight(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        full: bool,
+    ) -> std::result::Result<(), PreflightError> {
+        let Some(watch) = &self.hot_swap else {
+            return Ok(());
+        };
+        if let Some(generation) = watch.removed_tools.get(name) {
+            return Err(PreflightError::Removed(*generation));
+        }
+        let Some((alias, tool)) = name.split_once("__") else {
+            return Ok(());
+        };
+        let Some(server) = self.servers.get(alias) else {
+            return Ok(());
+        };
+        let result = if let Some(schema) = server.tools.get(tool) {
+            schema.validate_arguments(args)
+        } else if full && let Some(action) = server.actions.get(tool) {
+            let wrapper = Schema::from(self.describe(name).expect("indexed Gateway action"));
+            wrapper.validate_arguments(args).and_then(|()| {
+                // A combinator in the action schema defers the property's type
+                // check. The Gateway envelope still requires an args object.
+                let inner = args
+                    .get("args")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| "Gateway args must be an object".to_owned())?;
+                action.validate_arguments(inner)
+            })
+        } else {
+            return Ok(());
+        };
+        result.map_err(|message| {
+            let schema = self.describe(name).expect("indexed tool")["inputSchema"].take();
+            PreflightError::SchemaMismatch {
+                generation: watch.generation,
+                message,
+                current_schema: (encoded_len(&schema) <= 16 * 1024).then_some(schema),
+            }
         })
     }
     fn entries(&self) -> impl Iterator<Item = (String, &Schema)> {

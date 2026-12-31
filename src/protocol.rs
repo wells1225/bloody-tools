@@ -1,9 +1,13 @@
+use crate::backends::PreflightError;
 use crate::catalog::{self, Access, Args, TOOLS};
 use crate::workspace::{Line, limited, line};
 use crate::{Error, MAX_FRAME, Result, VERSION, Workspace, discovery::Index, execute};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub(crate) const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -233,6 +237,31 @@ impl McpTools for BloodyTools {
     }
 
     fn call(&self, ws: &Workspace, name: &str, args: Args) -> Result<Value> {
+        match ws.backends.preflight(name, &args.0, self.full) {
+            Ok(()) => {}
+            Err(PreflightError::Removed(generation)) => {
+                return Err(Error::new(
+                    "unknown_tool",
+                    format!(
+                        "{name} was removed in catalog generation {generation}. Refresh with tools/list or bloody_tools_help."
+                    ),
+                ));
+            }
+            Err(PreflightError::SchemaMismatch {
+                generation,
+                message,
+                current_schema,
+            }) => {
+                let mut error = json!({"code":"schema_mismatch","generation":generation,"tool":name,
+                    "message":format!("{message}. Refresh with tools/list or bloody_tools_help.")});
+                if let Some(schema) = current_schema {
+                    error["current_schema"] = schema;
+                }
+                return Ok(
+                    json!({"content":[{"type":"text","text":error.to_string()}],"isError":true}),
+                );
+            }
+        }
         if ws.backends.has_mcp(name) || self.full && ws.backends.has(name) {
             return ws.backends.call(&ws.root, name, args.0);
         }
@@ -256,13 +285,13 @@ impl McpTools for BloodyTools {
 }
 
 struct Mcp<'a> {
-    ws: &'a Workspace,
     tools: &'a dyn McpTools,
     state: State,
+    hot_swap: bool,
 }
 
 impl Mcp<'_> {
-    fn request(&mut self, mut frame: Value) -> Option<Value> {
+    fn request(&mut self, ws: &Workspace, mut frame: Value) -> Option<Value> {
         if frame["jsonrpc"] != "2.0" {
             return Some(fail(Value::Null, -32600, "Invalid Request"));
         }
@@ -295,11 +324,11 @@ impl Mcp<'_> {
                     return Some(fail(id, -32602, "Missing protocolVersion"));
                 };
                 self.state = State::Initializing;
-                let mut capabilities = json!({"tools":{"listChanged":false}});
-                if self.ws.backends.offers_prompts() {
+                let mut capabilities = json!({"tools":{"listChanged":self.hot_swap}});
+                if ws.backends.offers_prompts() {
                     capabilities["prompts"] = json!({"listChanged":false});
                 }
-                if self.ws.backends.offers_resources() {
+                if ws.backends.offers_resources() {
                     capabilities["resources"] = json!({"subscribe":false,"listChanged":false});
                 }
                 json!({"protocolVersion":if VERSIONS.contains(&v){v}else{VERSIONS[0]},
@@ -308,7 +337,7 @@ impl Mcp<'_> {
             _ if self.state != State::Ready => {
                 return Some(fail(id, -32002, "Initialize this session first"));
             }
-            "tools/list" => tool_list(self.tools.list(self.ws)),
+            "tools/list" => tool_list(self.tools.list(ws)),
             "tools/call" => {
                 let params = frame["params"].take();
                 let Value::Object(mut params) = params else {
@@ -324,7 +353,7 @@ impl Mcp<'_> {
                 let Ok(args) = payload(args) else {
                     return Some(fail(id, -32602, "Invalid arguments"));
                 };
-                match self.tools.call(self.ws, name, args) {
+                match self.tools.call(ws, name, args) {
                     Ok(result) => result,
                     Err(e) if e.code == "unknown_tool" => {
                         return Some(fail(id, -32602, &e.message));
@@ -335,25 +364,25 @@ impl Mcp<'_> {
                 }
             }
             "prompts/list" => {
-                if !self.ws.backends.offers_prompts() {
+                if !ws.backends.offers_prompts() {
                     return Some(fail(id, -32601, "Method not found"));
                 }
-                json!({"prompts": self.ws.backends.prompts().collect::<Vec<_>>()})
+                json!({"prompts": ws.backends.prompts().collect::<Vec<_>>()})
             }
             "resources/list" => {
-                if !self.ws.backends.offers_resources() {
+                if !ws.backends.offers_resources() {
                     return Some(fail(id, -32601, "Method not found"));
                 }
-                json!({"resources": self.ws.backends.resources().collect::<Vec<_>>()})
+                json!({"resources": ws.backends.resources().collect::<Vec<_>>()})
             }
             "resources/templates/list" => {
-                if !self.ws.backends.offers_resources() {
+                if !ws.backends.offers_resources() {
                     return Some(fail(id, -32601, "Method not found"));
                 }
-                json!({"resourceTemplates": self.ws.backends.templates().collect::<Vec<_>>()})
+                json!({"resourceTemplates": ws.backends.templates().collect::<Vec<_>>()})
             }
             "prompts/get" => {
-                if !self.ws.backends.offers_prompts() {
+                if !ws.backends.offers_prompts() {
                     return Some(fail(id, -32601, "Method not found"));
                 }
                 let params = frame["params"].take();
@@ -380,7 +409,7 @@ impl Mcp<'_> {
                         ));
                     }
                 };
-                match self.ws.backends.prompt(&self.ws.root, name, arguments) {
+                match ws.backends.prompt(&ws.root, name, arguments) {
                     Ok(result) => return Some(success(id, result)),
                     Err(e) if e.code == "unknown_prompt" => {
                         return Some(fail(id, -32602, "Unknown prompt"));
@@ -389,7 +418,7 @@ impl Mcp<'_> {
                 }
             }
             "resources/read" => {
-                if !self.ws.backends.offers_resources() {
+                if !ws.backends.offers_resources() {
                     return Some(fail(id, -32601, "Method not found"));
                 }
                 let params = frame["params"].take();
@@ -400,7 +429,7 @@ impl Mcp<'_> {
                 let Some(uri) = uri.as_str() else {
                     return Some(fail(id, -32602, "Missing resource uri"));
                 };
-                match self.ws.backends.read(&self.ws.root, uri) {
+                match ws.backends.read(&ws.root, uri) {
                     Ok(result) => return Some(success(id, result)),
                     Err(e) if e.code == "not_found" => {
                         return Some(fail(id, -32002, "Resource not found"));
@@ -566,7 +595,7 @@ pub(crate) fn serve(
     release_private_console();
     let mcp = mode == "mcp";
     let mut session = Mcp {
-        ws,
+        hot_swap: false,
         tools,
         state: State::New,
     };
@@ -579,7 +608,7 @@ pub(crate) fn serve(
             Line::Complete => parse(&buf),
         };
         let response = match result {
-            Ok(v) if mcp => session.request(v),
+            Ok(v) if mcp => session.request(ws, v),
             Ok(v) => Some(rpc(ws, v)),
             Err(e) if mcp => Some(fail(
                 Value::Null,
@@ -593,6 +622,108 @@ pub(crate) fn serve(
         }
     }
     Ok(0)
+}
+
+enum StdinEvent {
+    Frame(Vec<u8>),
+    TooLong,
+    Eof,
+}
+
+fn read_stdin(tx: mpsc::SyncSender<io::Result<StdinEvent>>) {
+    let mut input = io::stdin().lock();
+    let mut buf = Vec::new();
+    loop {
+        let event = match line(&mut input, &mut buf, MAX_FRAME) {
+            Ok(Line::Complete) if buf.iter().all(u8::is_ascii_whitespace) => continue,
+            Ok(Line::Complete) => StdinEvent::Frame(std::mem::take(&mut buf)),
+            Ok(Line::TooLong) => StdinEvent::TooLong,
+            Ok(Line::Eof) => {
+                let _ = tx.send(Ok(StdinEvent::Eof));
+                return;
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        if tx.send(Ok(event)).is_err() {
+            return;
+        }
+    }
+}
+
+pub(crate) fn serve_hot_swap(
+    ws: &mut Workspace,
+    tools: &dyn McpTools,
+    catalog_path: &Path,
+    w: &mut impl Write,
+) -> Result<u8> {
+    const POLL: Duration = Duration::from_millis(150);
+    #[cfg(windows)]
+    release_private_console();
+    let (tx, rx) = mpsc::sync_channel(16);
+    let reader = std::thread::Builder::new().spawn(move || read_stdin(tx))?;
+    let mut session = Mcp {
+        tools,
+        state: State::New,
+        hot_swap: true,
+    };
+    let mut pending_list_changed = false;
+    let mut deadline = Instant::now() + POLL;
+    let notify = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+    loop {
+        let event = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        deadline = Instant::now() + POLL;
+        if let Some(candidate) = ws.backends.poll_catalog(catalog_path) {
+            ws.discovery.take();
+            let before = tools.list(ws);
+            ws.backends.reload_catalog(candidate);
+            ws.discovery.take();
+            let after = tools.list(ws);
+            if before != after {
+                ws.backends.record_removed(&before, &after);
+                pending_list_changed = true;
+            }
+        }
+        if pending_list_changed && session.state == State::Ready {
+            send(w, notify.clone(), true)?;
+            pending_list_changed = false;
+        }
+        let frame = match event {
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Error::new("io", "Stdin reader stopped"));
+            }
+            Ok(event) => match event? {
+                StdinEvent::Frame(bytes) => parse(&bytes),
+                StdinEvent::TooLong => Err(Error::limit("Request exceeds 1 MiB")),
+                StdinEvent::Eof => {
+                    // Only EOF guarantees the reader isn't blocked on an open stdin.
+                    drop(rx);
+                    reader
+                        .join()
+                        .map_err(|_| Error::new("io", "Stdin reader failed"))?;
+                    return Ok(0);
+                }
+            },
+        };
+        let response = match frame {
+            Ok(v) => session.request(ws, v),
+            Err(e) => Some(fail(
+                Value::Null,
+                if e.code == "limit" { -32600 } else { -32700 },
+                &e.message,
+            )),
+        };
+        if let Some(response) = response {
+            send(w, response, true)?;
+        }
+        if pending_list_changed && session.state == State::Ready {
+            send(w, notify.clone(), true)?;
+            pending_list_changed = false;
+        }
+    }
 }
 
 #[cfg(test)]
