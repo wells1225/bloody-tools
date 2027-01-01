@@ -49,7 +49,7 @@ impl Session {
             dir.file(&format!("{alias}/mode"), mode);
         }
         let mut cmd = Command::new(bin());
-        if !flags.contains(&"--trust-workspace-programs") {
+        if !flags.contains(&"--trust-workspace-programs") && !flags.contains(&"--root") {
             cmd.args(["--root", "work"]);
         }
         if flags.contains(&"--blood") {
@@ -223,6 +223,25 @@ fn compact_help() {
     }
 }
 
+pub(super) fn prewarm_workspace_policy() {
+    let peers = &[("a", "warm", 10000)];
+    let mut flags = vec!["rpc", "--speculative-prewarm", "--root", "a"];
+    let mut s = Session::open(1, peers, &flags);
+    s.send(json!({"tool":"help","args":{"name":"a__echo"}}));
+    assert_eq!(s.call("a__echo")["error"]["code"], "unknown_tool");
+    s.close();
+    assert_eq!(s.events("a"), "");
+
+    flags.push("--trust-workspace-programs");
+    let mut s = Session::open(1, peers, &flags);
+    s.help("a");
+    s.wait_for("a", "listed");
+    assert_eq!(s.events("a"), "start\nlisted\n");
+    s.echo("a");
+    s.close();
+    assert_eq!(s.events("a"), "start\nlisted\necho\nstop\n");
+}
+
 pub(super) fn prewarm() {
     compact_help();
     for (flags, idle) in [(&["rpc"][..], 10000), (WARM, 0)] {
@@ -232,17 +251,6 @@ pub(super) fn prewarm() {
         assert_eq!(s.events("a"), "");
     }
     let peers = &[("a", "warm", 10000), ("b", "warm", 10000)];
-    // Even when foreground launches are trusted, these working directories
-    // inside the workspace must never be used for speculation.
-    let mut s = Session::open(
-        1,
-        peers,
-        &["rpc", "--speculative-prewarm", "--trust-workspace-programs"],
-    );
-    s.help("a");
-    s.echo("b");
-    s.close();
-    assert_eq!(s.events("a"), "");
 
     let mut s = Session::open(1, &[("a", "warm", 300)], WARM);
     s.help("a");

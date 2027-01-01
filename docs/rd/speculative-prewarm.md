@@ -378,7 +378,8 @@ The replay uses the 350 ms / 60 MiB profile and one slot. It runs three groups o
 
 ### Interpretation and limits
 
-- With a 500 ms lead, the slow profile saved 404.352 ms of median blocked time. With 100 ms it saved 98.512 ms. A shorter lead leaves the rest of the handshake on the call path. The proxy still checks launch paths on demand. The benchmark does not isolate their share of the remaining wait.
+- With a 500 ms lead, the slow profile saved 404.352 ms of median blocked time. With 100 ms it saved 98.512 ms. A shorter lead leaves the rest of the handshake on the call path.
+- In five alternating Windows release pairs with prewarming on (350 ms / 60 MiB stub, 500 ms lead), median blocked time was 33.938 ms (33.006–46.594) with default checks and 0.688 ms (0.558–0.961) with `--trust-workspace-programs`. The 33.250 ms gap identifies the on-demand `check_server_roots` launch-path checks as the dominant cost behind the earlier 24–28 ms warm-call floor, though the cost varied between runs.
 - Across the six single-call cases, all median help latencies were below 0.08 ms. The largest increase was 0.018 ms. Five pairs cannot rule out small changes or tail regressions.
 - The replay could overlap only the first launch. The claimed server occupied the slot at each later lookup. Median backend wait fell 30.68% and median wall time fell 14.13%. All lookups deliberately targeted the next call. This favorable trace cannot establish the field hit rate.
 - The highest measured tree peak was 83.430 MiB. Warming starts memory use earlier. Similar peaks leave the incremental MiB-seconds target unverified. Package-manager startup, console reuse on prepared bundles, unused predictions in real sessions and resource contention remain open risks.

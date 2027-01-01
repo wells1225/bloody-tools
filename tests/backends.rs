@@ -1145,6 +1145,7 @@ fn main() {
     println!("ok: explicit Repo Warden workspace and separate launch directory");
     switching();
     live::test();
+    live::prewarm_workspace_policy();
     live::prewarm();
     println!("ok: help-only speculative handshakes, claim, eviction, timeout and teardown");
     println!("ok: bounded reuse, eviction, failure isolation and concurrent shutdown");

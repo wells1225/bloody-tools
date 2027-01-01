@@ -1168,13 +1168,12 @@ impl Backends {
             || live.len() >= self.max_live
             || live.iter().any(|(name, _)| name == &alias)
             || self.prewarm_disabled.borrow().contains(&alias)
-            || check_server_roots(
-                root,
-                &alias,
-                server,
-                self.policy.as_ref().is_some_and(|(_, write)| *write),
-            )
-            .is_err()
+            || self
+                .policy
+                .as_ref()
+                .is_some_and(|(policy_root, require_cwd)| {
+                    check_server_roots(policy_root, &alias, server, *require_cwd).is_err()
+                })
         {
             return;
         }
