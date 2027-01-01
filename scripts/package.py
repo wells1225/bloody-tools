@@ -304,7 +304,7 @@ def assemble(args, out):
             continue
         binary = ROOT / "target" / TARGETS[system] / "release" / ("bloody-tools" + ext)
         files[binary.name] = binary.read_bytes()
-        for pattern in ("LICENSE", "README.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
+        for pattern in ("LICENSE", "README.md", "CHANGELOG.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
                         "examples/*.toml", "examples/*.yaml", "examples/*.md", "examples/switches.rs"):
             for path in ROOT.glob(pattern):
                 if path.is_file():
