@@ -66,13 +66,15 @@ Set permissions in the launch arguments. An individual request cannot change the
 
 These names stay separate in compact mode so the client can ask for approval per tool. `bloody_tools_run` accepts only native workspace reads. The same startup options apply to `call` and `rpc`. Direct CLI commands need no session permissions. An explicit absolute path overrides the corresponding bundled programs.
 
-A session rejects a catalog inside the workspace root. In read-only sessions it disables a backend whose program, compile cache, working directory, or argument points into the workspace root, names it on stderr, and checks again before each call; writable sessions reject the launch. Use `--trust-workspace-programs` only when the workspace contents are trusted, and never with `--allow-write`. A backend without a working directory runs in the workspace root, and Bloody Tools cannot see modules it loads from there, such as `python -m`. Set an explicit working directory outside the workspace when a server takes plain words or data paths, because an argument matching a workspace entry can disable it. Bloody Tools does not parse short options with attached paths such as `-rPATH`; use `--opt PATH` or `--opt=PATH`. If the workspace is your home folder, choose an output folder outside it with `--out`.
+A session rejects a catalog inside the workspace root. In read-only sessions it disables a backend whose program, compile cache, working directory, or argument points into the workspace root, names it on stderr, and checks again before each call; writable sessions and sessions with `--hot-swap` reject the launch. Use `--trust-workspace-programs` only when the workspace contents are trusted, and never with `--allow-write`. A backend without a working directory runs in the workspace root, and Bloody Tools cannot see modules it loads from there, such as `python -m`. Set an explicit working directory outside the workspace when a server takes plain words or data paths, because an argument matching a workspace entry can disable it. Bloody Tools does not parse short options with attached paths such as `-rPATH`; use `--opt PATH` or `--opt=PATH`. If the workspace is your home folder, choose an output folder outside it with `--out`.
 
 Keep requests in one session. With the default `max_live` of 1, group calls to each specialist. Switching servers or running a page or Blood data command closes the current specialist. Native file commands leave it open.
 
 For frequent switches, raise [`max_live`](backends.md#lifecycle-and-trust-boundaries). Page and data commands then leave servers open too. This uses more memory while you work. Each server closes on its own idle timer. Use the [prepared Node profile](prepare.md) for Gateway and Warden or a [private compile cache](backends.md#speed-up-node-startup) for other Node programs.
 
 Treat `--catalog` as an independent permission to start specialists. It can enable operations outside the workspace. Read [backend setup](backends.md) before adding it. Keep approvals enabled in your client. Never grant a blanket approval to an entire catalog.
+
+For MCP, add `--hot-swap` alongside `--catalog FILE` to receive tool-list updates from the same trusted catalog. This is off by default. Check [client support and how to refresh stale schemas](hot-swap.md) before enabling it.
 
 ## Use JSON over stdin
 
