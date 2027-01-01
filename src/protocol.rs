@@ -656,8 +656,8 @@ fn read_stdin(tx: mpsc::SyncSender<io::Result<StdinEvent>>) {
     }
 }
 
-fn refresh_catalog(ws: &mut Workspace, session: &Mcp<'_>, path: &Path) -> bool {
-    let Some(candidate) = ws.backends.poll_catalog(path) else {
+fn refresh_catalog(ws: &mut Workspace, session: &Mcp<'_>, path: &Path, force_hash: bool) -> bool {
+    let Some(candidate) = ws.backends.poll_catalog(path, force_hash) else {
         return false;
     };
     let before = session.tools.list(ws);
@@ -689,6 +689,16 @@ pub(crate) fn serve_hot_swap(
     };
     let mut pending_list_changed = false;
     let mut deadline = Instant::now() + POLL;
+    let mut ticks = 0;
+    let mut poll = |ws: &mut Workspace, session: &Mcp<'_>, explicit: bool| {
+        // Same-length in-place edits can share a timestamp on coarse filesystems.
+        ticks += 1;
+        let force_hash = explicit || ticks == 20;
+        if force_hash {
+            ticks = 0;
+        }
+        refresh_catalog(ws, session, catalog_path, force_hash)
+    };
     let notify = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
     loop {
         let frame = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -712,16 +722,15 @@ pub(crate) fn serve_hot_swap(
         // Snapshot before initialize too, so edits made before the handshake
         // cannot turn into a queued notification during a fast handshake.
         let refresh = match &frame {
-            None => true,
             Some(Ok(v)) => matches!(
                 (v["method"].as_str(), v.get("id")),
                 (Some("initialize" | "tools/list"), Some(_))
                     | (Some("notifications/initialized"), None)
             ),
-            Some(Err(_)) => false,
+            None | Some(Err(_)) => false,
         };
-        if refresh || Instant::now() >= deadline {
-            pending_list_changed |= refresh_catalog(ws, &session, catalog_path);
+        if refresh || frame.is_none() || Instant::now() >= deadline {
+            pending_list_changed |= poll(ws, &session, refresh);
             deadline = Instant::now() + POLL;
         }
         if pending_list_changed && session.state == State::Ready {
@@ -742,7 +751,7 @@ pub(crate) fn serve_hot_swap(
         }
         // A slow call owns its generation until its reply has been flushed.
         if Instant::now() >= deadline {
-            pending_list_changed |= refresh_catalog(ws, &session, catalog_path);
+            pending_list_changed |= poll(ws, &session, false);
             deadline = Instant::now() + POLL;
         }
         if pending_list_changed && session.state == State::Ready {

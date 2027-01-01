@@ -62,6 +62,18 @@ fn trace(f: &Fixture) -> String {
     fs::read_to_string(f.0.path().join("events")).unwrap_or_default()
 }
 
+fn wait_stops(f: &Fixture, expected: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    while trace(f).matches("stop").count() < expected {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for {expected} stops: {}",
+            trace(f)
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn spawn(f: &Fixture, catalog: &Value, flags: &[&str]) -> Child {
     f.file("workspace/file", "");
     f.file("mode", "hot-swap");
@@ -231,6 +243,9 @@ fn flag_off() {
 
 fn cli_validation() {
     let f = Fixture::new();
+    let help = f.run(&["mcp", "--hot-swap", "--help"], b"");
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--hot-swap"));
     for cmd in [
         "rpc", "call", "tools", "setup", "switch", "index", "read", "help", "version",
     ] {
@@ -276,6 +291,31 @@ fn live_changes() {
     assert!(s.pid("a__extra") > 0);
 }
 
+fn same_stamp_edit() {
+    let f = Fixture::new();
+    let mut s = Session::start(&f, &initial(&f));
+    s.list();
+    let path = f.0.path().join(CATALOG);
+    let original = path.metadata().unwrap();
+    let rewrite = |description| {
+        let bytes = catalog(&f, &[tool("echo", description)]).to_string();
+        assert_eq!(bytes.len() as u64, original.len());
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(bytes.as_bytes()).unwrap();
+        file.set_modified(original.modified().unwrap()).unwrap();
+    };
+    rewrite("explicit");
+    let id = s.begin("tools/list", json!({}));
+    s.changed();
+    let reply = s.frame();
+    assert_eq!(reply["id"], id);
+    assert!(reply["result"]["tools"].to_string().contains("explicit"));
+    rewrite("periodic");
+    s.changed();
+    assert!(s.list().to_string().contains("periodic"));
+    assert_eq!(trace(&f), "");
+}
+
 fn pre_initialize_edit() {
     let f = Fixture::new();
     let mut s = Session::connect(spawn(&f, &initial(&f), &["--hot-swap"]));
@@ -318,6 +358,25 @@ fn index_preserves_manifest() {
         .remove("tools");
     let bytes = manifest.to_string();
     f.file("servers.json", &bytes);
+    f.file("mode", "hot-swap");
+    f.file(
+        "a.json",
+        json!({"tools":[tool("echo","original")]}).to_string(),
+    );
+    for (dest, contents) in [
+        ("notes.txt", "keep these notes"),
+        ("unrelated.json", r#"{"version":1}"#),
+        ("source.json", bytes.as_str()),
+    ] {
+        f.file(dest, contents);
+        let error = f.value(&["index", "--replace", "servers.json", dest]);
+        assert_eq!(error["error"]["code"], "denied", "{error}");
+        assert_eq!(
+            fs::read(f.0.path().join(dest)).unwrap(),
+            contents.as_bytes()
+        );
+        assert_eq!(trace(&f), "");
+    }
     for dest in ["servers.json", "./servers.json"] {
         let error = f.value(&["index", "--replace", "servers.json", dest]);
         assert_eq!(error["error"]["code"], "conflict", "{error}");
@@ -523,7 +582,7 @@ fn rejection_diagnostics_and_recovery() {
     }
     replace(&f, active.to_string());
     assert_eq!(s.list(), before);
-    assert_eq!(log().matches("catalog reload rejected").count(), 5);
+    assert_eq!(log().matches("changed offered").count(), 1);
     replace(&f, extras.to_string());
     assert_eq!(s.list(), before);
     assert_eq!(log().matches("changed offered").count(), 2);
@@ -542,15 +601,16 @@ fn timing_only_update() {
     let mut s = Session::start(&f, &config);
     let before = s.list();
     let mut pid = s.pid("a__echo");
-    for (generation, field) in [(2, "idle_ms"), (3, "timeout_ms")] {
+    for field in ["idle_ms", "timeout_ms"] {
         config["servers"]["a"][field] = json!(5000);
         publish(&f, &config);
         assert_eq!(s.list(), before);
-        mismatch(s.call("a__echo", json!({"x":1})), "a__echo", generation);
+        assert_eq!(s.call("a__echo", json!({"x":1}))["isError"], false);
         let next = s.pid("a__echo");
         assert_ne!(pid, next);
         pid = next;
     }
+    wait_stops(&f, 2);
     assert_eq!(trace(&f).matches("stop").count(), 2);
 }
 
@@ -587,7 +647,9 @@ fn schema_mismatch_details() {
     let mut echo = tool("echo", "details");
     echo["inputSchema"] = json!({"type":"object","additionalProperties":false,
         "properties":{"x":{"type":["string","null"]},"mode":{"const":"safe"},"n":{"enum":[1,2]}}});
-    let mut s = Session::start(&f, &catalog(&f, &[echo]));
+    let mut s = Session::start(&f, &initial(&f));
+    publish(&f, &catalog(&f, &[echo]));
+    s.changed();
     for (args, message) in [
         (
             json!({"old":true}),
@@ -606,7 +668,7 @@ fn schema_mismatch_details() {
             "Argument n is not one of the allowed enum values",
         ),
     ] {
-        let err = mismatch(s.call("a__echo", args), "a__echo", 1);
+        let err = mismatch(s.call("a__echo", args), "a__echo", 2);
         assert!(
             err["message"].as_str().unwrap().starts_with(message),
             "{err}"
@@ -694,6 +756,7 @@ fn in_flight_call() {
     let reply = s.frame();
     assert_eq!(reply["id"], queued);
     assert!(reply["result"]["tools"].to_string().contains("a__echo"));
+    wait_stops(&f, 1);
     assert_eq!(trace(&f), "start\nslow\nstop\n");
 }
 
@@ -704,6 +767,28 @@ fn mismatch(result: Value, name: &str, generation: u64) -> Value {
     assert_eq!(error["tool"], name);
     assert_eq!(error["generation"], generation);
     error
+}
+
+fn startup_argument_coercion() {
+    let f = Fixture::new();
+    let mut echo = tool("echo", "original");
+    echo["inputSchema"]["properties"] = json!({"n":{"type":"integer"}});
+    let mut config = catalog(&f, &[echo]);
+    let mut s = Session::start(&f, &config);
+    let args = json!({"n":"5"});
+    assert_eq!(s.call("a__echo", args.clone())["isError"], false);
+    assert_eq!(trace(&f), "start\necho\n");
+
+    config["servers"]["a"]["tools"]["echo"]["inputSchema"]["required"] = json!(["n"]);
+    publish(&f, &config);
+    s.changed();
+    wait_stops(&f, 1);
+    mismatch(s.call("a__echo", args.clone()), "a__echo", 2);
+    config["max_live"] = json!(2);
+    publish(&f, &config);
+    s.list();
+    mismatch(s.call("a__echo", args), "a__echo", 3);
+    assert_eq!(trace(&f), "start\necho\nstop\n");
 }
 
 fn schema_preflight() {
@@ -818,12 +903,18 @@ fn rejected_edits() {
     assert_eq!(s.list(), before);
     replace(&f, vec![b' '; 512 * 1024 + 1]);
     assert_eq!(s.list(), before);
-    fs::rename(f.0.path().join(CATALOG), f.0.path().join("held.json")).unwrap();
-    for _ in 0..3 {
-        assert_eq!(s.list(), before);
-    }
-    let log = fs::read_to_string(f.0.path().join("stderr")).unwrap();
-    assert_eq!(log.matches("catalog reload rejected").count(), 3, "{log}");
+    let log = || fs::read_to_string(f.0.path().join("stderr")).unwrap();
+    assert_eq!(log().matches("Invalid manifest").count(), 1);
+    assert_eq!(log().matches("Input exceeds 524288 bytes").count(), 1);
+    let path = f.0.path().join(CATALOG);
+    fs::rename(&path, f.0.path().join("held.json")).unwrap();
+    let missing = fs::File::open(&path).unwrap_err().to_string();
+    assert_eq!(s.list(), before);
+    assert!(!log().contains(&missing), "{}", log());
+    assert_eq!(s.list(), before);
+    assert_eq!(log().matches(&missing).count(), 1, "{}", log());
+    assert_eq!(s.list(), before);
+    assert_eq!(log().matches(&missing).count(), 1, "{}", log());
     fs::rename(f.0.path().join("held.json"), f.0.path().join(CATALOG)).unwrap();
     assert_eq!(s.list(), before);
     let mut b = a.clone();
@@ -1031,6 +1122,7 @@ fn retention() {
     config["servers"]["b"]["tools"]["echo"]["description"] = "changed".into();
     publish(&f, &config);
     s.changed();
+    wait_stops(&f, 1);
     assert_eq!(trace(&f).matches("stop").count(), 1);
     assert_eq!(s.pid("a__echo"), a);
     let new_b = s.pid("b__echo");
@@ -1040,6 +1132,7 @@ fn retention() {
     publish(&f, &config);
     assert_eq!(s.list(), before);
     assert_eq!(s.pid("b__echo"), new_b);
+    wait_stops(&f, 2);
     assert_eq!(trace(&f).matches("stop").count(), 2);
     assert_ne!(s.pid("a__echo"), a);
     drop(s);
@@ -1054,11 +1147,7 @@ fn retention() {
     let before = s.list();
     let warm = s.pid("a__echo");
     s.pid("b__echo");
-    let deadline = Instant::now() + TIMEOUT;
-    while !trace(&f).contains("stop") {
-        assert!(Instant::now() < deadline, "peer did not idle out");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_stops(&f, 1);
     config["max_live"] = json!(1);
     publish(&f, &config);
     assert_eq!(s.list(), before);
@@ -1139,6 +1228,7 @@ fn main() {
     }
     for test in [
         flag_off,
+        same_stamp_edit,
         pre_initialize_edit,
         index_preserves_manifest,
         index_preserves_permissions,
@@ -1152,6 +1242,7 @@ fn main() {
         live_changes,
         coalesced_until_ready,
         in_flight_call,
+        startup_argument_coercion,
         schema_preflight,
         rejected_edits,
         retention,
@@ -1160,5 +1251,5 @@ fn main() {
     ] {
         test();
     }
-    println!("hot_swap: 19 scenarios passed");
+    println!("hot_swap: 21 scenarios passed");
 }

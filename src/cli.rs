@@ -455,7 +455,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     if o.replace && name != "index" {
         return Err(Error::invalid("--replace is for index only"));
     }
-    if o.hot_swap && (name != "mcp" || o.catalog.is_none()) {
+    if o.hot_swap && !(name == "mcp" && (o.catalog.is_some() || o.help)) {
         return Err(Error::invalid(
             "--hot-swap requires mcp with --catalog FILE",
         ));
@@ -509,7 +509,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if o.help || matches!(name, "help" | "tools") {
         let target = match name {
-            "tools" => None,
+            "tools" | "mcp" => None,
             "help" => words.first().map(String::as_str),
             _ => Some(name),
         };

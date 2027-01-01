@@ -171,7 +171,16 @@ pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> R
 }
 
 pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    replace_inner(path, bytes, None)
+    replace_inner(path, bytes, None).map_err(|error| {
+        if error.code == "conflict" {
+            Error::new(
+                "conflict",
+                "File changed or is busy. Retry after the other writer finishes.",
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn replace_inner(path: &Path, bytes: &[u8], expected: Option<(&str, usize)>) -> Result<()> {
@@ -344,6 +353,18 @@ pub(crate) fn edit(ws: &Workspace, a: &Args) -> Result<Reply> {
     }
     let updated = original.replace(old, new);
     finish(a, &path, Some(current), &updated, n)
+}
+
+#[test]
+fn busy_catalog_does_not_require_an_edit_preview() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().try_lock().unwrap();
+    let error = replace_bytes(file.path(), b"new catalog").unwrap_err();
+    assert_eq!(error.code, "conflict");
+    assert_eq!(
+        error.message,
+        "File changed or is busy. Retry after the other writer finishes."
+    );
 }
 
 #[test]

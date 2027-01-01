@@ -25,6 +25,7 @@ use std::{
     io::Write,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
 const MAX_CATALOG: usize = 512 * 1024;
@@ -453,7 +454,7 @@ fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
     manifest.check(true)
 }
 
-fn check_replace_destination(dest: &Path) -> Result<()> {
+fn check_replace_target_kind(dest: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(dest) {
         Ok(meta) if !meta.is_file() || crate::workspace::is_link(&meta) => Err(Error::denied(
             "Refusing to replace a non-regular file or link",
@@ -461,28 +462,42 @@ fn check_replace_destination(dest: &Path) -> Result<()> {
         Ok(meta) if meta.permissions().readonly() => {
             Err(Error::denied("Refusing to replace a read-only file"))
         }
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
 }
 
+fn check_replace_existing_catalog(dest: &Path) -> Result<()> {
+    let file = regular(dest)?;
+    limited(file, MAX_CATALOG)
+        .and_then(|bytes| Manifest::load_bytes(&bytes, true))
+        .map(|_| ())
+        .map_err(|error| match error.code {
+            "catalog" | "limit" => Error::denied(
+                "Refusing to replace a file that is not an indexed Bloody Tools catalog",
+            ),
+            _ => error,
+        })
+}
+
 fn retry_replace(error: &Error) -> bool {
-    // Sharing and lock violations already map to conflict. Policy denials have no I/O kind.
+    // Windows sharing, lock and remove-replaced failures map to conflict.
     error.code == "conflict"
         || (error.code == "denied" && error.io_kind == Some(std::io::ErrorKind::PermissionDenied))
 }
 
 pub(crate) fn index(source: &Path, dest: &Path, root: &Path, replace: bool) -> Result<usize> {
-    if replace {
-        check_replace_destination(dest)?;
+    let replacing = replace && check_replace_target_kind(dest)?;
+    if replacing {
         if same_file::is_same_file(source, dest).unwrap_or(false) {
             return Err(Error::new(
                 "conflict",
                 "Choose a catalog output path different from the source manifest",
             ));
         }
-    } else if dest.try_exists()? {
+        check_replace_existing_catalog(dest)?;
+    } else if !replace && dest.try_exists()? {
         return Err(Error::new(
             "conflict",
             "Choose a new output path for the catalog",
@@ -515,7 +530,7 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path, replace: bool) -> R
     }
     crate::document::check_complexity(&bytes)
         .map_err(|_| Error::limit("Reduce catalog complexity"))?;
-    if !replace || !dest.try_exists()? {
+    if !replacing || !dest.try_exists()? {
         let parent = dest
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
@@ -523,15 +538,13 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path, replace: bool) -> R
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
-        match temp.persist_noclobber(dest) {
-            Ok(_) => return Ok(count),
-            Err(e) if replace && e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.error.into()),
-        }
+        temp.persist_noclobber(dest)
+            .map_err(|e| Error::from(e.error))?;
+        return Ok(count);
     }
     let mut retries = 20;
     loop {
-        check_replace_destination(dest)?;
+        check_replace_target_kind(dest)?;
         match crate::change::replace_bytes(dest, &bytes) {
             Ok(()) => return Ok(count),
             Err(e) if cfg!(windows) && retries > 0 && retry_replace(&e) => {
@@ -1008,12 +1021,48 @@ pub(crate) fn check_server_roots(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(windows)]
+    identity: (u64, u64, u64),
+}
+
+impl FileStamp {
+    fn new(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+            #[cfg(windows)]
+            identity: (
+                meta.creation_time(),
+                meta.last_write_time(),
+                meta.file_size(),
+            ),
+        }
+    }
+}
+
 struct HotSwap {
     active_digest: [u8; 32],
     rejected_digest: Option<[u8; 32]>,
     last_error: Option<(&'static str, Option<[u8; 32]>)>,
+    last_stamp: Option<FileStamp>,
+    last_stamp_valid: bool,
+    backoff_until: Option<Instant>,
+    transient_streak: u8,
     generation: u64,
     removed_tools: BTreeMap<String, u64>,
+    changed_tools: BTreeSet<String>,
 }
 
 pub(crate) enum PreflightError {
@@ -1083,7 +1132,11 @@ impl Backends {
         let Some(path) = path else {
             return Ok(Self::default());
         };
-        let bytes = limited(regular(path)?, MAX_CATALOG)?;
+        let file = regular(path)?;
+        let last_stamp = hot_swap
+            .then(|| file.metadata().map(|m| FileStamp::new(&m)))
+            .transpose()?;
+        let bytes = limited(file, MAX_CATALOG)?;
         let manifest = Manifest::load_bytes(&bytes, true)?;
         Ok(Self {
             servers: manifest
@@ -1099,21 +1152,49 @@ impl Backends {
                     active_digest: Sha256::digest(&bytes).into(),
                     rejected_digest: None,
                     last_error: None,
+                    last_stamp,
+                    last_stamp_valid: true,
+                    backoff_until: None,
+                    transient_streak: 0,
                     generation: 1,
                     removed_tools: BTreeMap::new(),
+                    changed_tools: BTreeSet::new(),
                 })
             }),
         })
     }
 
-    pub fn poll_catalog(&mut self, path: &Path) -> Option<Manifest> {
+    pub fn poll_catalog(&mut self, path: &Path, force_hash: bool) -> Option<Manifest> {
         let watch = self.hot_swap.as_mut()?;
+        if force_hash {
+            watch.last_stamp = None;
+        } else {
+            let stamp = path
+                .symlink_metadata()
+                .ok()
+                .filter(|m| m.is_file() && !crate::workspace::is_link(m))
+                .map(|m| FileStamp::new(&m));
+            if stamp == watch.last_stamp
+                && ((stamp.is_some() && watch.last_stamp_valid)
+                    || watch
+                        .backoff_until
+                        .is_some_and(|until| Instant::now() < until))
+            {
+                return None;
+            }
+            watch.last_stamp = stamp;
+        }
+        watch.backoff_until = None;
+        watch.last_stamp_valid = false;
         let mut digest = None;
         let mut read = || -> Result<Option<Manifest>> {
             if let Some((root, _)) = &self.policy {
                 check_catalog_root(root, path)?;
             }
-            let bytes = limited(regular(path)?, MAX_CATALOG)?;
+            let file = regular(path)?;
+            // Bind the stamp to the same file as the bytes, even across a rename.
+            watch.last_stamp = Some(FileStamp::new(&file.metadata()?));
+            let bytes = limited(file, MAX_CATALOG)?;
             let hash = Sha256::digest(&bytes).into();
             if watch.active_digest == hash {
                 watch.rejected_digest = None;
@@ -1173,7 +1254,11 @@ impl Backends {
             Ok(changed.then_some(manifest))
         };
         match read() {
-            Ok(candidate) => candidate,
+            Ok(candidate) => {
+                watch.transient_streak = 0;
+                watch.last_stamp_valid = true;
+                candidate
+            }
             Err(error) => {
                 // Only remember deterministic failures. Path checks and the
                 // compile cache directory can recover without a byte change.
@@ -1185,8 +1270,21 @@ impl Backends {
                                 .values()
                                 .all(|s| s.node_compile_cache.is_none())
                 });
+                watch.last_stamp_valid = watch.rejected_digest.is_some() || error.code == "limit";
+                let transient = matches!(error.code, "not_found" | "conflict" | "io")
+                    || error.io_kind == Some(std::io::ErrorKind::PermissionDenied);
+                watch.transient_streak = if transient {
+                    watch.transient_streak.saturating_add(1)
+                } else {
+                    0
+                };
                 let key = (error.code, digest);
-                if watch.last_error != Some(key) {
+                if !watch.last_stamp_valid
+                    && (watch.last_error == Some(key) || watch.transient_streak >= 2)
+                {
+                    watch.backoff_until = Some(Instant::now() + Duration::from_secs(1));
+                }
+                if watch.transient_streak != 1 && watch.last_error != Some(key) {
                     let _ = writeln!(
                         std::io::stderr(),
                         "bloody-tools: catalog reload rejected: {}",
@@ -1214,13 +1312,29 @@ impl Backends {
             client.shutdown();
         }
         self.max_live = manifest.max_live;
+        let watch = self.hot_swap.as_mut().expect("hot-swap session");
+        let mut changed_tools = BTreeSet::new();
         for (alias, server) in manifest.servers {
             let slot = self.servers.get_mut(&alias).expect("pinned server");
+            for (previous, incoming) in [
+                (&slot.tools, &server.tools),
+                (&slot.actions, &server.actions),
+            ] {
+                for (name, schema) in incoming {
+                    let public_name = format!("{alias}__{name}");
+                    if previous.get(name) != Some(schema)
+                        || watch.changed_tools.contains(&public_name)
+                    {
+                        changed_tools.insert(public_name);
+                    }
+                }
+            }
             if slot.as_ref() != &server {
                 *slot = Arc::new(server);
             }
         }
-        self.hot_swap.as_mut().expect("hot-swap session").generation += 1;
+        watch.changed_tools = changed_tools;
+        watch.generation += 1;
     }
 
     pub fn record_removed(&mut self, before: &[Value], after: &[Value]) {
@@ -1255,6 +1369,9 @@ impl Backends {
         };
         if let Some(generation) = watch.removed_tools.get(name) {
             return Err(PreflightError::Removed(*generation));
+        }
+        if !watch.changed_tools.contains(name) {
+            return Ok(());
         }
         let Some((alias, tool)) = name.split_once("__") else {
             return Ok(());
