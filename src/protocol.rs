@@ -237,14 +237,17 @@ impl McpTools for BloodyTools {
     }
 
     fn call(&self, ws: &Workspace, name: &str, args: Args) -> Result<Value> {
+        let refresh = if self.full {
+            "Refresh with tools/list."
+        } else {
+            "Refresh with tools/list or bloody_tools_help."
+        };
         match ws.backends.preflight(name, &args.0, self.full) {
             Ok(()) => {}
             Err(PreflightError::Removed(generation)) => {
                 return Err(Error::new(
                     "unknown_tool",
-                    format!(
-                        "{name} was removed in catalog generation {generation}. Refresh with tools/list or bloody_tools_help."
-                    ),
+                    format!("{name} was removed in catalog generation {generation}. {refresh}"),
                 ));
             }
             Err(PreflightError::SchemaMismatch {
@@ -253,7 +256,7 @@ impl McpTools for BloodyTools {
                 current_schema,
             }) => {
                 let mut error = json!({"code":"schema_mismatch","generation":generation,"tool":name,
-                    "message":format!("{message}. Refresh with tools/list or bloody_tools_help.")});
+                    "message":format!("{message}. {refresh}")});
                 if let Some(schema) = current_schema {
                     error["current_schema"] = schema;
                 }
@@ -653,6 +656,21 @@ fn read_stdin(tx: mpsc::SyncSender<io::Result<StdinEvent>>) {
     }
 }
 
+fn refresh_catalog(ws: &mut Workspace, session: &Mcp<'_>, path: &Path) -> bool {
+    let Some(candidate) = ws.backends.poll_catalog(path) else {
+        return false;
+    };
+    let before = session.tools.list(ws);
+    ws.backends.reload_catalog(candidate);
+    ws.discovery.take();
+    let after = session.tools.list(ws);
+    if before == after {
+        return false;
+    }
+    ws.backends.record_removed(&before, &after);
+    session.state != State::New
+}
+
 pub(crate) fn serve_hot_swap(
     ws: &mut Workspace,
     tools: &dyn McpTools,
@@ -673,29 +691,12 @@ pub(crate) fn serve_hot_swap(
     let mut deadline = Instant::now() + POLL;
     let notify = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
     loop {
-        let event = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        deadline = Instant::now() + POLL;
-        if let Some(candidate) = ws.backends.poll_catalog(catalog_path) {
-            ws.discovery.take();
-            let before = tools.list(ws);
-            ws.backends.reload_catalog(candidate);
-            ws.discovery.take();
-            let after = tools.list(ws);
-            if before != after {
-                ws.backends.record_removed(&before, &after);
-                pending_list_changed = true;
-            }
-        }
-        if pending_list_changed && session.state == State::Ready {
-            send(w, notify.clone(), true)?;
-            pending_list_changed = false;
-        }
-        let frame = match event {
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        let frame = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(Error::new("io", "Stdin reader stopped"));
             }
-            Ok(event) => match event? {
+            Ok(event) => Some(match event? {
                 StdinEvent::Frame(bytes) => parse(&bytes),
                 StdinEvent::TooLong => Err(Error::limit("Request exceeds 1 MiB")),
                 StdinEvent::Eof => {
@@ -706,8 +707,28 @@ pub(crate) fn serve_hot_swap(
                         .map_err(|_| Error::new("io", "Stdin reader failed"))?;
                     return Ok(0);
                 }
-            },
+            }),
         };
+        // Snapshot before initialize too, so edits made before the handshake
+        // cannot turn into a queued notification during a fast handshake.
+        let refresh = match &frame {
+            None => true,
+            Some(Ok(v)) => matches!(
+                (v["method"].as_str(), v.get("id")),
+                (Some("initialize" | "tools/list"), Some(_))
+                    | (Some("notifications/initialized"), None)
+            ),
+            Some(Err(_)) => false,
+        };
+        if refresh || Instant::now() >= deadline {
+            pending_list_changed |= refresh_catalog(ws, &session, catalog_path);
+            deadline = Instant::now() + POLL;
+        }
+        if pending_list_changed && session.state == State::Ready {
+            send(w, notify.clone(), true)?;
+            pending_list_changed = false;
+        }
+        let Some(frame) = frame else { continue };
         let response = match frame {
             Ok(v) => session.request(ws, v),
             Err(e) => Some(fail(
@@ -718,6 +739,11 @@ pub(crate) fn serve_hot_swap(
         };
         if let Some(response) = response {
             send(w, response, true)?;
+        }
+        // A slow call owns its generation until its reply has been flushed.
+        if Instant::now() >= deadline {
+            pending_list_changed |= refresh_catalog(ws, &session, catalog_path);
+            deadline = Instant::now() + POLL;
         }
         if pending_list_changed && session.state == State::Ready {
             send(w, notify.clone(), true)?;

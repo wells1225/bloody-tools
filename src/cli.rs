@@ -21,7 +21,7 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
        bloody-tools switch                       Move tool servers from Claude Code and Codex into Bloody Tools
        bloody-tools switch --undo                Put them back
-       bloody-tools index MANIFEST CATALOG       Save approved backend schemas to a new file
+       bloody-tools index [--replace] MANIFEST CATALOG  Save approved backend schemas
        bloody-tools --catalog FILE tools         List native and indexed backend tools
        bloody-tools --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
        bloody-tools browse URL                   Render a trusted page with Blood Browser
@@ -47,6 +47,7 @@ struct Options {
     help: bool,
     full: bool,
     hot_swap: bool,
+    replace: bool,
     trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
@@ -69,6 +70,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
             "--hot-swap" => o.hot_swap = true,
+            "--replace" => o.replace = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
@@ -450,6 +452,9 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if o.replace && name != "index" {
+        return Err(Error::invalid("--replace is for index only"));
+    }
     if o.hot_swap && (name != "mcp" || o.catalog.is_none()) {
         return Err(Error::invalid(
             "--hot-swap requires mcp with --catalog FILE",
@@ -565,9 +570,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {
-            return Err(Error::invalid("Use bloody-tools index MANIFEST CATALOG"));
+            return Err(Error::invalid(
+                "Use bloody-tools index [--replace] MANIFEST CATALOG",
+            ));
         }
-        let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root)?;
+        let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root, o.replace)?;
         if o.json {
             writeln!(w, "{}", json!({"ok":true,"indexed":indexed}))?
         } else {

@@ -90,6 +90,10 @@ impl Schema {
         else {
             return Ok(());
         };
+        // Draft-07 and earlier ignore siblings of a reference.
+        if root.get("$ref").is_some() {
+            return Ok(());
+        }
         if let Some(Self::Array(required)) = root.get("required") {
             for key in required {
                 if let Self::Scalar(Value::String(key)) = key
@@ -100,26 +104,46 @@ impl Schema {
             }
         }
         let mut known = 0;
-        for (key, property) in root.get("properties").map_or(&[][..], Self::fields) {
+        let properties = root.get("properties").map_or(&[][..], Self::fields);
+        for (key, property) in properties {
             let Some(value) = args.get(key) else { continue };
             known += 1;
             if property.complex() {
                 continue;
             }
-            let valid_type = match property.get("type") {
-                Some(Self::Array(types)) if !types.is_empty() => {
-                    types.iter().any(|t| t.accepts(value))
+            if let Some(kind) = property.get("type") {
+                let types = match kind {
+                    Self::Array(types) => types.as_ref(),
+                    single => std::slice::from_ref(single),
+                };
+                if !types.is_empty() && !types.iter().any(|t| t.accepts(value)) {
+                    let expected = types
+                        .iter()
+                        .filter_map(|t| match t {
+                            Self::Scalar(Value::String(s)) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let actual = json_type(value);
+                    return Err(format!(
+                        "Argument {key:.80} expects {expected}, got {actual}"
+                    ));
                 }
-                Some(t) => t.accepts(value),
-                None => true,
-            };
-            if !valid_type {
-                return Err(format!("Wrong type for argument {key:.80}"));
             }
             if let Some(Self::Array(choices)) = property.get("enum")
                 && !choices.iter().any(|c| c.matches_with(value, enum_equal))
             {
-                return Err(format!("Argument {key:.80} is outside its enum"));
+                return Err(format!(
+                    "Argument {key:.80} is not one of the allowed enum values"
+                ));
+            }
+            if let Some(required) = property.get("const")
+                && !required.matches_with(value, enum_equal)
+            {
+                return Err(format!(
+                    "Argument {key:.80} does not match the required const value"
+                ));
             }
         }
         if known < args.len()
@@ -130,8 +154,11 @@ impl Schema {
             && !root.complex()
             && root.get("patternProperties").is_none()
             && root.get("if").is_none()
+            && let Some(key) = args
+                .keys()
+                .find(|key| !properties.iter().any(|(k, _)| k == *key))
         {
-            return Err("Unexpected argument in closed object".into());
+            return Err(format!("Unexpected argument {key:.80} in closed object"));
         }
         Ok(())
     }
@@ -147,15 +174,33 @@ impl Schema {
             "array" => value.is_array(),
             "null" => value.is_null(),
             "number" => value.is_number(),
-            "integer" => value
-                .as_f64()
-                .is_some_and(|n| n.is_finite() && n.fract() == 0.0),
+            "integer" => is_integer(value),
             _ => true,
         }
     }
 }
 
-// Only enum comparison uses mathematical equality. Live peer contracts stay exact.
+fn is_integer(value: &Value) -> bool {
+    value.is_i64()
+        || value.is_u64()
+        || value
+            .as_f64()
+            .is_some_and(|n| n.is_finite() && n.fract() == 0.0)
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) if is_integer(value) => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+// Enum and const use mathematical equality. Live peer contracts stay exact.
 fn enum_equal(a: &Value, b: &Value) -> bool {
     if a == b {
         return true;
@@ -166,7 +211,10 @@ fn enum_equal(a: &Value, b: &Value) -> bool {
         _ => return false,
     };
     float.as_f64().is_some_and(|n| {
-        n.fract() == 0.0
+        n.is_finite()
+            && n.fract() == 0.0
+            && n >= i64::MIN as f64
+            && n <= u64::MAX as f64
             && integer.as_number().and_then(serde_json::Number::as_i128) == Some(n as i128)
     })
 }
@@ -224,6 +272,15 @@ mod tests {
     }
 
     #[test]
+    fn root_reference_defers_sibling_constraints_to_backend() {
+        let schema = json!({"type":"object","$ref":"#/definitions/input",
+            "definitions":{"input":{"type":"object"}},
+            "required":["x"],"properties":{"x":{"type":"string"}}});
+        assert!(valid(&schema, json!({})));
+        assert!(valid(&schema, json!({"x":123})));
+    }
+
+    #[test]
     fn required_and_primitive_types() {
         for (kind, good, bad) in [
             (json!("boolean"), json!(true), json!(1)),
@@ -257,6 +314,59 @@ mod tests {
             json!(9007199254740992.0),
         ] {
             assert!(!valid(&input, json!({"x":x})));
+        }
+    }
+
+    #[test]
+    fn const_enum_and_diagnostics() {
+        let input = json!({"type":"object","additionalProperties":false,"properties":{
+            "mode":{"const":{"items":[0,true]}},
+            "opt":{"type":["string","null"]},
+            "size":{"type":"integer"},
+            "n":{"enum":[0,u64::MAX]},
+            "complex":{"const":1,"anyOf":[{}]}
+        }});
+        assert!(valid(
+            &input,
+            json!({"mode":{"items":[-0.0,true]},"n":-0.0,"complex":2})
+        ));
+        assert!(valid(
+            &json!({"type":"object","properties":{"x":{"enum":[-0.0]}}}),
+            json!({"x":0})
+        ));
+        let schema = Schema::from(json!({"inputSchema":input}));
+        for (args, message) in [
+            (
+                json!({"n":1e40}),
+                "Argument n is not one of the allowed enum values",
+            ),
+            (
+                json!({"mode":{"items":[1,true]}}),
+                "Argument mode does not match the required const value",
+            ),
+            (
+                json!({"opt":3}),
+                "Argument opt expects string | null, got integer",
+            ),
+            (
+                json!({"size":1.5}),
+                "Argument size expects integer, got number",
+            ),
+            (
+                json!({"size":false}),
+                "Argument size expects integer, got boolean",
+            ),
+            (
+                json!({"opt":null,"unknown":1}),
+                "Unexpected argument unknown in closed object",
+            ),
+        ] {
+            assert_eq!(
+                schema
+                    .validate_arguments(args.as_object().unwrap())
+                    .unwrap_err(),
+                message
+            );
         }
     }
 

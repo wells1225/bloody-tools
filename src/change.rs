@@ -167,23 +167,37 @@ pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> R
     if new.len() > limit {
         return Err(Error::limit(format!("New file would exceed {limit} bytes")));
     }
+    replace_inner(path, new.as_bytes(), Some((original, limit)))
+}
+
+pub(crate) fn replace_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_inner(path, bytes, None)
+}
+
+fn replace_inner(path: &Path, bytes: &[u8], expected: Option<(&str, usize)>) -> Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| Error::invalid("File must have a parent directory"))?;
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut builder = tempfile::Builder::new();
     builder.prefix(".bloody-tools-");
     #[cfg(windows)]
     let mut temp = builder.make_in(parent, windows::private_file)?;
     #[cfg(unix)]
     let mut temp = builder.tempfile_in(parent)?;
-    temp.write_all(new.as_bytes())?;
-    let mut current = regular(path).map_err(|_| conflict())?;
-    current.try_lock().map_err(|_| conflict())?;
+    temp.write_all(bytes)?;
+    let mut current = regular(path).map_err(|e| if expected.is_some() { conflict() } else { e })?;
+    current.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::Error(e) if expected.is_none() => Error::from(e),
+        _ => conflict(),
+    })?;
     if current.metadata()?.permissions().readonly() {
         return Err(Error::denied("Refusing to replace a read-only file"));
     }
     let replace = prepare(path, &current, temp)?;
-    if limited(&mut current, limit)? != original.as_bytes() {
+    if let Some((original, limit)) = expected
+        && limited(&mut current, limit)? != original.as_bytes()
+    {
         return Err(conflict());
     }
     let handle = Handle::from_file(current)?;
@@ -194,8 +208,7 @@ pub(crate) fn replace(path: &Path, original: &str, new: &str, limit: usize) -> R
     if latest != handle {
         return Err(conflict());
     }
-    replace(path, handle)?;
-    Ok(())
+    replace(path, handle)
 }
 
 pub(crate) fn replaceable(path: &Path) -> Result<()> {

@@ -129,20 +129,35 @@ fn valid_name(s: &str) -> bool {
 }
 
 impl Server {
-    fn same_launch(&self, other: &Self) -> bool {
+    fn launch_mismatch(&self, other: &Self) -> Option<&'static str> {
         // Path equality normalizes some spellings. Pin the actual launch strings.
-        self.server_name == other.server_name
-            && self.command.as_os_str() == other.command.as_os_str()
-            && self.args == other.args
-            && self.cwd.as_deref().map(Path::as_os_str) == other.cwd.as_deref().map(Path::as_os_str)
-            && self.pass_env == other.pass_env
-            && self.node_compile_cache.as_deref().map(Path::as_os_str)
-                == other.node_compile_cache.as_deref().map(Path::as_os_str)
-            && (self.node_bundle_sha256.is_none() || other.node_bundle_sha256.is_some())
-            && self.cache_gateway == other.cache_gateway
-            && self.warden_workspace == other.warden_workspace
-            && self.extras == other.extras
-            && self.offered == other.offered
+        if self.server_name != other.server_name {
+            Some("server_name")
+        } else if self.command.as_os_str() != other.command.as_os_str() {
+            Some("command")
+        } else if self.args != other.args {
+            Some("args")
+        } else if self.cwd.as_deref().map(Path::as_os_str)
+            != other.cwd.as_deref().map(Path::as_os_str)
+        {
+            Some("cwd")
+        } else if self.pass_env != other.pass_env {
+            Some("pass_env")
+        } else if self.node_compile_cache.as_deref().map(Path::as_os_str)
+            != other.node_compile_cache.as_deref().map(Path::as_os_str)
+        {
+            Some("node_compile_cache")
+        } else if self.cache_gateway != other.cache_gateway {
+            Some("cache_gateway")
+        } else if self.warden_workspace != other.warden_workspace {
+            Some("warden_workspace")
+        } else if self.node_bundle_sha256.is_some() && other.node_bundle_sha256.is_none() {
+            Some("node_bundle_sha256")
+        } else if self.extras != other.extras || self.offered != other.offered {
+            Some("extras")
+        } else {
+            None
+        }
     }
 
     fn verify_bundle(&self) -> Result<()> {
@@ -334,6 +349,12 @@ impl Manifest {
     }
 
     fn load_bytes(bytes: &[u8], indexed: bool) -> Result<Self> {
+        let manifest = Self::decode(bytes)?;
+        manifest.check(indexed)?;
+        Ok(manifest)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
         let bytes = crate::without_bom(bytes);
         crate::document::check_complexity(bytes).map_err(|e| {
             if e.code == "limit" {
@@ -342,15 +363,13 @@ impl Manifest {
                 config_error("Invalid manifest JSON")
             }
         })?;
-        let manifest: Self = serde_json::from_slice(bytes).map_err(|e| {
+        serde_json::from_slice(bytes).map_err(|e| {
             config_error(&format!(
                 "Invalid manifest near line {}, column {}",
                 e.line(),
                 e.column()
             ))
-        })?;
-        manifest.check(indexed)?;
-        Ok(manifest)
+        })
     }
 
     fn check(&self, indexed: bool) -> Result<()> {
@@ -434,8 +453,36 @@ fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
     manifest.check(true)
 }
 
-pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
-    if dest.try_exists()? {
+fn check_replace_destination(dest: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if !meta.is_file() || crate::workspace::is_link(&meta) => Err(Error::denied(
+            "Refusing to replace a non-regular file or link",
+        )),
+        Ok(meta) if meta.permissions().readonly() => {
+            Err(Error::denied("Refusing to replace a read-only file"))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn retry_replace(error: &Error) -> bool {
+    // Sharing and lock violations already map to conflict. Policy denials have no I/O kind.
+    error.code == "conflict"
+        || (error.code == "denied" && error.io_kind == Some(std::io::ErrorKind::PermissionDenied))
+}
+
+pub(crate) fn index(source: &Path, dest: &Path, root: &Path, replace: bool) -> Result<usize> {
+    if replace {
+        check_replace_destination(dest)?;
+        if same_file::is_same_file(source, dest).unwrap_or(false) {
+            return Err(Error::new(
+                "conflict",
+                "Choose a catalog output path different from the source manifest",
+            ));
+        }
+    } else if dest.try_exists()? {
         return Err(Error::new(
             "conflict",
             "Choose a new output path for the catalog",
@@ -468,16 +515,32 @@ pub(crate) fn index(source: &Path, dest: &Path, root: &Path) -> Result<usize> {
     }
     crate::document::check_complexity(&bytes)
         .map_err(|_| Error::limit("Reduce catalog complexity"))?;
-    let parent = dest
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist_noclobber(dest)
-        .map_err(|e| Error::from(e.error))?;
-    Ok(count)
+    if !replace || !dest.try_exists()? {
+        let parent = dest
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        match temp.persist_noclobber(dest) {
+            Ok(_) => return Ok(count),
+            Err(e) if replace && e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    let mut retries = 20;
+    loop {
+        check_replace_destination(dest)?;
+        match crate::change::replace_bytes(dest, &bytes) {
+            Ok(()) => return Ok(count),
+            Err(e) if cfg!(windows) && retries > 0 && retry_replace(&e) => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn plain_path(path: &Path) -> PathBuf {
@@ -946,7 +1009,8 @@ pub(crate) fn check_server_roots(
 }
 
 struct HotSwap {
-    digest: [u8; 32],
+    active_digest: [u8; 32],
+    rejected_digest: Option<[u8; 32]>,
     last_error: Option<(&'static str, Option<[u8; 32]>)>,
     generation: u64,
     removed_tools: BTreeMap<String, u64>,
@@ -1032,7 +1096,8 @@ impl Backends {
             policy: None,
             hot_swap: hot_swap.then(|| {
                 Box::new(HotSwap {
-                    digest: Sha256::digest(&bytes).into(),
+                    active_digest: Sha256::digest(&bytes).into(),
+                    rejected_digest: None,
                     last_error: None,
                     generation: 1,
                     removed_tools: BTreeMap::new(),
@@ -1050,31 +1115,56 @@ impl Backends {
             }
             let bytes = limited(regular(path)?, MAX_CATALOG)?;
             let hash = Sha256::digest(&bytes).into();
-            if watch.digest == hash {
+            if watch.active_digest == hash {
+                watch.rejected_digest = None;
+                watch.last_error = None;
+                return Ok(None);
+            }
+            if watch.rejected_digest == Some(hash) {
                 return Ok(None);
             }
             digest = Some(hash);
-            let manifest = Manifest::load_bytes(&bytes, true)?;
-            // Every accepted generation has the startup envelope, so comparing
-            // to the active one avoids retaining a second copy of the catalog.
-            if manifest.servers.len() != self.servers.len()
-                || manifest.servers.iter().any(|(alias, server)| {
-                    !self
-                        .servers
-                        .get(alias)
-                        .is_some_and(|pinned| pinned.same_launch(server))
-                })
-            {
-                return Err(config_error(
-                    "Server launch settings or extras changed. Restart the session",
-                ));
+            let manifest = Manifest::decode(&bytes)?;
+            // Check pins first so even removing the last server or changing
+            // interdependent fields identifies the setting that needs a restart.
+            for (alias, server) in &manifest.servers {
+                if !valid_name(alias) {
+                    return Err(config_error("Invalid server alias"));
+                }
+                let Some(pinned) = self.servers.get(alias) else {
+                    return Err(config_error(&format!(
+                        "Server {alias} was added. Restart the session to add or remove servers"
+                    )));
+                };
+                if let Some(field) = pinned.launch_mismatch(server) {
+                    let reason = match field {
+                        "node_bundle_sha256" => "removed pinned node_bundle_sha256".to_owned(),
+                        "extras" => "changed offered prompts or resources".to_owned(),
+                        _ => format!("changed pinned {field}"),
+                    };
+                    return Err(config_error(&format!(
+                        "Server {alias} {reason}. Restart the session"
+                    )));
+                }
             }
+            if let Some(alias) = self
+                .servers
+                .keys()
+                .find(|a| !manifest.servers.contains_key(*a))
+            {
+                return Err(config_error(&format!(
+                    "Server {alias} was removed. Restart the session to add or remove servers"
+                )));
+            }
+            manifest.check(true)?;
             if let Some((root, require_cwd)) = &self.policy {
                 for (alias, server) in &manifest.servers {
                     check_server_roots(root, alias, server, *require_cwd)?;
                 }
             }
-            watch.digest = hash;
+            watch.active_digest = hash;
+            watch.rejected_digest = None;
+            watch.last_error = None;
             let changed = manifest.max_live != self.max_live
                 || manifest
                     .servers
@@ -1083,23 +1173,18 @@ impl Backends {
             Ok(changed.then_some(manifest))
         };
         match read() {
-            Ok(candidate) => {
-                watch.last_error = None;
-                candidate
-            }
+            Ok(candidate) => candidate,
             Err(error) => {
                 // Only remember deterministic failures. Path checks and the
                 // compile cache directory can recover without a byte change.
-                if let Some(hash) = digest
-                    && (error.code == "limit"
+                watch.rejected_digest = digest.filter(|_| {
+                    error.code == "limit"
                         || error.code == "catalog"
                             && self
                                 .servers
                                 .values()
-                                .all(|s| s.node_compile_cache.is_none()))
-                {
-                    watch.digest = hash;
-                }
+                                .all(|s| s.node_compile_cache.is_none())
+                });
                 let key = (error.code, digest);
                 if watch.last_error != Some(key) {
                     let _ = writeln!(
@@ -1121,6 +1206,9 @@ impl Backends {
                 self.servers[alias].as_ref() != &manifest.servers[alias]
             })
             .collect::<Vec<_>>();
+        if manifest.max_live < self.max_live {
+            retiring.extend(live.extract_if(.., |(_, client)| !client.running()));
+        }
         retiring.extend(live.drain(..live.len().saturating_sub(manifest.max_live)));
         for (_, client) in &mut retiring {
             client.shutdown();

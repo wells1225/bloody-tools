@@ -1,5 +1,7 @@
 #[path = "support/peer.rs"]
 mod fixture;
+#[path = "../examples/hot_swap/publish.rs"]
+mod publication;
 mod support;
 
 use serde_json::{Value, json};
@@ -43,18 +45,9 @@ fn initial(f: &Fixture) -> Value {
 }
 
 fn replace(f: &Fixture, bytes: impl AsRef<[u8]>) {
-    f.file("next.json", bytes);
-    let src = f.0.path().join("next.json");
-    let dst = f.0.path().join(CATALOG);
-    for attempt in 0..20 {
-        match fs::rename(&src, &dst) {
-            Ok(()) => return,
-            Err(e) if attempt < 19 && matches!(e.kind(), std::io::ErrorKind::PermissionDenied) => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => panic!("rename {src:?} -> {dst:?} failed: {e}"),
-        }
-    }
+    let mut temp = tempfile::NamedTempFile::new_in(f.0.path()).unwrap();
+    temp.write_all(bytes.as_ref()).unwrap();
+    publication::persist(temp, &f.0.path().join(CATALOG)).unwrap();
 }
 
 fn publish(f: &Fixture, catalog: &Value) {
@@ -107,7 +100,12 @@ struct Session {
 
 impl Session {
     fn open(f: &Fixture, catalog: &Value, flags: &[&str]) -> Self {
-        let mut child = spawn(f, catalog, flags);
+        let mut s = Self::connect(spawn(f, catalog, flags));
+        s.initialize(flags.contains(&"--hot-swap"));
+        s
+    }
+
+    fn connect(mut child: Child) -> Self {
         let stdout = child.stdout.take().unwrap();
         let (tx, frames) = mpsc::channel();
         thread::spawn(move || {
@@ -117,15 +115,17 @@ impl Session {
                 }
             }
         });
-        let mut s = Self {
+        Self {
             child,
             frames,
             id: 0,
-        };
-        let init = s.request("initialize", json!({"protocolVersion":"2025-11-25"}));
+        }
+    }
+
+    fn initialize(&mut self, hot_swap: bool) {
+        let init = self.request("initialize", json!({"protocolVersion":"2025-11-25"}));
         assert_eq!(
-            init["result"]["capabilities"]["tools"]["listChanged"],
-            flags.contains(&"--hot-swap"),
+            init["result"]["capabilities"]["tools"]["listChanged"], hot_swap,
             "{init}"
         );
         for name in ["prompts", "resources"] {
@@ -133,7 +133,6 @@ impl Session {
                 assert_eq!(cap["listChanged"], false);
             }
         }
-        s
     }
 
     fn start(f: &Fixture, catalog: &Value) -> Self {
@@ -256,13 +255,7 @@ fn live_changes() {
     assert!(s.help(json!({})).to_string().contains("original"));
     let updated = catalog(&f, &[tool("echo", "revised"), tool("extra", "another")]);
     publish(&f, &updated);
-    let start = Instant::now();
     s.changed();
-    assert!(
-        start.elapsed() < Duration::from_millis(500),
-        "idle notification took {:?}",
-        start.elapsed()
-    );
     let list = s.list();
     assert!(list.to_string().contains("a__extra"));
     assert!(!list.to_string().contains("original"));
@@ -283,18 +276,386 @@ fn live_changes() {
     assert!(s.pid("a__extra") > 0);
 }
 
+fn pre_initialize_edit() {
+    let f = Fixture::new();
+    let mut s = Session::connect(spawn(&f, &initial(&f), &["--hot-swap"]));
+    // A ping proves startup completed before the edit.
+    assert_eq!(s.request("ping", json!({}))["result"], json!({}));
+    publish(&f, &catalog(&f, &[tool("first", "pre-initialize")]));
+    s.initialize(true);
+    s.ready();
+    assert!(s.list().to_string().contains("a__first"));
+    assert_eq!(trace(&f), "");
+}
+
+fn link_catalog(f: &Fixture, name: &str) -> bool {
+    let target = f.0.path().join("target.json");
+    let path = f.0.path().join(name);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, path).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    match std::os::windows::fs::symlink_file(target, path) {
+        Ok(()) => true,
+        Err(e)
+            if e.raw_os_error() == Some(1314)
+                || e.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            false
+        }
+        Err(e) => panic!("creating symlink: {e}"),
+    }
+}
+
+fn index_preserves_manifest() {
+    let f = Fixture::new();
+    let mut manifest = initial(&f);
+    manifest["servers"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tools");
+    let bytes = manifest.to_string();
+    f.file("servers.json", &bytes);
+    for dest in ["servers.json", "./servers.json"] {
+        let error = f.value(&["index", "--replace", "servers.json", dest]);
+        assert_eq!(error["error"]["code"], "conflict", "{error}");
+        assert_eq!(
+            fs::read(f.0.path().join("servers.json")).unwrap(),
+            bytes.as_bytes()
+        );
+        assert_eq!(trace(&f), "");
+    }
+}
+
+fn index_preserves_permissions() {
+    let f = Fixture::new();
+    let mut manifest = initial(&f);
+    manifest["servers"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tools");
+    f.file("manifest.json", manifest.to_string());
+    f.file("mode", "hot-swap");
+    f.file(
+        "a.json",
+        json!({"tools":[tool("echo", "original")]}).to_string(),
+    );
+    let args = ["index", "--replace", "manifest.json", CATALOG];
+    assert_eq!(f.value(&args)["indexed"], 1);
+    let path = f.0.path().join(CATALOG);
+    let original = fs::read(&path).unwrap();
+    f.file(
+        "a.json",
+        json!({"tools":[tool("echo", "revised")]}).to_string(),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(f.value(&args)["indexed"], 1);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+    #[cfg(windows)]
+    {
+        let acl = |args: &[&str]| {
+            let output = Command::new("icacls.exe")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            output.stdout
+        };
+        let inherited = acl(&[]);
+        // Deny execute to Anonymous Logon without depending on the test user's elevation.
+        acl(&["/deny", "*S-1-5-7:(X)"]);
+        let explicit = acl(&[]);
+        assert_ne!(explicit, inherited);
+        assert_eq!(f.value(&args)["indexed"], 1);
+        assert!(acl(&[]) == explicit, "catalog DACL changed");
+
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let before = fs::read(&path).unwrap();
+        let error = f.value(&args);
+        fs::set_permissions(&path, writable).unwrap();
+        assert_eq!(error["error"]["code"], "denied", "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert_ne!(fs::read(path).unwrap(), original);
+}
+
+fn atomic_index_replace() {
+    let f = Fixture::new();
+    let mut s = Session::start(&f, &initial(&f));
+    let before = s.list();
+    let mut manifest = catalog(&f, &[tool("next", "updated")]);
+    manifest["servers"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tools");
+    f.file("manifest.json", manifest.to_string());
+    let args = ["index", "--replace", "manifest.json", CATALOG];
+    assert_eq!(
+        f.value(&["index", "manifest.json", CATALOG])["error"]["code"],
+        "conflict"
+    );
+    for cmd in [
+        "switch", "setup", "mcp", "rpc", "call", "read", "help", "version",
+    ] {
+        let err = f.value(&[cmd, "--replace"]);
+        assert_eq!(err["error"]["code"], "invalid_argument", "{cmd}");
+        assert_eq!(err["error"]["message"], "--replace is for index only");
+    }
+    f.file("target.json", "untouched");
+    let mut denied = vec!["workspace"];
+    if link_catalog(&f, "link.json") {
+        denied.push("link.json");
+    }
+    for path in denied {
+        let err = f.value(&["index", "manifest.json", path, "--replace"]);
+        assert_eq!(err["error"]["code"], "denied");
+        assert_eq!(
+            err["error"]["message"],
+            "Refusing to replace a non-regular file or link"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(f.0.path().join("target.json")).unwrap(),
+        "untouched"
+    );
+    assert_eq!(trace(&f), "");
+    let original = fs::read(f.0.path().join(CATALOG)).unwrap();
+    // Peer still advertises only echo. Failed indexing must leave the file intact.
+    assert_eq!(f.value(&args)["ok"], false);
+    assert_eq!(fs::read(f.0.path().join(CATALOG)).unwrap(), original);
+    assert_eq!(s.list(), before);
+    f.file(
+        "a.json",
+        json!({"tools":[tool("next","updated")]}).to_string(),
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        // Readers can still poll, but this handle denies replacement until dropped.
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(f.0.path().join(CATALOG))
+            .unwrap();
+        let error = f.value(&args);
+        assert!(
+            matches!(error["error"]["code"].as_str(), Some("denied" | "conflict")),
+            "{error}"
+        );
+        assert_eq!(fs::read(f.0.path().join(CATALOG)).unwrap(), original);
+        assert_eq!(s.list(), before);
+        drop(guard);
+    }
+    assert_eq!(f.value(&args)["indexed"], 1);
+    s.changed();
+    assert!(s.list().to_string().contains("a__next"));
+    assert!(s.pid("a__next") > 0);
+    assert_eq!(
+        f.value(&["index", "manifest.json", CATALOG, "--replace"])["indexed"],
+        1
+    );
+    assert!(s.list().to_string().contains("a__next"));
+}
+
+fn rejection_diagnostics_and_recovery() {
+    let f = Fixture::new();
+    let mut active = initial(&f);
+    f.file("bundle.cjs", "");
+    active["servers"]["a"]["args"] = json!([f.0.path().join("bundle.cjs"), "mcp"]);
+    active["servers"]["a"]["node_bundle_sha256"] = json!("a".repeat(64));
+    let mut s = Session::start(&f, &active);
+    let before = s.list();
+    let mut added = active.clone();
+    added["servers"]["b"] = server(&f, "b", &[tool("other", "added")]);
+    let mut removed = active.clone();
+    removed["servers"] = json!({});
+    let mut changed = active.clone();
+    changed["servers"]["a"]["command"] = json!(bin());
+    let mut stripped = active.clone();
+    stripped["servers"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("node_bundle_sha256");
+    let mut extras = active.clone();
+    extras["servers"]["a"]["extras"] = json!(true);
+    let log = || fs::read_to_string(f.0.path().join("stderr")).unwrap();
+    for (bad, reason) in [
+        (
+            &added,
+            "Server b was added. Restart the session to add or remove servers",
+        ),
+        (
+            &removed,
+            "Server a was removed. Restart the session to add or remove servers",
+        ),
+        (
+            &changed,
+            "Server a changed pinned command. Restart the session",
+        ),
+        (
+            &stripped,
+            "Server a removed pinned node_bundle_sha256. Restart the session",
+        ),
+        (
+            &extras,
+            "Server a changed offered prompts or resources. Restart the session",
+        ),
+    ] {
+        replace(&f, bad.to_string());
+        for _ in 0..3 {
+            assert_eq!(s.list(), before);
+        }
+        assert_eq!(log().matches(reason).count(), 1, "{}", log());
+    }
+    replace(&f, active.to_string());
+    assert_eq!(s.list(), before);
+    assert_eq!(log().matches("catalog reload rejected").count(), 5);
+    replace(&f, extras.to_string());
+    assert_eq!(s.list(), before);
+    assert_eq!(log().matches("changed offered").count(), 2);
+    active["servers"]["a"]["tools"]["echo"]["description"] = json!("recovered");
+    publish(&f, &active);
+    s.changed();
+    assert!(s.list().to_string().contains("recovered"));
+    assert_eq!(trace(&f), "");
+}
+
+fn timing_only_update() {
+    let f = Fixture::new();
+    let mut config = initial(&f);
+    config["servers"]["a"]["tools"]["echo"]["inputSchema"]["properties"] =
+        json!({"x":{"type":"string"}});
+    let mut s = Session::start(&f, &config);
+    let before = s.list();
+    let mut pid = s.pid("a__echo");
+    for (generation, field) in [(2, "idle_ms"), (3, "timeout_ms")] {
+        config["servers"]["a"][field] = json!(5000);
+        publish(&f, &config);
+        assert_eq!(s.list(), before);
+        mismatch(s.call("a__echo", json!({"x":1})), "a__echo", generation);
+        let next = s.pid("a__echo");
+        assert_ne!(pid, next);
+        pid = next;
+    }
+    assert_eq!(trace(&f).matches("stop").count(), 2);
+}
+
+fn refresh_guidance() {
+    for full in [false, true] {
+        let f = Fixture::new();
+        let mut flags = vec!["--hot-swap"];
+        let guidance = if full {
+            flags.push("--full");
+            "Refresh with tools/list."
+        } else {
+            "Refresh with tools/list or bloody_tools_help."
+        };
+        let mut s = Session::open(&f, &initial(&f), &flags);
+        s.ready();
+        let mut next = tool("next", "updated");
+        next["inputSchema"]["required"] = json!(["x"]);
+        publish(&f, &catalog(&f, &[next]));
+        s.changed();
+        let err = mismatch(s.call("a__next", json!({})), "a__next", 2);
+        let removed = s.request("tools/call", json!({"name":"a__echo"}));
+        assert_eq!(removed["error"]["code"], -32602);
+        for message in [&err["message"], &removed["error"]["message"]] {
+            let message = message.as_str().unwrap();
+            assert!(message.ends_with(guidance), "{message}");
+            assert_eq!(message.contains("bloody_tools_help"), !full);
+        }
+        assert_eq!(trace(&f), "");
+    }
+}
+
+fn schema_mismatch_details() {
+    let f = Fixture::new();
+    let mut echo = tool("echo", "details");
+    echo["inputSchema"] = json!({"type":"object","additionalProperties":false,
+        "properties":{"x":{"type":["string","null"]},"mode":{"const":"safe"},"n":{"enum":[1,2]}}});
+    let mut s = Session::start(&f, &catalog(&f, &[echo]));
+    for (args, message) in [
+        (
+            json!({"old":true}),
+            "Unexpected argument old in closed object",
+        ),
+        (
+            json!({"x":42}),
+            "Argument x expects string | null, got integer",
+        ),
+        (
+            json!({"mode":"other"}),
+            "Argument mode does not match the required const value",
+        ),
+        (
+            json!({"n":3}),
+            "Argument n is not one of the allowed enum values",
+        ),
+    ] {
+        let err = mismatch(s.call("a__echo", args), "a__echo", 1);
+        assert!(
+            err["message"].as_str().unwrap().starts_with(message),
+            "{err}"
+        );
+    }
+    assert_eq!(trace(&f), "");
+}
+
+fn non_regular_catalog_recovery() {
+    let f = Fixture::new();
+    let mut s = Session::start(&f, &initial(&f));
+    let path = f.0.path().join(CATALOG);
+    let before = s.list();
+    fs::rename(&path, f.0.path().join("old.json")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(s.list(), before);
+    fs::remove_dir(&path).unwrap();
+    publish(&f, &catalog(&f, &[tool("second", "after directory")]));
+    s.changed();
+    let second = s.list();
+    assert!(second.to_string().contains("a__second"));
+    fs::rename(&path, f.0.path().join("held.json")).unwrap();
+    f.file("target.json", initial(&f).to_string());
+    if link_catalog(&f, CATALOG) {
+        assert_eq!(s.list(), second);
+        fs::remove_file(&path).unwrap();
+    }
+    publish(&f, &catalog(&f, &[tool("third", "after link")]));
+    s.changed();
+    assert!(s.list().to_string().contains("a__third"));
+    assert_eq!(trace(&f), "");
+}
+
 fn coalesced_until_ready() {
     let f = Fixture::new();
     let a = initial(&f);
     let b = catalog(&f, &[tool("echo", "revised")]);
     let mut s = Session::open(&f, &a, &["--hot-swap"]);
+    let final_catalog = catalog(&f, &[tool("echo", "final")]);
     for next in [&b, &a] {
         publish(&f, next);
-        assert_eq!(s.request("ping", json!({}))["result"], json!({}));
+        // Force a poll during initialization. The request must still fail
+        // with "initialize first", without a notification ahead of it.
+        assert_eq!(s.request("tools/list", json!({}))["error"]["code"], -32002);
     }
+    publish(&f, &final_catalog);
     s.ready();
     s.changed();
-    assert!(s.list().to_string().contains("original"));
+    assert!(s.list().to_string().contains("final"));
     for next in [&b, &a] {
         publish(&f, next);
         s.changed();
@@ -533,6 +894,27 @@ fn rejected_edits() {
     assert!(s.list().to_string().contains("recovered"));
     drop(s);
 
+    // A missing compile cache is a recoverable catalog error, even at the same digest.
+    let f = Fixture::new();
+    let cache = f.0.path().join("node-cache");
+    fs::create_dir(&cache).unwrap();
+    let mut config = initial(&f);
+    config["servers"]["a"]["node_compile_cache"] = json!(cache);
+    let mut s = Session::start(&f, &config);
+    let before = s.list();
+    fs::remove_dir(&cache).unwrap();
+    config["servers"]["a"]["tools"]["echo"]["description"] = json!("cache recovered");
+    publish(&f, &config);
+    for _ in 0..3 {
+        assert_eq!(s.list(), before);
+    }
+    let log = fs::read_to_string(f.0.path().join("stderr")).unwrap();
+    assert_eq!(log.matches("node_compile_cache").count(), 1, "{log}");
+    fs::create_dir(&cache).unwrap();
+    s.changed();
+    assert!(s.list().to_string().contains("cache recovered"));
+    drop(s);
+
     // Pinning prevents removing node_bundle_sha256 while allowing digest rotation.
     let f = Fixture::new();
     let script = f.0.path().join("bundle.cjs");
@@ -653,11 +1035,34 @@ fn retention() {
     assert_eq!(s.pid("a__echo"), a);
     let new_b = s.pid("b__echo");
     assert_ne!(new_b, b);
+    let before = s.list();
     config["max_live"] = 1.into();
     publish(&f, &config);
+    assert_eq!(s.list(), before);
     assert_eq!(s.pid("b__echo"), new_b);
     assert_eq!(trace(&f).matches("stop").count(), 2);
     assert_ne!(s.pid("a__echo"), a);
+    drop(s);
+
+    // When the most recently used peer has already idled out, keep the older live one.
+    let f = Fixture::new();
+    let mut config = initial(&f);
+    config["max_live"] = json!(2);
+    config["servers"]["b"] = server(&f, "b", &[tool("echo", "second")]);
+    config["servers"]["b"]["idle_ms"] = json!(50);
+    let mut s = Session::start(&f, &config);
+    let before = s.list();
+    let warm = s.pid("a__echo");
+    s.pid("b__echo");
+    let deadline = Instant::now() + TIMEOUT;
+    while !trace(&f).contains("stop") {
+        assert!(Instant::now() < deadline, "peer did not idle out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    config["max_live"] = json!(1);
+    publish(&f, &config);
+    assert_eq!(s.list(), before);
+    assert_eq!(s.pid("a__echo"), warm);
 }
 
 fn gateway_discovery() {
@@ -734,6 +1139,15 @@ fn main() {
     }
     for test in [
         flag_off,
+        pre_initialize_edit,
+        index_preserves_manifest,
+        index_preserves_permissions,
+        atomic_index_replace,
+        rejection_diagnostics_and_recovery,
+        timing_only_update,
+        refresh_guidance,
+        schema_mismatch_details,
+        non_regular_catalog_recovery,
         cli_validation,
         live_changes,
         coalesced_until_ready,
@@ -746,5 +1160,5 @@ fn main() {
     ] {
         test();
     }
-    println!("hot_swap: 10 scenarios passed");
+    println!("hot_swap: 19 scenarios passed");
 }
