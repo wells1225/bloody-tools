@@ -339,6 +339,24 @@ fn large_memory_copies_exactly_and_only_identical_destinations_are_accepted() {
 }
 
 #[test]
+fn an_already_identical_copy_can_be_edited_after_upgrade() {
+    let h = Home::fresh();
+    for dir in ["brisk-memory", "bloody-tools-memory"] {
+        fs::create_dir(h.path(dir)).unwrap();
+        fs::write(h.path(dir).join("memory.jsonl"), "same").unwrap();
+    }
+    assert!(h.run("--upgrade").status.success());
+    let dest = h.path("bloody-tools-memory/memory.jsonl");
+    fs::write(&dest, "edited").unwrap();
+    let result = h.run("--upgrade");
+    assert!(
+        result.status.success() && result.stdout.is_empty(),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(dest).unwrap(), b"edited");
+}
+
+#[test]
 fn parsed_catalogs_and_manifests_still_have_a_size_limit() {
     for file in ["catalog-1.json", "manifest-1.json"] {
         let h = Home::new();
