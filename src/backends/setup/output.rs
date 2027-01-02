@@ -516,7 +516,7 @@ pub(super) fn write(
     let file = temp
         .persist_noclobber(&source)
         .map_err(|e| Error::from(e.error))?;
-    let indexed = match index(&source, &dest, root) {
+    let indexed = match index(&source, &dest, root, false) {
         Ok(count) => count,
         Err(e) => {
             drop(file);

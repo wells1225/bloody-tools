@@ -178,7 +178,32 @@ The Windows reference used the local GNU grep from Git for Windows and Node's bu
 
 These MCP runs used 45 processes in each mode with 100 repeated calls per process. They exercised native JSON only. The catalog exposed the backend schemas without launching either specialist. The renderer and data utilities were off. See [native trial results](results/windows-x64-0.3.0.jsonl).
 
+### Hot-swap tool definitions
+
+The Windows 11 x64 release build completed 11 trials per mode with no failures or backend launches during measurement. Each mode made 1,100 native `tools/call` requests. Brackets show the minimum and maximum.
+
+| Measurement | Default | `--hot-swap` |
+| --- | ---: | ---: |
+| Native call median, µs | 110.6 [84.3, 451.1] | 134.6 [91.9, 485.1] |
+| Native call p95, µs | 245.2 | 286.5 |
+| Startup through `tools/list` median, ms | 21.38 [20.19, 25.12] | 29.57 [27.20, 34.09] |
+| Idle working set median, KiB | 5,488 [5,488, 5,496] | 5,556 [5,500, 5,576] |
+| Peak working set median, KiB | 5,840 | 5,832 |
+
+With hot-swap enabled, each request crosses a channel from the stdin reader thread. Startup includes catalog checks during the handshake and `tools/list`. The median working set stayed unchanged after one second of idle polling.
+
+After an atomic catalog replacement, the idle server sent `notifications/tools/list_changed` in a median 90 ms [15, 151 ms]. The server polls every 150 ms. A `tools/list` refresh took a median 2.45 ms [1.96, 2.99 ms]. Preflight rejected a stale call with `schema_mismatch` in a median 55 µs [41, 77 µs] without starting a backend.
+
 ## Repeat the measurements
+
+### Hot-swap tool definitions
+
+The example indexes two synthetic catalogs before timing starts. It alternates the order of the two modes and reports publication retries separately from notification latency.
+
+```powershell
+cargo build --release --locked -j 2 --bin bloody-tools --example hot_swap
+.\target\release\examples\hot_swap.exe .\target\release\bloody-tools.exe 11
+```
 
 ### Switching on your server
 

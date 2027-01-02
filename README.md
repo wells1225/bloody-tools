@@ -124,11 +124,15 @@ For an existing project, pass the root once. Paths inside a request are relative
 | Repeated JSON requests | `bloody-tools rpc` | One process until EOF |
 | MCP client | `bloody-tools mcp` | Two workspace tools and one tool for each installed Blood data program |
 | Client that requires a separate schema per tool | `bloody-tools mcp --full` | One stdio session with individual names |
-| Existing specialist tools | `bloody-tools mcp --catalog /etc/bloody-tools/catalog.json` | One open server by default. [Set `max_live`](docs/backends.md#lifecycle-and-trust-boundaries) to keep up to eight open until idle. |
+| Existing specialist tools | `bloody-tools mcp --catalog /etc/bloody-tools/catalog.json [--hot-swap]` | One open server by default. [Set `max_live`](docs/backends.md#lifecycle-and-trust-boundaries) to keep up to eight open until idle. |
 | Tabular data, configuration, and sorting | `bloody-tools mcp` | One session. Each utility exits after its reply |
 | Trusted pages | `bloody-tools mcp --allow-browser` | One session. The renderer exits after each page |
 
 Start with [the agent setup guide](docs/agents.md). The [sample request stream](examples/requests.jsonl) works from this folder. A session starts with workspace reads enabled. Add native Git, host metrics, and changes separately. An optional catalog grants additional powers independently of these flags.
+
+### Hot-swap tool definitions
+
+Add `--hot-swap` to `mcp --catalog FILE` to refresh approved tool definitions while a session stays open. Publish updates with `bloody-tools index --replace MANIFEST CATALOG`. Hot-swap is off by default. Changes to server launch settings require a restart. See [hot-swap setup and client compatibility](docs/hot-swap.md).
 
 ## What Bloody Tools can replace
 

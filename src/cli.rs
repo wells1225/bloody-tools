@@ -15,13 +15,13 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools tools [QUERY]                Search names, descriptions or equivalents such as rg, jq, tail
        bloody-tools call                         Read one JSON request from stdin
        bloody-tools rpc                          Read one JSON request per line
-       bloody-tools mcp [--full]                 Start an MCP session on stdio
+       bloody-tools mcp [--full] [--hot-swap]    Start MCP on stdio. Hot-swap requires --catalog FILE
        bloody-tools setup [--from FILE]          Print connection commands and optionally choose servers
        bloody-tools setup --inspect NAME         Show tools on a trusted server
        bloody-tools setup --pick NAME=TOOL,...   Write a new manifest and catalog [--out DIR]
        bloody-tools switch                       Move tool servers from Claude Code and Codex into Bloody Tools
        bloody-tools switch --undo                Put them back
-       bloody-tools index MANIFEST CATALOG       Save approved backend schemas to a new file
+       bloody-tools index [--replace] MANIFEST CATALOG  Save approved backend schemas
        bloody-tools --catalog FILE tools         List native and indexed backend tools
        bloody-tools --catalog FILE NAME [JSON]   Call an indexed tool with a JSON object or --stdin
        bloody-tools browse URL                   Render a trusted page with Blood Browser
@@ -46,6 +46,8 @@ struct Options {
     json: bool,
     help: bool,
     full: bool,
+    hot_swap: bool,
+    replace: bool,
     trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
@@ -67,6 +69,8 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--json" => o.json = true,
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
+            "--hot-swap" => o.hot_swap = true,
+            "--replace" => o.replace = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
@@ -448,6 +452,14 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if o.replace && name != "index" {
+        return Err(Error::invalid("--replace is for index only"));
+    }
+    if o.hot_swap && !(name == "mcp" && (o.catalog.is_some() || o.help)) {
+        return Err(Error::invalid(
+            "--hot-swap requires mcp with --catalog FILE",
+        ));
+    }
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
             writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
@@ -484,7 +496,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
             )));
         }
     }
-    let backends = Backends::load(o.catalog.as_deref())?;
+    let backends = Backends::load(o.catalog.as_deref(), o.hot_swap)?;
     if (name == "setup" && o.help)
         || (name == "help" && words.first().is_some_and(|s| s == "setup"))
     {
@@ -497,7 +509,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if o.help || matches!(name, "help" | "tools") {
         let target = match name {
-            "tools" => None,
+            "tools" | "mcp" => None,
             "help" => words.first().map(String::as_str),
             _ => Some(name),
         };
@@ -558,9 +570,11 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     if name == "index" {
         if words.len() != 2 || o.catalog.is_some() {
-            return Err(Error::invalid("Use bloody-tools index MANIFEST CATALOG"));
+            return Err(Error::invalid(
+                "Use bloody-tools index [--replace] MANIFEST CATALOG",
+            ));
         }
-        let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root)?;
+        let indexed = backends::index(words[0].as_ref(), words[1].as_ref(), &ws.root, o.replace)?;
         if o.json {
             writeln!(w, "{}", json!({"ok":true,"indexed":indexed}))?
         } else {
@@ -604,6 +618,16 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
+        }
+        if o.hot_swap
+            && let Some(path) = &o.catalog
+        {
+            return protocol::serve_hot_swap(
+                &mut ws,
+                &protocol::BloodyTools { full: o.full },
+                path,
+                w,
+            );
         }
         return protocol::serve(
             name,

@@ -42,6 +42,7 @@ struct Error {
     code: &'static str,
     message: String,
     outcome_unknown: bool,
+    io_kind: Option<io::ErrorKind>,
 }
 
 impl Error {
@@ -50,6 +51,7 @@ impl Error {
             code,
             message: message.into(),
             outcome_unknown: false,
+            io_kind: None,
         }
     }
     fn invalid(message: impl Into<String>) -> Self {
@@ -94,7 +96,10 @@ impl From<io::Error> for Error {
             io::ErrorKind::AlreadyExists => "conflict",
             _ => "io",
         };
-        Self::new(code, e.to_string())
+        Self {
+            io_kind: Some(e.kind()),
+            ..Self::new(code, e.to_string())
+        }
     }
 }
 

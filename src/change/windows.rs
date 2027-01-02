@@ -10,8 +10,8 @@ use std::path::Path;
 use tempfile::{NamedTempFile, TempPath};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE, LocalFree,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+        ERROR_UNABLE_TO_REMOVE_REPLACED, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
         Authorization::{
@@ -262,6 +262,7 @@ fn basename(path: &Path) -> String {
 
 fn replacement_error(err: io::Error, mut staged: TempPath, mut backup: TempPath) -> Error {
     match err.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_UNABLE_TO_REMOVE_REPLACED) => Error::new("conflict", err.to_string()),
         Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
             staged.disable_cleanup(true);
             backup.disable_cleanup(true);
