@@ -1,13 +1,14 @@
 use super::{
     PlanResponse, Stats, VerifiedPlan,
-    ast::{Effect, Step},
-    expr::{Eval, MAX_BINDING_JSON_BYTES, check_time},
+    ast::{Effect, Plan, Step},
+    expr::{Budget, Eval, check_time},
     hooks::PlanHooks,
     paths::{PathMode, Paths},
 };
 use crate::{Args, Error, Reply, Result, Workspace, catalog, encoded_len, execute};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     thread,
     time::{Duration, Instant},
@@ -21,15 +22,14 @@ pub fn execute_plan(
 ) -> Result<PlanResponse> {
     let start = Instant::now();
     let p = &verified.plan;
+    let remaining = Duration::from_millis(p.limits.timeout_ms)
+        .saturating_sub(Duration::from_micros(verified.verify_us));
     let mut run = Run {
         ws: verified.ws,
         paths: &verified.paths,
         hooks,
-        eval: Eval {
-            env: Default::default(),
-            deadline: start + Duration::from_millis(p.limits.timeout_ms),
-            ops: 0,
-        },
+        eval: Eval::new(start + remaining),
+        side_effects: Vec::new(),
         max_calls: p.limits.max_calls,
         loops: 0,
         exit: None,
@@ -42,23 +42,7 @@ pub fn execute_plan(
         },
     };
     run.hooks.on_compiled(&verified.manifest);
-    run.block(&p.steps)?;
-    run.stats.early_exit = run.exit.is_some();
-    let output = match run.exit {
-        Some(v) => v,
-        None => run
-            .eval
-            .eval(&p.output)
-            .map_err(|e| super::context(e, "plan.output"))?,
-    };
-    let size = encoded_len(&output);
-    if size > p.limits.max_output_bytes {
-        return Err(Error::limit(format!(
-            "Output is {size} JSON bytes, above limits.max_output_bytes ({}). Return fewer fields",
-            p.limits.max_output_bytes
-        )));
-    }
-    check_time(run.eval.deadline)?;
+    let output = run.execute(p).map_err(|err| run.finalize_error(err))?;
     run.stats.exec_us = start.elapsed().as_micros() as u64;
     Ok(PlanResponse {
         output,
@@ -74,6 +58,7 @@ struct Run<'a> {
     max_calls: usize,
     loops: usize,
     exit: Option<Value>,
+    side_effects: Vec<String>,
     stats: Stats,
 }
 
@@ -83,10 +68,46 @@ struct Call<'a> {
     effect: Effect,
     args: Args,
     paths: Vec<String>,
-    file_only: bool,
 }
 impl Call<'_> {
-    fn invoke(self, ws: &Workspace, deadline: Instant) -> Result<Value> {
+    fn check_paths(&self, ws: &Workspace, paths: &Paths) -> Result<bool> {
+        if !paths.is_scoped() {
+            return Ok(false);
+        }
+        let allow_new = matches!(self.name, "write" | "git");
+        let deep = self.args.num("depth", 1) > 1;
+        let mut file_only = false;
+        for path in &self.paths {
+            let resolved = ws.path(path, allow_new)?;
+            let (canonical, mode) = paths.check(self.name, &ws.relative(&resolved)?, deep)?;
+            match mode {
+                PathMode::FileOnly => {
+                    if resolved.is_dir() {
+                        let grant = if self.name == "ls" {
+                            "dir/* or dir/**"
+                        } else {
+                            "dir/**"
+                        };
+                        return Err(Error::denied(format!(
+                            "{} path {canonical:.160} is a directory. Grant {grant} in scope.paths",
+                            self.name
+                        )));
+                    }
+                    file_only = matches!(self.name, "grep" | "ls");
+                }
+                PathMode::DirectoryOnly if !resolved.is_dir() => {
+                    return Err(Error::denied(format!(
+                        "{} path {canonical:.160} must be a directory for this scope.paths grant. Grant the file explicitly",
+                        self.name
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(file_only)
+    }
+
+    fn invoke(self, ws: &Workspace, paths: &Paths, deadline: Instant) -> Result<Value> {
         check_time(deadline)?;
         let reply = if matches!(self.effect, Effect::Backend(_)) {
             let data = ws.backends.call(&ws.root, self.name, self.args.0)?;
@@ -101,7 +122,9 @@ impl Call<'_> {
             Reply::new(data)
         } else {
             let tool = catalog::lookup(self.name)?;
-            if self.file_only {
+            let file_only = self.check_paths(ws, paths)?;
+            check_time(deadline)?;
+            if file_only {
                 let mut worker = ws.read_only_worker();
                 worker.permissions.file_only = true;
                 execute(&worker, tool, &self.args)?
@@ -109,7 +132,6 @@ impl Call<'_> {
                 execute(ws, tool, &self.args)?
             }
         };
-        check_time(deadline)?;
         let mut v = json!({"ok":true,"truncated":reply.truncated,"skipped":reply.skipped,"next":reply.next});
         v["data"] = reply.data;
         Ok(v)
@@ -120,13 +142,49 @@ fn at(step: &Step, e: Error) -> Error {
 }
 
 impl Run<'_> {
+    fn execute(&mut self, p: &Plan) -> Result<Value> {
+        self.block(&p.steps)?;
+        check_time(self.eval.deadline)?;
+        self.stats.early_exit = self.exit.is_some();
+        let output = match self.exit.take() {
+            Some(v) => v,
+            None => self
+                .eval
+                .eval_root(&p.output)
+                .map_err(|e| super::context(e, "plan.output"))?,
+        };
+        let size = encoded_len(&output);
+        if size > p.limits.max_output_bytes {
+            return Err(Error::limit(format!(
+                "Output is {size} JSON bytes, above limits.max_output_bytes ({}). Return fewer fields",
+                p.limits.max_output_bytes
+            )));
+        }
+        check_time(self.eval.deadline)?;
+        Ok(output)
+    }
+
+    fn finalize_error(&self, mut err: Error) -> Error {
+        if self.side_effects.is_empty() {
+            return err;
+        }
+        if err.code == "timeout" {
+            err.message =
+                "Plan exceeded limits.timeout_ms after side-effect steps completed.".into();
+        }
+        err.message.push_str(&format!(
+            " Completed side-effect steps: [{}]. Inspect their effects before retrying.",
+            self.side_effects.join(", ")
+        ));
+        err.mark_outcome_unknown()
+    }
+
     fn prepare<'a>(&mut self, step: &'a Step) -> Result<Call<'a>> {
         let Step::Call { id, tool, args } = step else {
             unreachable!()
         };
-        let args = Args(self.eval.object(args)?);
+        let args = Args(self.eval.object_root(args)?);
         let mut paths = vec![];
-        let mut file_only = false;
         let effect = if let Some((alias, _)) = tool.split_once("__") {
             Effect::Backend(alias.into())
         } else {
@@ -134,34 +192,11 @@ impl Run<'_> {
             t.validate(&args)?;
             for key in ["path", "left", "right"] {
                 if t.field(key).is_some() {
-                    let (path, mode) = self.paths.check(
+                    let (path, _) = self.paths.check(
                         tool,
                         args.get(key).unwrap_or("."),
                         args.num("depth", 1) > 1,
                     )?;
-                    match mode {
-                        PathMode::FileOnly => {
-                            if self.ws.path(&path, false)?.is_dir() {
-                                let grant = if tool == "ls" {
-                                    "dir/* or dir/**"
-                                } else {
-                                    "dir/**"
-                                };
-                                return Err(Error::denied(format!(
-                                    "{tool} path {:.160} is a directory. Grant {grant} in scope.paths",
-                                    path
-                                )));
-                            }
-                            file_only = matches!(tool.as_str(), "grep" | "ls");
-                        }
-                        PathMode::DirectoryOnly if !self.ws.path(&path, false)?.is_dir() => {
-                            return Err(Error::denied(format!(
-                                "{tool} path {:.160} must be a directory for this scope.paths grant. Grant the file explicitly",
-                                path
-                            )));
-                        }
-                        _ => {}
-                    }
                     paths.push(path);
                 }
             }
@@ -173,7 +208,6 @@ impl Run<'_> {
             args,
             effect,
             paths,
-            file_only,
         })
     }
     fn start(&mut self, c: &Call<'_>) -> Result<()> {
@@ -217,8 +251,15 @@ impl Run<'_> {
         let result = if matches!(step, Step::Call { .. }) {
             let c = self.prepare(step).map_err(|e| at(step, e))?;
             self.start(&c)?;
-            c.invoke(self.ws, self.eval.deadline)
-                .and_then(|v| self.eval.env.bind(id, v))
+            let side_effect = matches!(c.effect, Effect::Backend(_) | Effect::Net)
+                || (c.effect == Effect::Write && c.args.flag("apply"));
+            c.invoke(self.ws, self.paths, self.eval.deadline)
+                .and_then(|v| {
+                    if side_effect {
+                        self.side_effects.push(id.to_owned());
+                    }
+                    self.eval.env.bind(id, v)
+                })
         } else {
             self.hooks.on_step_start(id, None, &BTreeSet::new(), &[]);
             self.stats.steps_executed += 1;
@@ -230,7 +271,7 @@ impl Run<'_> {
         match step {
             Step::Call { .. } => unreachable!(),
             Step::Let { id, expr } => {
-                let value = self.eval.eval(expr)?;
+                let value = self.eval.eval_root(expr)?;
                 self.eval.env.bind(id, value)?;
             }
             Step::If {
@@ -248,7 +289,7 @@ impl Run<'_> {
             }
             Step::ExitIf { cond, output, .. } => {
                 if self.eval.condition(cond)? {
-                    self.exit = Some(self.eval.eval(output)?)
+                    self.exit = Some(self.eval.eval_root(output)?)
                 }
             }
             Step::ForEach {
@@ -260,7 +301,7 @@ impl Run<'_> {
                 collect,
                 break_if,
             } => {
-                let source = self.eval.eval(over)?;
+                let source = self.eval.eval_root(over)?;
                 let Value::Array(items) = source else {
                     return Err(Error::new(
                         "type_error",
@@ -271,7 +312,8 @@ impl Run<'_> {
                     ));
                 };
                 let mut out = Vec::new();
-                let mut size = 0;
+                let mut budget = Budget::default();
+                budget.array(0)?;
                 for value in items.into_iter().take(*max_iters) {
                     check_time(self.eval.deadline)?;
                     self.loops += 1;
@@ -284,17 +326,18 @@ impl Run<'_> {
                         return Ok(());
                     }
                     let v = match collect {
-                        Some(e) => self.eval.eval(e)?,
-                        None => steps
-                            .last()
-                            .map(|s| self.eval.env.get(s.id()).clone())
-                            .unwrap_or_default(),
+                        Some(e) => Cow::Owned(self.eval.eval_root(e)?),
+                        None => Cow::Borrowed(
+                            steps
+                                .last()
+                                .map(|s| self.eval.env.get(s.id()))
+                                .unwrap_or(&Value::Null),
+                        ),
                     };
-                    size += encoded_len(&v) + 1;
-                    if size > MAX_BINDING_JSON_BYTES {
-                        return Err(Error::limit("Loop collection exceeds 2 MiB"));
-                    }
-                    out.push(v);
+                    budget
+                        .charge_value(&v, usize::from(!out.is_empty()))
+                        .map_err(|e| super::context(e, "Loop collection"))?;
+                    out.push(v.into_owned());
                     let stop = match break_if {
                         Some(e) => self.eval.condition(e)?,
                         None => false,
@@ -356,6 +399,7 @@ impl Run<'_> {
             }
         }
         let deadline = self.eval.deadline;
+        let paths = self.paths;
         let mut results: Vec<_> = (0..steps.len())
             .map(|_| Err(Error::new("worker", "Read worker failed")))
             .collect();
@@ -368,12 +412,12 @@ impl Run<'_> {
                 let worker = self.ws.read_only_worker();
                 handles.push(thread::Builder::new().spawn_scoped(scope, move || {
                     lane.into_iter()
-                        .map(|(i, c)| (i, c.invoke(&worker, deadline)))
+                        .map(|(i, c)| (i, c.invoke(&worker, paths, deadline)))
                         .collect::<Vec<_>>()
                 }));
             }
             for (i, c) in serial {
-                results[i] = c.invoke(self.ws, deadline)
+                results[i] = c.invoke(self.ws, paths, deadline)
             }
             for handle in handles.into_iter().flatten() {
                 if let Ok(batch) = handle.join() {

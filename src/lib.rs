@@ -62,11 +62,14 @@ impl Error {
     fn denied(message: impl Into<String>) -> Self {
         Self::new("denied", message)
     }
-    fn uncertain(mut self) -> Self {
+    fn mark_outcome_unknown(mut self) -> Self {
         self.outcome_unknown = true;
+        self
+    }
+    fn uncertain(mut self) -> Self {
         self.message
             .push_str(" The outcome is unknown. Verify it before retrying.");
-        self
+        self.mark_outcome_unknown()
     }
     fn wire(self) -> Value {
         let mut value = json!({"ok":false,"error":{"code":self.code,"message":self.message}});
@@ -184,7 +187,7 @@ impl Page {
     }
 }
 
-fn encoded_len(v: &Value) -> usize {
+fn encoded_len(v: &(impl serde::Serialize + ?Sized)) -> usize {
     struct Count(usize);
     impl io::Write for Count {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {

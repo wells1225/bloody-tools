@@ -2,7 +2,12 @@ use crate::{Error, Result, workspace::check_name};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::BTreeSet;
 
+const MAX_PATH_BYTES: usize = 4_096;
+
 pub(super) fn normalize(input: &str) -> Result<String> {
+    if input.len() > MAX_PATH_BYTES {
+        return Err(Error::limit("Plan path exceeds 4096 bytes"));
+    }
     if input.is_empty() || input.starts_with(['/', '\\']) || input.as_bytes().get(1) == Some(&b':')
     {
         return Err(Error::denied(
@@ -64,6 +69,10 @@ const MAX_PATH_PATTERNS: usize = 64;
 const MAX_PATH_PATTERN_BYTES: usize = 1024;
 
 impl Paths {
+    pub(super) fn is_scoped(&self) -> bool {
+        !self.all
+    }
+
     pub fn compile(patterns: Option<&[String]>) -> Result<Self> {
         let mut allowed = GlobSetBuilder::new();
         let mut trees = GlobSetBuilder::new();

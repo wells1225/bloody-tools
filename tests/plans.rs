@@ -224,9 +224,10 @@ fn listing_grants_separate_files_children_and_subtrees() {
 fn git_requires_recursive_grants_for_directory_pathspecs() {
     let f = Fixture::new();
     f.file("dir/file", "one\n");
+    f.file("deleted.txt", "removed\n");
     for args in [
         vec!["init", "-q"],
-        vec!["add", "dir/file"],
+        vec!["add", "dir/file", "deleted.txt"],
         vec![
             "-c",
             "user.name=Fixture",
@@ -249,6 +250,7 @@ fn git_requires_recursive_grants_for_directory_pathspecs() {
         );
     }
     f.file("dir/file", "two\n");
+    fs::remove_file(f.0.path().join("deleted.txt")).unwrap();
     let git = |args: Value, grant: &str| {
         frames(
             &f,
@@ -265,6 +267,7 @@ fn git_requires_recursive_grants_for_directory_pathspecs() {
     for (action, path, grant, expected) in [
         ("log", "dir/file", "dir/file", "fixture"),
         ("diff", "dir", "dir/**", "+two"),
+        ("diff", "deleted.txt", "deleted.txt", "-removed"),
         ("status", ".", "**", "dir/file"),
     ] {
         let r = git(json!({"path":path,"action":action}), grant);
@@ -1147,8 +1150,7 @@ fn paths_follow_host_separator_and_name_rules() {
     }
 }
 
-#[test]
-fn backend_errors_include_only_a_bounded_single_line_excerpt() {
+fn backend_reply(result: Value, slow: bool) -> Value {
     let f = Fixture::new();
     let outside = Fixture::new();
     let dir = outside.0.path();
@@ -1157,14 +1159,16 @@ fn backend_errors_include_only_a_bounded_single_line_excerpt() {
     let replies = [
         json!({"serverInfo":{"name":"fixture","version":"1"},"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
         json!({"tools":[tool]}),
-        json!({"isError":true,"content":[{"type":"text","text":format!("Missing\ncolumn {} END","é".repeat(300))}]}),
+        result,
     ];
     let mut peer = String::from("fn main() { let mut lines = std::io::stdin().lines();");
     for (i, result) in replies.iter().enumerate() {
         let response = json!({"jsonrpc":"2.0","id":i+1,"result":result}).to_string();
-        peer.push_str(&format!(
-            "lines.next().unwrap().unwrap(); println!(\"{{}}\", {response:?});"
-        ));
+        peer.push_str("lines.next().unwrap().unwrap();");
+        if slow && i == 2 {
+            peer.push_str("std::thread::sleep(std::time::Duration::from_millis(250));");
+        }
+        peer.push_str(&format!("println!(\"{{}}\", {response:?});"));
         if i == 0 {
             peer.push_str("lines.next().unwrap().unwrap();");
         }
@@ -1193,7 +1197,10 @@ fn backend_errors_include_only_a_bounded_single_line_excerpt() {
         Value::Null,
     );
     p["needs"] = json!(["backend:demo"]);
-    let r = frames(
+    if slow {
+        p["limits"] = json!({"timeout_ms":150});
+    }
+    frames(
         &f,
         &[
             FLAG,
@@ -1203,7 +1210,15 @@ fn backend_errors_include_only_a_bounded_single_line_excerpt() {
         ],
         &[p],
     )
-    .remove(0);
+    .remove(0)
+}
+
+#[test]
+fn backend_errors_include_only_a_bounded_single_line_excerpt() {
+    let r = backend_reply(
+        json!({"isError":true,"content":[{"type":"text","text":format!("Missing\ncolumn {} END","é".repeat(300))}]}),
+        false,
+    );
     assert_eq!(r["error"]["code"], "backend_error", "{r}");
     let msg = r["error"]["message"].as_str().unwrap();
     assert!(
@@ -1211,6 +1226,43 @@ fn backend_errors_include_only_a_bounded_single_line_excerpt() {
         "{msg}"
     );
     assert_eq!(msg[msg.find("Missing").unwrap()..].chars().count(), 240);
+}
+
+#[test]
+fn late_backend_success_is_reported_before_timeout() {
+    let r = backend_reply(json!({"content":[{"type":"text","text":"done"}]}), true);
+    let err = &r["error"];
+    assert_eq!(err["code"], "timeout", "{r}");
+    assert_eq!(err["outcome_unknown"], true, "{r}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("[inspect]") && !msg.contains("increase timeout_ms"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn errors_after_applied_writes_identify_completed_steps() {
+    let preview = call("preview", "write", json!({"path":"other","content":"test"}));
+    let missing = call("missing", "read", json!({"path":"absent"}));
+    for (steps, output, code) in [
+        (json!([preview, sentinel()]), json!("large"), "limit"),
+        (json!([sentinel()]), json!({"$div":[1,0]}), "arithmetic"),
+        (json!([sentinel(), missing]), Value::Null, "not_found"),
+    ] {
+        let f = Fixture::new();
+        let mut p = plan(steps, output);
+        p["needs"] = json!(["write", "read"]);
+        p["limits"] = json!({"max_output_bytes":4});
+        let r = frames(&f, &[FLAG, "--allow-write", "plan"], &[p]).remove(0);
+        assert!(f.0.path().join("sentinel").exists(), "{r}");
+        assert_eq!(r["error"]["code"], code, "{r}");
+        assert_eq!(r["error"]["outcome_unknown"], true, "{r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains("[save]"),
+            "{r}"
+        );
+    }
 }
 
 fn witness_plan(tool: &str) -> Value {
@@ -1320,6 +1372,7 @@ fn deadline_includes_hooks_and_parallel_errors_name_the_failed_step() {
         ]}]),
         Value::Null,
     );
+    p["scope"] = json!({"paths":["missing","a"]});
     let cfg = PlanConfig::new(f.0.path(), None).unwrap();
     let verified = parse_and_verify(&cfg, p.to_string().as_bytes()).unwrap();
     let mut trace = TraceHooks::default();
@@ -1340,6 +1393,146 @@ fn deadline_includes_hooks_and_parallel_errors_name_the_failed_step() {
         execute_plan(&verified, &mut SlowHook).unwrap_err().code,
         "timeout"
     );
+}
+
+#[test]
+fn check_bounds_folded_literals_arrays_and_path_alternatives() {
+    let f = Fixture::new();
+    let names: Vec<_> = (0..256).map(|i| format!("file{i}")).collect();
+    let mut folded = vec![json!({"op":"let","id":"s0","expr":"x".repeat(16384)})];
+    for i in 1..=3 {
+        let prev = json!({"$ref":format!("s{}",i-1)});
+        folded.push(json!({"op":"let","id":format!("s{i}"),"expr":{"$concat":[prev,prev]}}));
+    }
+    let mut paths = vec![json!({"op":"let","id":"prefix","expr":"a".repeat(4094)})];
+    for i in 0..32 {
+        paths.push(call(
+            &format!("read{i}"),
+            "read",
+            json!({"path":{"$concat":[{"$ref":"prefix"},format!("{i:02}")]}}),
+        ));
+    }
+    let set = json!({"$coalesce":names});
+    for (case, p) in [
+        ("folded", plan(json!(folded), Value::Null)),
+        ("array", plan(json!([]), json!(vec![0; 1025]))),
+        ("nodes", plan(json!([]), json!(vec![vec![0; 1024]; 4]))),
+        (
+            "alternatives",
+            plan(json!([]), json!({"$coalesce":[set,"more"]})),
+        ),
+        ("total", plan(json!([]), json!(vec![set.clone(); 5]))),
+        (
+            "path",
+            scoped("read", json!({"path":"a".repeat(4097)}), "**"),
+        ),
+        (
+            "static paths",
+            plan(
+                json!([
+                    call("a", "read", json!({"path":set})),
+                    call("b", "read", json!({"path":"more"}))
+                ]),
+                Value::Null,
+            ),
+        ),
+        ("manifest", plan(json!(paths), Value::Null)),
+    ] {
+        let r = frames(&f, &[FLAG, "plan", "--check", "--stdin"], &[p]).remove(0);
+        assert_eq!(r["error"]["code"], "limit", "{case}: {}", r["error"]);
+        assert!(r.to_string().len() < 1024, "{case}");
+    }
+}
+
+#[test]
+fn verification_shares_regex_limits_across_grep_and_expressions() {
+    let f = Fixture::new();
+    for (count, width) in [(16, 1), (2, 4096)] {
+        let grep = call("g", "grep", json!({"pattern":"x","regex":true}));
+        let expr = json!({"$regex_extract":["x","a".repeat(width)]});
+        let mut p = plan(json!([]), json!(vec![expr; count]));
+        let boundary = frames(
+            &f,
+            &[FLAG, "plan", "--check", "--stdin"],
+            std::slice::from_ref(&p),
+        )
+        .remove(0);
+        assert_eq!(boundary["ok"], true, "{boundary}");
+        p["steps"] = json!([grep]);
+        let r = frames(&f, &[FLAG, "plan", "--check", "--stdin"], &[p]).remove(0);
+        assert_eq!(r["error"]["code"], "limit", "{r}");
+    }
+}
+
+#[test]
+fn nested_expression_copies_share_byte_and_retained_unit_limits() {
+    let f = Fixture::new();
+    for (seed, copies) in [(json!("x".repeat(65536)), 8), (json!(vec![0; 1024]), 32)] {
+        let group = vec![json!({"$ref":"seed"}); copies];
+        let p = plan(
+            json!([{"op":"let","id":"seed","expr":seed},
+                   {"op":"let","id":"group","expr":group}]),
+            json!({"$len":[[{"$ref":"group"},{"$ref":"group"}],[{"$ref":"group"},{"$ref":"group"}]]}),
+        );
+        let r = run(&f, &p);
+        assert_eq!(r["error"]["code"], "limit", "{r}");
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Expression"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn dense_values_are_bounded_across_bindings_and_loop_iterations() {
+    let f = Fixture::new();
+    let seed = json!({"op":"let","id":"seed","expr":vec![0;1024]});
+    let group = json!({"op":"let","id":"group","expr":vec![json!({"$ref":"seed"});32]});
+    let copy = |id| json!({"op":"let","id":id,"expr":{"$ref":"group"}});
+    let rows = json!({"op":"for_each","id":"rows","item":"i","max_iters":4,
+        "over":[1,2,3,4],"steps":[copy("row")]});
+    for (steps, label) in [
+        (
+            json!([seed, group, copy("a"), copy("b"), copy("c")]),
+            "bindings",
+        ),
+        (json!([seed, group, rows]), "Loop collection"),
+    ] {
+        let r = run(&f, &plan(steps, Value::Null));
+        assert_eq!(r["error"]["code"], "limit", "{r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains(label),
+            "{r}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn scoped_read_checks_the_long_name_of_a_short_path() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let f = Fixture::new();
+    let name = "secretpage.html";
+    f.file(name, "private");
+    let file = f.0.path().join(name);
+    let full: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 32768];
+    // The path is NUL-terminated and the buffer length is in UTF-16 code units.
+    let len = unsafe { GetShortPathNameW(full.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    assert!((1..32768).contains(&len));
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&short[..len as usize]));
+    let alias = path.file_name().unwrap().to_str().unwrap();
+    if alias.eq_ignore_ascii_case(name) {
+        eprintln!("Skipping short-name check because this volume did not create an 8.3 alias");
+        return;
+    }
+    assert!(alias.to_ascii_lowercase().ends_with(".htm"));
+    let p = scoped("read", json!({"path":alias}), "*.htm");
+    assert_eq!(run(&f, &p)["error"]["code"], "denied");
 }
 
 #[test]

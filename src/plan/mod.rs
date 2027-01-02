@@ -13,7 +13,10 @@ pub use exec::execute_plan;
 pub use hooks::{NoopHooks, PlanHooks, PlanManifest, TraceHooks};
 use serde::Serialize;
 use serde_json::Value;
-use std::{path::Path, time::Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// Read-only workspace for embedded plan verification and execution.
 pub struct PlanConfig(Workspace);
@@ -102,10 +105,13 @@ fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
     }
     let start = Instant::now();
     let plan = Plan::parse(bytes)?;
+    let deadline = start + Duration::from_millis(plan.limits.timeout_ms);
+    expr::check_time(deadline)?;
     let paths = paths::Paths::compile(plan.scope.paths.as_deref())?;
-    let manifest = verify::verify(ws, &plan, &paths)?;
+    let manifest = verify::verify(ws, &plan, &paths, deadline)?;
     if let Some(exe) = &ws.plan_blood_check {
         blood_witness::verify_with_blood(exe, &plan, &manifest.declared_needs)?;
+        expr::check_time(deadline)?;
     }
     Ok(VerifiedPlan {
         ws,

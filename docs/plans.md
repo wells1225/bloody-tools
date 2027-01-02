@@ -124,7 +124,9 @@ Scope covers native workspace path arguments. It cannot restrict network destina
 
 The call budget uses the larger branch of each `if` and the maximum iterations of each loop. Early exits never reduce this estimate. Plan input is limited to 128 KiB and JSON nesting to 40 levels. Other limits include 64 steps, 4 step levels, 1 to 64 iterations per loop, 128 total iterations, 4,096 expression evaluations, 1,024 array elements, 128 KiB per string, and 2 MiB of bindings. [Individual tool limits](commands.md#limits-and-exit-codes) still apply.
 
-A verification error runs zero steps. File types, dynamic arguments, and data-dependent conditions can still fail during execution. The execution deadline is checked between operations and around tool calls. A running tool can finish after the deadline. Earlier writes remain in place after a runtime failure.
+`scope.paths` accepts up to 64 patterns of 1,024 bytes each. Verification compiles at most 16 regexes with 8,192 pattern bytes in total. The manifest can list up to 256 static paths and must fit in 128 KiB. Each expression, loop collection, and the full set of bindings must fit in 2 MiB and 131,072 retained units. Arrays and objects cost more units than scalars.
+
+Verification and execution share `limits.timeout_ms`. A verification error runs zero steps. File types, dynamic arguments, and data-dependent conditions can still fail during execution. A running tool can finish after the deadline. If a plan fails after an applied write, network call, or backend call completes, the error sets `outcome_unknown` to `true` and names the completed step IDs. Inspect their effects before retrying.
 
 Check `error.code` and `error.message`. Fix invalid JSON or fields for `invalid_json` and `invalid_argument`. Check `needs` for `capability_denied` and session permissions or paths for `denied`. Both denials exit with code 4 for an enabled CLI plan. Narrow work for `limit` or `timeout`. Check operands for `type_error` or `arithmetic`. Inspect the diagnostic for `blood_check`, `backend_error`, or an underlying tool error. If the outcome is unknown, verify external state before retrying.
 

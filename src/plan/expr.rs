@@ -1,5 +1,5 @@
 use super::ast::{Expr, Op, Selector};
-use crate::{Error, MAX_TEXT, Result, encoded_len};
+use crate::{Error, MAX_TEXT, Result, document, encoded_len};
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Instant};
@@ -7,7 +7,8 @@ use std::{collections::BTreeMap, time::Instant};
 const MAX_EXPR_OPS: usize = 4096;
 const MAX_STRING_BYTES: usize = MAX_TEXT;
 pub(super) const MAX_COLLECTION_LEN: usize = 1024;
-pub(super) const MAX_BINDING_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BINDING_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BINDING_UNITS: usize = document::MAX_UNITS;
 
 pub(super) fn regex(pattern: &str) -> Result<Regex> {
     if pattern.len() > 4096 {
@@ -56,45 +57,101 @@ fn index(v: &Value) -> Result<usize> {
         .and_then(|i| usize::try_from(i).ok())
         .ok_or_else(|| expected("nonnegative index", v))
 }
-fn append(out: &mut String, s: &str) -> Result<()> {
-    if out.len() + s.len() > MAX_STRING_BYTES {
-        return Err(Error::limit("String exceeds 128 KiB"));
-    }
-    out.push_str(s);
-    Ok(())
-}
 
 #[derive(Default)]
 pub(super) struct Bindings {
-    values: BTreeMap<String, Value>,
+    values: BTreeMap<String, (Value, usize, usize)>,
     bytes: usize,
+    units: usize,
 }
 impl Bindings {
     pub fn bind(&mut self, id: &str, v: Value) -> Result<()> {
         super::ast::check_depth(&v, 128)?;
         let size = encoded_len(&v);
-        let retained = self.bytes - self.values.get(id).map_or(0, encoded_len);
-        if retained + size > MAX_BINDING_JSON_BYTES {
+        let units = document::retained_units(&v);
+        let (old_size, old_units) = self.values.get(id).map_or((0, 0), |(_, b, u)| (*b, *u));
+        if self.bytes - old_size + size > MAX_BINDING_JSON_BYTES {
             return Err(Error::limit("Plan bindings exceed 2 MiB"));
         }
-        self.bytes = retained + size;
-        self.values.insert(id.into(), v);
+        if self.units - old_units + units > MAX_BINDING_UNITS {
+            return Err(Error::limit("Plan bindings exceed 131072 retained units"));
+        }
+        self.bytes = self.bytes - old_size + size;
+        self.units = self.units - old_units + units;
+        self.values.insert(id.into(), (v, size, units));
         Ok(())
     }
     pub fn remove(&mut self, id: &str) {
-        if let Some(v) = self.values.remove(id) {
-            self.bytes -= encoded_len(&v)
+        if let Some((_, bytes, units)) = self.values.remove(id) {
+            self.bytes -= bytes;
+            self.units -= units;
         }
     }
     pub fn get(&self, id: &str) -> &Value {
-        self.values.get(id).unwrap_or(&Value::Null)
+        self.values.get(id).map_or(&Value::Null, |(v, _, _)| v)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Budget {
+    bytes: usize,
+    units: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, bytes: usize, units: usize) -> Result<()> {
+        self.bytes += bytes;
+        self.units += units;
+        if self.bytes > MAX_BINDING_JSON_BYTES {
+            return Err(Error::limit("Expression exceeds 2 MiB"));
+        }
+        if self.units > MAX_BINDING_UNITS {
+            return Err(Error::limit("Expression exceeds 131072 retained units"));
+        }
+        Ok(())
+    }
+    pub fn charge_value(&mut self, v: &Value, separators: usize) -> Result<()> {
+        self.charge(encoded_len(v) + separators, document::retained_units(v))
+    }
+    fn copy(&mut self, v: &Value) -> Result<Value> {
+        self.charge_value(v, 0)?;
+        Ok(v.clone())
+    }
+    fn scalar(&mut self, v: Value) -> Result<Value> {
+        self.charge_value(&v, 0)?;
+        Ok(v)
+    }
+    pub fn array(&mut self, len: usize) -> Result<()> {
+        self.charge(2 + len.saturating_sub(1), document::ARRAY)
+    }
+    fn copy_array<'a>(&mut self, values: impl Iterator<Item = &'a Value>) -> Result<Value> {
+        self.array(0)?;
+        let mut out = Vec::new();
+        for v in values {
+            self.charge_value(v, usize::from(!out.is_empty()))?;
+            out.push(v.clone());
+        }
+        Ok(Value::Array(out))
+    }
+    fn string(&mut self, s: &str) -> Result<Value> {
+        self.charge(encoded_len(s), 1)?;
+        Ok(s.into())
+    }
+    fn append(&mut self, out: &mut String, s: &str) -> Result<()> {
+        if out.len() + s.len() > MAX_STRING_BYTES {
+            return Err(Error::limit("String exceeds 128 KiB"));
+        }
+        self.charge(encoded_len(s) - 2, 0)?;
+        out.push_str(s);
+        Ok(())
     }
 }
 
 pub(super) struct Eval {
     pub env: Bindings,
     pub deadline: Instant,
-    pub ops: usize,
+    ops: usize,
+    budget: Budget,
 }
 pub(super) fn check_time(deadline: Instant) -> Result<()> {
     if Instant::now() >= deadline {
@@ -106,17 +163,36 @@ pub(super) fn check_time(deadline: Instant) -> Result<()> {
     Ok(())
 }
 impl Eval {
-    pub fn condition(&mut self, e: &Expr) -> Result<bool> {
-        boolean(&self.eval(e)?)
+    pub fn new(deadline: Instant) -> Self {
+        Self {
+            env: Bindings::default(),
+            deadline,
+            ops: 0,
+            budget: Budget::default(),
+        }
     }
-    pub fn eval(&mut self, e: &Expr) -> Result<Value> {
+    pub fn condition(&mut self, e: &Expr) -> Result<bool> {
+        boolean(&self.eval_root(e)?)
+    }
+    pub fn eval_root(&mut self, e: &Expr) -> Result<Value> {
+        self.budget = Budget::default();
+        self.eval(e)
+    }
+    pub fn object_root(
+        &mut self,
+        m: &BTreeMap<String, Expr>,
+    ) -> Result<serde_json::Map<String, Value>> {
+        self.budget = Budget::default();
+        self.object(m)
+    }
+    fn eval(&mut self, e: &Expr) -> Result<Value> {
         check_time(self.deadline)?;
         self.ops += 1;
         if self.ops > MAX_EXPR_OPS {
             return Err(Error::limit("Plan exceeds 4096 expression evaluations"));
         }
         let v = match e {
-            Expr::Literal(v) => v.clone(),
+            Expr::Literal(v) => self.budget.copy(v)?,
             Expr::Ref(id, parts) => {
                 let mut v = self.env.get(id);
                 for part in parts {
@@ -125,9 +201,12 @@ impl Eval {
                         Selector::Index(i) => &v[*i],
                     };
                 }
-                v.clone()
+                self.budget.copy(v)?
             }
-            Expr::Array(a) => Value::Array(self.items(a)?),
+            Expr::Array(a) => {
+                self.budget.array(a.len())?;
+                Value::Array(self.items(a)?)
+            }
             Expr::Object(m) => Value::Object(self.object(m)?),
             Expr::Apply(op, args) => self.apply(*op, args).map_err(|e| {
                 let name = serde_json::json!(op);
@@ -144,13 +223,15 @@ impl Eval {
             _ => Ok(v),
         }
     }
-    pub fn object(&mut self, m: &BTreeMap<String, Expr>) -> Result<serde_json::Map<String, Value>> {
-        let mut size = 0;
+    fn object(&mut self, m: &BTreeMap<String, Expr>) -> Result<serde_json::Map<String, Value>> {
+        self.budget
+            .charge(2 + m.len().saturating_sub(1), document::MAP)?;
         m.iter()
             .map(|(k, e)| {
+                self.budget.charge(encoded_len(k) + 1, document::KEY)?;
                 Ok((
                     k.clone(),
-                    self.member(e, &mut size)
+                    self.eval(e)
                         .map_err(|err| super::context(err, super::excerpt(k, 80)))?,
                 ))
             })
@@ -160,16 +241,7 @@ impl Eval {
         if a.len() > MAX_COLLECTION_LEN {
             return Err(Error::limit("Collection exceeds 1024 items"));
         }
-        let mut size = 0;
-        a.iter().map(|e| self.member(e, &mut size)).collect()
-    }
-    fn member(&mut self, e: &Expr, size: &mut usize) -> Result<Value> {
-        let v = self.eval(e)?;
-        *size += encoded_len(&v);
-        if *size > MAX_BINDING_JSON_BYTES {
-            return Err(Error::limit("Expression exceeds 2 MiB"));
-        }
-        Ok(v)
+        a.iter().map(|e| self.eval(e)).collect()
     }
     fn apply(&mut self, op: Op, args: &[Expr]) -> Result<Value> {
         use Op::*;
@@ -185,16 +257,18 @@ impl Eval {
             }
             And | Or => {
                 for e in args {
-                    if self.condition(e)? == (op == Or) {
-                        return Ok((op == Or).into());
+                    if boolean(&self.eval(e)?)? == (op == Or) {
+                        return self.budget.scalar((op == Or).into());
                     }
                 }
-                return Ok((op == And).into());
+                return self.budget.scalar((op == And).into());
             }
             Concat => {
+                self.budget.charge(2, 1)?;
                 let mut s = String::new();
                 for e in args {
-                    append(&mut s, string(&self.eval(e)?)?)?
+                    let part = self.eval(e)?;
+                    self.budget.append(&mut s, string(&part)?)?
                 }
                 return Ok(s.into());
             }
@@ -203,12 +277,14 @@ impl Eval {
         let values = self.items(args)?;
         let a = &values[0];
         let b = values.get(1).unwrap_or(&Value::Null);
-        Ok(match op {
-            Get => match b {
-                Value::String(k) if k.starts_with('/') => a.pointer(k).cloned().unwrap_or_default(),
-                Value::String(k) => a[k].clone(),
-                _ => a[index(b)?].clone(),
-            },
+        let scalar = match op {
+            Get => {
+                return self.budget.copy(match b {
+                    Value::String(k) if k.starts_with('/') => a.pointer(k).unwrap_or(&Value::Null),
+                    Value::String(k) => &a[k],
+                    _ => &a[index(b)?],
+                });
+            }
             Eq | Ne => ((a == b) == (op == Eq)).into(),
             Lt | Lte | Gt | Gte => {
                 let ordering = match (a, b) {
@@ -261,25 +337,31 @@ impl Eval {
                 })?
                 .into()
             }
-            Trim => string(a)?.trim().into(),
-            Lines | NonblankLines => Value::Array(
-                string(a)?
+            Trim => return self.budget.string(string(a)?.trim()),
+            Lines | NonblankLines => {
+                self.budget.array(0)?;
+                let mut out = Vec::new();
+                for line in string(a)?
                     .lines()
                     .filter(|s| op == Lines || !s.trim().is_empty())
                     .take(MAX_COLLECTION_LEN + 1)
-                    .map(Value::from)
-                    .collect(),
-            ),
+                {
+                    self.budget.charge(usize::from(!out.is_empty()), 0)?;
+                    out.push(self.budget.string(line)?);
+                }
+                return Ok(Value::Array(out));
+            }
             Join => {
+                self.budget.charge(2, 1)?;
                 let mut out = String::new();
                 let sep = string(b)?;
                 for (i, v) in array(a)?.iter().enumerate() {
                     if i > 0 {
-                        append(&mut out, sep)?
+                        self.budget.append(&mut out, sep)?
                     }
-                    append(&mut out, string(v)?)?;
+                    self.budget.append(&mut out, string(v)?)?;
                 }
-                out.into()
+                return Ok(out.into());
             }
             Contains => string(a)?.contains(string(b)?).into(),
             StartsWith => string(a)?.starts_with(string(b)?).into(),
@@ -293,35 +375,36 @@ impl Eval {
             Count => array(a)?.len().into(),
             First | Last => {
                 let a = array(a)?;
-                if op == First { a.first() } else { a.last() }
-                    .cloned()
-                    .unwrap_or_default()
+                let item = if op == First { a.first() } else { a.last() };
+                return self.budget.copy(item.unwrap_or(&Value::Null));
             }
             Slice => {
                 let a = array(a)?;
                 let end = index(&values[2])?.min(a.len());
-                Value::Array(a[index(b)?.min(end)..end].to_vec())
+                return self.budget.copy_array(a[index(b)?.min(end)..end].iter());
             }
             Pluck | FilterEq => {
                 let k = string(b)?;
                 let a = array(a)?;
-                Value::Array(if op == Pluck {
-                    a.iter().map(|v| v[k].clone()).collect()
-                } else {
-                    a.iter()
-                        .filter(|v| v.get(k) == Some(&values[2]))
-                        .cloned()
-                        .collect()
-                })
+                if op == Pluck {
+                    return self.budget.copy_array(a.iter().map(|v| &v[k]));
+                }
+                return self
+                    .budget
+                    .copy_array(a.iter().filter(|v| v.get(k) == Some(&values[2])));
             }
             RegexExtract => {
                 let re = regex(string(b)?)?;
-                re.captures(string(a)?)
+                if let Some(m) = re
+                    .captures(string(a)?)
                     .and_then(|c| c.get(usize::from(c.len() > 1)))
-                    .map(|m| Value::from(m.as_str()))
-                    .unwrap_or_default()
+                {
+                    return self.budget.string(m.as_str());
+                }
+                Value::Null
             }
             Coalesce | And | Or | Concat => unreachable!("handled before evaluating arguments"),
-        })
+        };
+        self.budget.scalar(scalar)
     }
 }

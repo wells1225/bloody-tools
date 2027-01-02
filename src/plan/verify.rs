@@ -1,21 +1,32 @@
 use super::{ast::*, expr, hooks::PlanManifest, paths::Paths};
-use crate::{Args, Error, MAX_TEXT, Result, Workspace, catalog};
+use crate::{Args, Error, MAX_TEXT, Result, Workspace, catalog, encoded_len};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Instant,
 };
+
+const MAX_VERIFY_EXPR_NODES: usize = 4_096;
+const MAX_VERIFY_LITERAL_BYTES: usize = MAX_TEXT;
+const MAX_VERIFY_ALTERNATIVES: usize = 256;
+const MAX_VERIFY_TOTAL_ALTERNATIVES: usize = 1_024;
+const MAX_STATIC_PATHS: usize = 256;
+const MAX_VERIFY_REGEXES: usize = 16;
+const MAX_VERIFY_REGEX_BYTES: usize = 8_192;
+
+type PathSet = Arc<BTreeSet<Arc<str>>>;
 
 #[derive(Clone)]
 enum Origin {
     Control(&'static str),
     Literal(Arc<str>),
     // Keep literal alternatives so a coalesce cannot hide a static escape.
-    ConfinedPath(Arc<BTreeSet<Arc<str>>>),
+    ConfinedPath(PathSet),
     Untrusted,
     Listing,
     Grep,
-    Paths(Arc<BTreeSet<Arc<str>>>),
+    Paths(PathSet),
     Hits,
     Hit,
 }
@@ -39,97 +50,142 @@ impl Origin {
         }
     }
 }
-fn alternatives(values: impl IntoIterator<Item = Origin>) -> Option<Arc<BTreeSet<Arc<str>>>> {
-    let mut literals = BTreeSet::new();
-    for v in values {
-        match v {
-            Origin::Literal(s) => {
-                literals.insert(s);
-            }
-            Origin::ConfinedPath(paths) => literals.extend(paths.iter().cloned()),
-            _ => return None,
-        }
-    }
-    Some(Arc::new(literals))
-}
-
 type Env = BTreeMap<String, Origin>;
 
-fn origin(e: &Expr, env: &Env) -> Result<Origin> {
-    use Origin::*;
-    Ok(match e {
-        Expr::Ref(root, parts) => {
-            let start = env
-                .get(root)
-                .ok_or_else(|| Error::invalid(format!("$ref root {root:.80} is out of scope. Use an earlier binding in this block or an enclosing block")))?;
-            if let Control(kind) = start {
-                if let Some(Selector::Key(child)) = parts.first()
-                    && env.get(child).is_some_and(|o| !matches!(o, Control(_)))
+impl Verifier<'_> {
+    fn alternatives(&mut self, values: &[Origin]) -> Result<Option<PathSet>> {
+        if values
+            .iter()
+            .any(|v| !matches!(v, Origin::Literal(_) | Origin::ConfinedPath(_)))
+        {
+            return Ok(None);
+        }
+        let mut literals = BTreeSet::new();
+        let mut insert = |s: &Arc<str>| -> Result<()> {
+            if !literals.contains(s) {
+                if literals.len() >= MAX_VERIFY_ALTERNATIVES
+                    || self.alternatives >= MAX_VERIFY_TOTAL_ALTERNATIVES
                 {
+                    return Err(Error::limit(
+                        "Path alternatives exceed 256 per set or 1024 per plan",
+                    ));
+                }
+                self.alternatives += 1;
+                literals.insert(s.clone());
+            }
+            Ok(())
+        };
+        for value in values {
+            match value {
+                Origin::Literal(s) => insert(s)?,
+                Origin::ConfinedPath(paths) => paths.iter().try_for_each(&mut insert)?,
+                _ => unreachable!(),
+            }
+        }
+        Ok(Some(Arc::new(literals)))
+    }
+
+    fn charge_regex(&mut self, pattern: &str) -> Result<()> {
+        expr::check_time(self.deadline)?;
+        self.regexes += 1;
+        self.regex_bytes += pattern.len();
+        if self.regexes > MAX_VERIFY_REGEXES || self.regex_bytes > MAX_VERIFY_REGEX_BYTES {
+            return Err(Error::limit(
+                "Verification exceeds 16 regexes or 8192 pattern bytes",
+            ));
+        }
+        Ok(())
+    }
+
+    fn origin(&mut self, e: &Expr, env: &Env) -> Result<Origin> {
+        use Origin::*;
+        expr::check_time(self.deadline)?;
+        self.nodes += 1;
+        if self.nodes > MAX_VERIFY_EXPR_NODES {
+            return Err(Error::limit("Verification exceeds 4096 expression nodes"));
+        }
+        Ok(match e {
+            Expr::Ref(root, parts) => {
+                let start = env.get(root).ok_or_else(|| Error::invalid(format!(
+                    "$ref root {root:.80} is out of scope. Use an earlier binding in this block or an enclosing block"
+                )))?;
+                if let Control(kind) = start {
+                    if let Some(Selector::Key(child)) = parts.first()
+                        && env.get(child).is_some_and(|o| !matches!(o, Control(_)))
+                    {
+                        return Err(Error::invalid(format!(
+                            "Step {root:?} is a {kind} block and binds no value. Reference child step {child:?} directly, for example {child}.data"
+                        )));
+                    }
                     return Err(Error::invalid(format!(
-                        "Step {root:?} is a {kind} block and binds no value. Reference child step {child:?} directly, for example {child}.data"
+                        "Step {root:?} is a {kind} block and binds no value. Reference a call, let, for_each, or loop item binding instead"
                     )));
                 }
-                return Err(Error::invalid(format!(
-                    "Step {root:?} is a {kind} block and binds no value. Reference a call, let, for_each, or loop item binding instead"
-                )));
+                parts.iter().fold(start.clone(), Origin::select)
             }
-            parts.iter().fold(start.clone(), Origin::select)
-        }
-        Expr::Literal(Value::String(s)) => Literal(s.as_str().into()),
-        Expr::Literal(_) => Untrusted,
-        Expr::Object(m) => {
-            for v in m.values() {
-                origin(v, env)?;
-            }
-            Untrusted
-        }
-        Expr::Array(a) => {
-            let elements = a
-                .iter()
-                .map(|v| origin(v, env))
-                .collect::<Result<Vec<_>>>()?;
-            alternatives(elements).map_or(Untrusted, Paths)
-        }
-        Expr::Apply(op, args) => {
-            let values = args
-                .iter()
-                .map(|e| origin(e, env))
-                .collect::<Result<Vec<_>>>()?;
-            match op {
-                Op::First | Op::Last => values[0].index(),
-                Op::Get if matches!(&args[1], Expr::Literal(v) if v.is_u64()) => values[0].index(),
-                Op::Slice if matches!(values[0], Paths(_) | Hits) => values[0].clone(),
-                Op::FilterEq if matches!(values[0], Hits) => Hits,
-                Op::Pluck
-                    if matches!(values[0], Hits)
-                        && matches!(&values[1],Literal(s) if &**s=="path") =>
-                {
-                    Paths(Default::default())
+            Expr::Literal(Value::String(s)) => Literal(s.as_str().into()),
+            Expr::Literal(_) => Untrusted,
+            Expr::Object(m) => {
+                for v in m.values() {
+                    self.origin(v, env)?;
                 }
-                Op::Coalesce => alternatives(values).map_or(Untrusted, ConfinedPath),
-                Op::Concat if values.iter().all(|v| matches!(v, Literal(_))) => {
-                    let mut out = String::new();
-                    for v in values {
-                        if let Literal(s) = v {
-                            if out.len() + s.len() > MAX_TEXT {
-                                return Err(Error::limit("Literal exceeds 128 KiB"));
+                Untrusted
+            }
+            Expr::Array(a) => {
+                if a.len() > expr::MAX_COLLECTION_LEN {
+                    return Err(Error::limit("Collection exceeds 1024 items"));
+                }
+                let elements = a
+                    .iter()
+                    .map(|v| self.origin(v, env))
+                    .collect::<Result<Vec<_>>>()?;
+                self.alternatives(&elements)?.map_or(Untrusted, Paths)
+            }
+            Expr::Apply(op, args) => {
+                let values = args
+                    .iter()
+                    .map(|e| self.origin(e, env))
+                    .collect::<Result<Vec<_>>>()?;
+                match op {
+                    Op::First | Op::Last => values[0].index(),
+                    Op::Get if matches!(&args[1], Expr::Literal(v) if v.is_u64()) => {
+                        values[0].index()
+                    }
+                    Op::Slice if matches!(values[0], Paths(_) | Hits) => values[0].clone(),
+                    Op::FilterEq if matches!(values[0], Hits) => Hits,
+                    Op::Pluck
+                        if matches!(values[0], Hits)
+                            && matches!(&values[1],Literal(s) if &**s=="path") =>
+                    {
+                        Paths(Default::default())
+                    }
+                    Op::Coalesce => self.alternatives(&values)?.map_or(Untrusted, ConfinedPath),
+                    Op::Concat if values.iter().all(|v| matches!(v, Literal(_))) => {
+                        let mut out = String::new();
+                        for v in values {
+                            if let Literal(s) = v {
+                                self.literal_bytes += s.len();
+                                if self.literal_bytes > MAX_VERIFY_LITERAL_BYTES {
+                                    return Err(Error::limit("Folded literals exceed 128 KiB"));
+                                }
+                                out.push_str(&s)
                             }
-                            out.push_str(&s)
                         }
+                        Literal(out.into())
                     }
-                    Literal(out.into())
-                }
-                Op::RegexExtract => {
-                    if let Literal(pattern) = &values[1] {
-                        expr::regex(pattern).map_err(|e| super::context(e, "$regex_extract"))?;
+                    Op::RegexExtract => {
+                        if let Literal(pattern) = &values[1] {
+                            self.charge_regex(pattern)?;
+                            expr::regex(pattern)
+                                .map_err(|e| super::context(e, "$regex_extract"))?;
+                        }
+                        Untrusted
                     }
-                    Untrusted
+                    _ => Untrusted,
                 }
-                _ => Untrusted,
             }
-        }
-    })
+        })
+    }
 }
 
 fn validate_fields(tool: &str, a: &Args) -> Result<()> {
@@ -192,12 +248,23 @@ fn validate_fields(tool: &str, a: &Args) -> Result<()> {
 struct Verifier<'a> {
     ws: &'a Workspace,
     paths: &'a Paths,
+    deadline: Instant,
+    nodes: usize,
+    literal_bytes: usize,
+    alternatives: usize,
+    regexes: usize,
+    regex_bytes: usize,
     ids: BTreeSet<String>,
     count: usize,
     manifest: PlanManifest,
 }
 
-pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanManifest> {
+pub(super) fn verify(
+    ws: &Workspace,
+    p: &Plan,
+    paths: &Paths,
+    deadline: Instant,
+) -> Result<PlanManifest> {
     if p.version != 1 {
         return Err(Error::invalid(format!(
             "Unsupported plan.version {}. Use version 1",
@@ -216,6 +283,12 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
     let mut verifier = Verifier {
         ws,
         paths,
+        deadline,
+        nodes: 0,
+        literal_bytes: 0,
+        alternatives: 0,
+        regexes: 0,
+        regex_bytes: 0,
         ids: BTreeSet::new(),
         count: 0,
         manifest: PlanManifest {
@@ -232,7 +305,9 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
         )));
     }
     verifier.manifest.worst_case_calls = calls;
-    origin(&p.output, &env).map_err(|e| super::context(e, "plan.output"))?;
+    verifier
+        .origin(&p.output, &env)
+        .map_err(|e| super::context(e, "plan.output"))?;
     for effect in &p.needs {
         let enabled = match effect {
             Effect::Backend(alias) => ws.backends.has_server(alias),
@@ -256,6 +331,10 @@ pub(super) fn verify(ws: &Workspace, p: &Plan, paths: &Paths) -> Result<PlanMani
             )));
         }
     }
+    if encoded_len(&verifier.manifest) > MAX_TEXT {
+        return Err(Error::limit("Plan manifest exceeds 128 KiB"));
+    }
+    expr::check_time(deadline)?;
     Ok(verifier.manifest)
 }
 
@@ -289,6 +368,7 @@ impl Verifier<'_> {
     ) -> Result<usize> {
         let mut calls = 0usize;
         for step in steps {
+            expr::check_time(self.deadline)?;
             self.count += 1;
             if self.count > 64 || depth > 4 {
                 return Err(Error::limit(format!(
@@ -319,13 +399,13 @@ impl Verifier<'_> {
     ) -> Result<(usize, Origin)> {
         Ok(match step {
             Step::Call { id, tool, args } => (1, self.call(id, tool, args, env, parallel)?),
-            Step::Let { expr, .. } => (0, origin(expr, env)?),
+            Step::Let { expr, .. } => (0, self.origin(expr, env)?),
             Step::ExitIf { cond, output, .. } => {
                 if parallel {
                     return Err(Error::invalid("exit_if would stop sibling steps"));
                 }
-                origin(cond, env)?;
-                origin(output, env)?;
+                self.origin(cond, env)?;
+                self.origin(output, env)?;
                 (0, Origin::Control("exit_if"))
             }
             Step::If {
@@ -334,7 +414,7 @@ impl Verifier<'_> {
                 otherwise,
                 ..
             } => {
-                origin(cond, env)?;
+                self.origin(cond, env)?;
                 let mut other = env.clone();
                 let a = self.block(then, env, depth + 1, parallel)?;
                 let b = self.block(otherwise, &mut other, depth + 1, parallel)?;
@@ -357,10 +437,10 @@ impl Verifier<'_> {
                 }
                 self.claim(item)?;
                 let mut local = env.clone();
-                local.insert(item.clone(), origin(over, env)?.index());
+                local.insert(item.clone(), self.origin(over, env)?.index());
                 let body = self.block(steps, &mut local, depth + 1, parallel)?;
                 for e in collect.iter().chain(break_if) {
-                    origin(e, &local)?;
+                    self.origin(e, &local)?;
                 }
                 (body.saturating_mul(*max_iters), Origin::Untrusted)
             }
@@ -439,7 +519,8 @@ impl Verifier<'_> {
         for (k, e) in args {
             origins.insert(
                 k.as_str(),
-                origin(e, env).map_err(|err| super::context(err, format!("args.{k:.80}")))?,
+                self.origin(e, env)
+                    .map_err(|err| super::context(err, format!("args.{k:.80}")))?,
             );
         }
         let Some(t) = native else {
@@ -464,6 +545,12 @@ impl Verifier<'_> {
         match name {
             "read" => crate::files::validate_read(&fields, false)?,
             "find" | "ls" | "du" | "grep" | "fuzzy" => {
+                if name == "grep"
+                    && (fields.flag("regex") || fields.flag("ignore_case"))
+                    && let Some(pattern) = fields.get("pattern")
+                {
+                    self.charge_regex(pattern)?;
+                }
                 crate::search::validate_search(self.ws, &fields)?
             }
             _ => {}
@@ -485,7 +572,11 @@ impl Verifier<'_> {
                     .paths
                     .check(name, path, deep)
                     .map_err(|e| super::context(e, format!("args.{key}")))?;
-                self.manifest.static_paths.insert(path);
+                let paths = &mut self.manifest.static_paths;
+                if paths.len() >= MAX_STATIC_PATHS && !paths.contains(&path) {
+                    return Err(Error::limit("Plan exceeds 256 static paths"));
+                }
+                paths.insert(path);
                 Ok(())
             };
             match origins.get(key) {
