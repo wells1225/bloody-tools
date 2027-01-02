@@ -1341,3 +1341,30 @@ fn deadline_includes_hooks_and_parallel_errors_name_the_failed_step() {
         "timeout"
     );
 }
+
+#[test]
+fn scope_paths_caps_pattern_count_and_size() {
+    let f = Fixture::new();
+    let cfg = PlanConfig::new(f.0.path(), None).unwrap();
+
+    let mut too_many = plan(json!([]), Value::Null);
+    too_many["scope"] =
+        json!({"paths": (0..65).map(|i| format!("src/file_{i}.rs")).collect::<Vec<_>>()});
+    let err = parse_and_verify(&cfg, too_many.to_string().as_bytes())
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "limit");
+    assert!(err.message.contains("patterns"), "{err:?}");
+
+    let mut too_long = plan(json!([]), Value::Null);
+    too_long["scope"] = json!({"paths": ["a".repeat(1025)]});
+    let err = parse_and_verify(&cfg, too_long.to_string().as_bytes())
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "limit");
+    assert!(err.message.contains("pattern"), "{err:?}");
+
+    let mut boundary = plan(json!([]), Value::Null);
+    boundary["scope"] = json!({"paths": ["a".repeat(1024)]});
+    assert!(parse_and_verify(&cfg, boundary.to_string().as_bytes()).is_ok());
+}

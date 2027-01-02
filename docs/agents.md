@@ -58,7 +58,7 @@ Set permissions in the launch arguments. An individual request cannot change the
 | Startup option | Added native MCP tools | Scope |
 | --- | --- | --- |
 | `--allow-plans` | `bloody_tools_plan` | [Verified tool plans](plans.md) with the session's existing capabilities |
-| `--plan-blood-check FILE` | `bloody_tools_plan` | Requires `--allow-plans`. Check each plan's declared effects with a trusted Blood compiler before execution. |
+| `--plan-blood-check FILE` | None (uses `bloody_tools_plan` from `--allow-plans`) | Requires `--allow-plans`. Check each plan's declared effects with a trusted Blood compiler before execution. |
 | `--allow-git` | `bloody_tools_git` | Git status, log, and diff in a trusted checkout |
 | `--allow-system` | `bloody_tools_health`, plus `bloody_tools_top` on Linux and Windows | CPU count and disk space. Linux and Windows also report memory and process names. |
 | `--allow-write` | `bloody_tools_edit`, `bloody_tools_write` | File previews and applied changes inside the workspace |

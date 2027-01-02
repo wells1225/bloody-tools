@@ -60,6 +60,9 @@ fn fold(s: &str) -> String {
         s.into()
     }
 }
+const MAX_PATH_PATTERNS: usize = 64;
+const MAX_PATH_PATTERN_BYTES: usize = 1024;
+
 impl Paths {
     pub fn compile(patterns: Option<&[String]>) -> Result<Self> {
         let mut allowed = GlobSetBuilder::new();
@@ -71,7 +74,19 @@ impl Paths {
         if patterns == Some(&[]) {
             return Err(Error::invalid("scope.paths cannot be empty"));
         }
+        if let Some(list) = patterns
+            && list.len() > MAX_PATH_PATTERNS
+        {
+            return Err(Error::limit(format!(
+                "scope.paths accepts at most {MAX_PATH_PATTERNS} patterns"
+            )));
+        }
         for p in patterns.unwrap_or_default() {
+            if p.len() > MAX_PATH_PATTERN_BYTES {
+                return Err(Error::limit(format!(
+                    "scope.paths pattern exceeds {MAX_PATH_PATTERN_BYTES} bytes"
+                )));
+            }
             let p = normalize(p)?;
             all |= p == "**";
             allowed.add(glob(&p)?);

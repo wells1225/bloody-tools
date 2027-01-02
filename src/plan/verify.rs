@@ -407,7 +407,7 @@ impl Verifier<'_> {
         };
         let effect = match native {
             Some(t) => Effect::from(t.access),
-            None => Effect::Backend(name.split_once("__").unwrap().0.into()),
+            None => Effect::Backend(name.split_once("__").map_or(name, |p| p.0).into()),
         };
         if !self.manifest.declared_needs.contains(&effect) {
             return Err(Error::new(
