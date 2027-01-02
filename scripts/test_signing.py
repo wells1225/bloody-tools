@@ -43,6 +43,7 @@ class SigningTests(unittest.TestCase):
         make_public_dir(self.public, (WINDOWS, MAC))
         root.mkdir()
         (root / "README.md").write_bytes(b"# Bloody Tools\n\nEarlier downloads were unsigned.\n")
+        (root / "CHANGELOG.md").write_bytes(b"## 0.8.0\r\n\r\nUpgrade notes.\r\n")
         (root / "docs").mkdir()
         for name in ("apple-silicon.md", "browser.md"):
             (root / "docs" / name).write_bytes(b"Original release notes.\n")
@@ -392,6 +393,7 @@ class SigningTests(unittest.TestCase):
         archive = pkg.read_archive(next(dest.glob("*.zip")))
         self.assertEqual(archive["bloody-tools.exe"], b"bloody-tools")
         self.assertEqual(archive["README.md"], (pkg.ROOT / "README.md").read_bytes())
+        self.assertEqual(archive["CHANGELOG.md"], (pkg.ROOT / "CHANGELOG.md").read_bytes())
         self.assertEqual(archive["blood/bfzf.exe"], b"bfzf")
         self.assertEqual((dest / "install.ps1").read_text(encoding="utf-8"),
                          (pkg.ROOT / "install.ps1").read_text(encoding="utf-8"))
@@ -406,6 +408,7 @@ class SigningTests(unittest.TestCase):
         for name, digest in sums.items():
             self.assertEqual(pkg.digest(self.out / name), digest)
         files = pkg.read_archive(self.out / archive)
+        self.assertEqual(files["CHANGELOG.md"], (pkg.ROOT / "CHANGELOG.md").read_bytes())
         self.assertEqual(files["bloody-tools.exe" if win else "bloody-tools"], b"bloody-tools-signed")
         expected = set()
         for tool in PROGRAMS - {"bloody-tools"}:

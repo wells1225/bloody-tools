@@ -2,7 +2,7 @@
 install_bloody_tools() {
     set -eu
     umask 077
-    version=0.7.0
+    version=0.8.0
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) system=linux-x86_64 ;;
         Darwin-arm64)
@@ -79,6 +79,15 @@ install_bloody_tools() {
         echo "Bloody Tools $version is already installed."
     fi
     printf 'Bloody Tools does not add itself to PATH. To run it in a terminal, use: "%s/bloody-tools"\n' "$dest"
+
+    if ! upgrade=$("$dest/bloody-tools" switch --upgrade); then
+        echo 'Bloody Tools is installed. Resolve the upgrade issue and rerun the installer.'
+        exit 1
+    fi
+    if [ -n "$upgrade" ]; then
+        printf '%s\n' "$upgrade"
+        return 0
+    fi
 
     if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
         "$dest/bloody-tools" setup </dev/tty && return 0

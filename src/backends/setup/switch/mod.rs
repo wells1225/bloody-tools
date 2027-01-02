@@ -6,6 +6,7 @@ mod journal;
 mod json_text;
 mod places;
 mod toml_text;
+mod upgrade;
 
 use super::{choose, clean, output};
 use crate::{Error, Result, backends::hidden::Hidden};
@@ -19,6 +20,9 @@ use std::{
 
 const GUIDE: &str = "bloody-tools switch [--keep NAME] [--only claude|codex] [--out DIR] [--yes] [--json]
 bloody-tools switch --undo [--out DIR]
+bloody-tools switch --upgrade
+
+--upgrade copies 0.7.0 data and updates matching client entries with a private backup.
 
 Show which tool servers can move into Bloody Tools and which stay, ask once, then move them.
 With no terminal and no --yes, Bloody Tools shows the plan and changes nothing.
@@ -331,6 +335,9 @@ fn undo_command(out: Option<&Path>) -> Result<String> {
 }
 
 pub(crate) fn run(words: &[String], root: &Path, json: bool, w: &mut impl Write) -> Result<u8> {
+    if words == ["--upgrade"] && !json {
+        return upgrade::run(root, w);
+    }
     let opts = Options::parse(words)?;
     let out = output::destination(opts.out.clone(), root)?;
     if opts.undo {
