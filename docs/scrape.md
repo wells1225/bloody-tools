@@ -10,7 +10,7 @@ Bloody Tools runs one isolated `fcb` process per request with `--public-only` an
 
 | System | Download | Verification |
 | --- | --- | --- |
-| Windows x64 | [Optional Windows ZIP](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/firecrawl-blood-0.5.0-windows-x64.zip) | [Check the GitHub release attestation](downloads.md#verify-a-download) before extraction. |
+| Windows x64 | [Optional Windows ZIP](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/firecrawl-blood-0.5.0-windows-x64.zip) | [Check the GitHub release attestation](downloads.md#verify-a-download) before extraction. |
 | Apple Silicon | [Upstream Mac program](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-macos-arm64) | Compare with [Firecrawl's checksums](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/SHA256SUMS). |
 | Linux x86-64 | [Upstream Linux program](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-x86_64) | Compare with [Firecrawl's checksums](https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/SHA256SUMS). |
 

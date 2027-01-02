@@ -90,7 +90,7 @@ pub(super) struct Shape {
     url: bool,
     transport_bad: bool,
     enabled_off: bool,
-    malformed: bool,
+    pub(super) malformed: bool,
 }
 
 impl Shape {

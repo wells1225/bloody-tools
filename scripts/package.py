@@ -79,12 +79,12 @@ def parse_checksums(path):
 def upstream(folder, suffix, ext):
     sums = parse_checksums(folder / "SHA256SUMS")
     files = {"THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_bytes()}
-    for name in ("bloody-tools-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
+    for name in ("brisk-0.4.0", "blood-data-0.3.0", BROWSER_RELEASE):
         path = folder / f"{name}-{suffix}"
         if sums.get(path.name) != digest(path):
             raise ValueError(f"Missing, repeated or incorrect checksum for {path.name}")
         for entry, data in read_archive(path).items():
-            if name == "bloody-tools-0.4.0":
+            if name == "brisk-0.4.0":
                 if not entry.startswith("licenses/"):
                     continue
                 dest = entry
@@ -304,7 +304,7 @@ def assemble(args, out):
             continue
         binary = ROOT / "target" / TARGETS[system] / "release" / ("bloody-tools" + ext)
         files[binary.name] = binary.read_bytes()
-        for pattern in ("LICENSE", "README.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
+        for pattern in ("LICENSE", "README.md", "CHANGELOG.md", "docs/**/*", "examples/*.json*", "examples/*.csv",
                         "examples/*.toml", "examples/*.yaml", "examples/*.md", "examples/switches.rs"):
             for path in ROOT.glob(pattern):
                 if path.is_file():

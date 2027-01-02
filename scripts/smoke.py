@@ -128,6 +128,70 @@ def commands(output):
     return result
 
 
+def upgrade(line, shell, work, env, exe):
+    home = Path(env["HOME"])
+    old = home / ("Brisk" if WINDOWS else "brisk")
+    new = home / ("Bloody Tools" if WINDOWS else "bloody-tools")
+    legacy = home / ("Brisk" if WINDOWS else ".local/share/brisk") / "0.7.0"
+    old.mkdir(exist_ok=True)
+    memory = home / "brisk-memory/memory.jsonl"
+    memory.parent.mkdir()
+    memory.write_bytes(b'{"type":"entity","name":"Ada","entityType":"person","observations":[]}\n')
+    catalog = old / "catalog-1.json"
+    manifest = old / "manifest-1.json"
+    calls = {
+        "memory": ("read_graph", {}),
+        "thinking": ("sequentialthinking", {"thought": "test", "nextThoughtNeeded": False,
+                                            "thoughtNumber": 1, "totalThoughts": 1}),
+        "time": ("get_current_time", {"timezone": "UTC"}),
+    }
+    servers = {}
+    for name, (tool, _) in calls.items():
+        program = "bloody-tools-" + name
+        servers[name] = {"server_name": program, "command": str(exe.parent / "blood" / (program + exe.suffix)),
+                         "allow": [tool], "args": ["--file", str(memory)] if name == "memory" else []}
+    manifest.write_text(json.dumps({"version": 1, "servers": servers}), encoding="utf-8")
+    run([exe, "index", manifest, catalog], work, env)
+    for path in (manifest, catalog):
+        data = json.loads(path.read_bytes())
+        for name, server in data["servers"].items():
+            server["server_name"] = "brisk-" + name
+            server["command"] = str(legacy / "blood" / ("brisk-" + name + exe.suffix))
+        path.write_text(json.dumps(data), encoding="utf-8")
+    claude = home / "upgrade-claude/.claude.json"
+    codex = home / "upgrade-codex/config.toml"
+    claude.parent.mkdir()
+    codex.parent.mkdir()
+    settings = json.dumps({"mcpServers": {"brisk": {
+        "command": str(legacy / ("brisk" + exe.suffix)), "args": ["--catalog", str(catalog), "mcp"]}}})
+    config = "[mcp_servers.brisk]\ncommand='brisk'\nargs=['mcp']\n"
+    claude.write_bytes(settings.encode())
+    codex.write_bytes(config.encode())
+    env = dict(env, CLAUDE_CONFIG_DIR=str(claude.parent), CODEX_HOME=str(codex.parent))
+    result = run([*shell, line], work, env)
+    assert not result.stderr and "switch --undo" in result.stdout, result
+    assert "brisk" not in result.stdout.lower(), result
+    entry = json.loads(claude.read_bytes())["mcpServers"]["bloody-tools"]
+    assert Path(entry["command"]) == exe and Path(entry["args"][1]) == new / catalog.name
+    assert Path(tomllib.loads(codex.read_text())["mcp_servers"]["bloody-tools"]["command"]) == exe
+    for path in (manifest, catalog):
+        migrated = json.loads((new / path.name).read_bytes())["servers"]
+        for name, original in servers.items():
+            assert migrated[name]["server_name"] == original["server_name"]
+            assert Path(migrated[name]["command"]) == Path(original["command"])
+    notes = migrated["memory"]
+    assert Path(notes["command"]) == exe.parent / "blood" / ("bloody-tools-memory" + exe.suffix)
+    assert Path(notes["args"][1]) == home / "bloody-tools-memory/memory.jsonl"
+    assert Path(notes["args"][1]).read_bytes() == memory.read_bytes()
+    for name, (tool, args) in calls.items():
+        output = run([exe, "--catalog", new / catalog.name, "--json", name + "__" + tool,
+                      json.dumps(args)], work, env).stdout
+        assert json.loads(output)["ok"] and (name != "memory" or "Ada" in output)
+    run([exe, "switch", "--undo"], work, env)
+    assert claude.read_bytes() == settings.encode() and codex.read_bytes() == config.encode()
+    print("OK  previous client entries, live Memory, Thinking, Time and exact undo")
+
+
 def install(archive, shell, work, env):
     home = Path(env["HOME"])
     exe = home / (f"Bloody Tools/{VERSION}/bloody-tools.exe" if WINDOWS else f".local/share/bloody-tools/{VERSION}/bloody-tools")
@@ -163,6 +227,7 @@ def install(archive, shell, work, env):
         assert sum(f"Installed Bloody Tools {VERSION}" in r.stdout for r in results) == 1, results
         output = next(r.stdout for r in results if "Installed Bloody Tools" in r.stdout)
         print(output, flush=True)
+        assert "brisk" not in (output + str(exe)).lower()
         expected = commands(output)
         for result in results:
             assert not result.stderr and commands(result.stdout) == expected, result
@@ -189,14 +254,14 @@ def install(archive, shell, work, env):
         original = home / exe.name
         exe.rename(original)
         shutil.copy(exe.parent / "blood" / ("bcsv" + exe.suffix), exe)
-        failure = run([*shell, line], work, env).stdout
-        assert "Bloody Tools is installed" in failure, failure
+        failure = run([*shell, line], work, env, expected=0 if WINDOWS else 1).stdout
+        assert "Bloody Tools is installed" in failure and "rerun the installer" in failure, failure
         original.replace(exe)
-        retry = failure.splitlines()[-1]
-        assert commands(run([*shell, retry], work, env).stdout) == expected
+        assert commands(run([*shell, line], work, env).stdout) == expected
+        upgrade(line, shell, work, env, exe)
         assert list(previous.iterdir()) == [previous / exe.name]
         assert (previous / exe.name).read_bytes() == b"previous release"
-        print("OK  404, checksum, concurrent install, rerun, incomplete folder, setup retry and previous release")
+        print("OK  404, checksum, concurrent install, rerun, incomplete folder, installer retry and previous release")
     return exe, expected
 
 

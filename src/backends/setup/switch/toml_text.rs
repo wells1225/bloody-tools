@@ -277,10 +277,16 @@ fn edit_blocks(
     puts: Vec<(String, Table)>,
 ) -> Res<String> {
     let eol = eol(text);
+    let renamed = match (edit.remove.as_slice(), puts.as_slice()) {
+        (["brisk"], [(name, _)]) if name == "bloody-tools" => Some("brisk"),
+        _ => None,
+    };
     let mut cuts: Vec<Span> = Vec::new();
     let mut ops: Vec<(Span, String)> = Vec::new();
     for s in servers {
-        if edit.remove.iter().any(|name| *name == s.name) {
+        if edit.remove.iter().any(|name| *name == s.name)
+            && !(renamed == Some(&s.name) && !s.blocks.is_empty())
+        {
             cuts.extend(s.blocks.iter().map(|b| b.range.clone()));
             cuts.extend(s.key_lines.iter().cloned());
         }
@@ -293,7 +299,9 @@ fn edit_blocks(
         let existing = if removed {
             None
         } else {
-            servers.iter().find(|s| s.name == name)
+            servers
+                .iter()
+                .find(|s| s.name == name || (renamed == Some(&s.name) && !s.blocks.is_empty()))
         };
         match existing {
             Some(s) if !s.blocks.is_empty() => {

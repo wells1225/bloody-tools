@@ -37,7 +37,7 @@ def make_public_dir(public: Path, systems: tuple[str, ...]) -> None:
     for system in systems:
         ext = ".exe" if system == "windows-x64" else ""
         suffix = system + (".zip" if ext else ".tar.gz")
-        a1 = public / f"bloody-tools-0.4.0-{suffix}"
+        a1 = public / f"brisk-0.4.0-{suffix}"
         sums.append(
             f"{make_archive(a1, {'THIRD-PARTY.txt': b'tp', 'licenses/rust-std.html.gz': b'gz'})}  {a1.name}\n"
         )
