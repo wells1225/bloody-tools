@@ -2,27 +2,29 @@
 
 **Blood inside. Rust outside.**
 
+Brisk is now Bloody Tools. Run the [installer](#in-a-terminal) to upgrade an existing installation. See the [upgrade notes](CHANGELOG.md#080) for backup and recovery instructions.
+
 AI coding agents keep every connected tool server running. Bloody Tools opens a server when your agent needs it and closes it when idle. You also get fast tools for finding files, searching text, and working with data.
 
 [On Windows 11 with two example `npx` servers](docs/performance.md#two-servers-launched-with-npx), median private memory one minute after listing tools was 259.6 MiB for the direct connections and 2.04 MiB for Bloody Tools and its console host.
 
 ## Downloads
 
-[Bloody Tools 0.7.0](https://github.com/wells1225/bloody-tools/releases/tag/v0.7.0) is the latest release. Each archive includes Bloody Tools, the Blood data tools, and Blood Browser.
+[Bloody Tools 0.8.0](https://github.com/wells1225/bloody-tools/releases/tag/v0.8.0) is the latest release. Each archive includes Bloody Tools, the Blood data tools, and Blood Browser.
 
 | System | Portable archive | Installer |
 | --- | --- | --- |
-| Windows x64 | [Download ZIP](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/bloody-tools-0.7.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/install.ps1) |
-| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/bloody-tools-0.7.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/install.sh) |
-| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/bloody-tools-0.7.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/install.sh) |
+| Windows x64 | [Download ZIP](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/bloody-tools-0.8.0-windows-x64.zip) | [install.ps1](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/install.ps1) |
+| Apple Silicon, macOS 15 or later | [Download tar.gz](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/bloody-tools-0.8.0-macos-arm64.tar.gz) | [install.sh](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/install.sh) |
+| Linux x86-64 | [Download tar.gz](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/bloody-tools-0.8.0-linux-x86_64.tar.gz) | [install.sh](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/install.sh) |
 
-[SHA256SUMS](https://github.com/wells1225/bloody-tools/releases/download/v0.7.0/SHA256SUMS) · [0.7.0 source ZIP](https://github.com/wells1225/bloody-tools/archive/refs/tags/v0.7.0.zip) · [All downloads and older versions](docs/downloads.md)
+[SHA256SUMS](https://github.com/wells1225/bloody-tools/releases/download/v0.8.0/SHA256SUMS) · [0.8.0 source ZIP](https://github.com/wells1225/bloody-tools/archive/refs/tags/v0.8.0.zip) · [All downloads and older versions](docs/downloads.md)
 
 GitHub signs a [release attestation](docs/downloads.md#verify-a-download) that covers the archives, installers, and checksums. The Mac programs have Apple Developer ID signatures and notarization. Windows may show an unknown publisher because the programs and PowerShell installer lack Authenticode signatures.
 
-New in 0.7.0, [`bloody-tools scrape`](docs/scrape.md) reads one public page, PDF, or Word document with a separate copy of Firecrawl Blood. It returns Markdown, links, and metadata. Scraping stays off until you supply `--firecrawl` and the executable's absolute path. Bloody Tools disables cloud fallback. [Get Firecrawl for Windows, Mac, or Linux](docs/scrape.md#get-firecrawl-blood).
+[`bloody-tools scrape`](docs/scrape.md) reads one public page, PDF, or Word document with a separate copy of Firecrawl Blood. It returns Markdown, links, and metadata. Scraping stays off until you supply `--firecrawl` and the executable's absolute path. Bloody Tools disables cloud fallback. [Get Firecrawl for Windows, Mac, or Linux](docs/scrape.md#get-firecrawl-blood).
 
-The download includes [Memory](docs/memory.md), [Thinking](docs/thinking.md), and [Time](docs/time.md). Memory reuses unchanged notes across requests. [Indexed Recall](https://github.com/wells1225/bloody-tools/tree/v0.7.0/tools/recall) is a separate, optional source build.
+The download includes [Memory](docs/memory.md), [Thinking](docs/thinking.md), and [Time](docs/time.md). Memory reuses unchanged notes across requests. [Indexed Recall](https://github.com/wells1225/bloody-tools/tree/v0.8.0/tools/recall) is a separate, optional source build.
 
 ## Install
 
@@ -89,9 +91,9 @@ Run these commands from the unpacked archive. In PowerShell, use `.\bloody-tools
 ./bloody-tools health
 ```
 
-The release prints `bloody-tools 0.7.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
+The release prints `bloody-tools 0.8.0`. The CSV has three rows and two columns. The search finds line 2 and the JSONL query prints `queue timeout`. The last command reports CPU count and disk space. Linux and Windows also report host memory.
 
-Try the data tools included in 0.7.0.
+Try the data tools included in 0.8.0.
 
 ```sh
 ./bloody-tools csv examples/latency.csv filter --column ms --op '>' --value 15
