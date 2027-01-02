@@ -676,7 +676,7 @@ impl Recorder {
         }
         let mut next = self.meta.clone();
         let save_head = at_tip && from != to;
-        if save_head || force {
+        let checkpoint = if save_head || force {
             let filename = if save_head {
                 format!("{}-head.json", from.branch)
             } else {
@@ -689,15 +689,14 @@ impl Recorder {
                 through: from.applied_through_seq,
                 files: snapshot,
             };
-            self.atomic(
-                &self.dir.join("checkpoints").join(&filename),
-                &encode(&checkpoint)?,
-                0,
-            )?;
+            let path = self.dir.join("checkpoints").join(&filename);
             if save_head {
                 next.branches.get_mut(&from.branch).unwrap().head_checkpoint = Some(filename);
             }
-        }
+            Some((path, encode(&checkpoint)?))
+        } else {
+            None
+        };
         next.materialized = to;
         let created_branch = if let Restore::Retry(name) = mode {
             next.fork(name.clone());
@@ -716,10 +715,26 @@ impl Recorder {
             created_branch,
             changes,
         };
+        let pending_bytes = encode(&pending)?;
         let meta_bytes = encode(&next)?;
         let meta_path = self.dir.join("store.json");
         let growth = (meta_bytes.len() as u64).saturating_sub(length(&meta_path)?);
-        self.atomic(&self.dir.join("pending.json"), &encode(&pending)?, growth)?;
+        // The journal stays on disk until the new metadata is committed.
+        let mut peak = self.tracked_store_bytes;
+        if let Some((path, bytes)) = &checkpoint {
+            peak = peak
+                .checked_sub(length(path)?)
+                .and_then(|n| n.checked_add(bytes.len() as u64))
+                .ok_or_else(|| incomplete("Inconsistent recording store size"))?;
+        }
+        let peak = peak
+            .saturating_add(pending_bytes.len() as u64)
+            .saturating_add(growth);
+        self.check_size(peak, 0)?;
+        if let Some((path, bytes)) = checkpoint {
+            self.atomic(&path, &bytes, 0)?;
+        }
+        self.atomic(&self.dir.join("pending.json"), &pending_bytes, growth)?;
         let mut applied = 0;
         let mut created = false;
         let fork = pending
@@ -919,7 +934,7 @@ impl Recorder {
         self.begin()?;
         ws.recorder = Some(Box::new(self.into()));
         let recorder = ws.recorder.as_ref().unwrap();
-        for (i, c) in calls.iter().enumerate() {
+        let replay = calls.iter().enumerate().try_for_each(|(i, c)| {
             let mut args = if i == 0 {
                 first.take()
             } else {
@@ -975,15 +990,19 @@ impl Recorder {
             match response {
                 Err(mut e) => {
                     e.message = format!("Replay diverged at seq {}: {}", c.seq, e.message);
-                    return Err(e);
+                    Err(e)
                 }
                 Ok(v) if v["isError"] == true || v["ok"] == false => {
-                    return Err(conflict(format!("Recorded failure at seq {}", c.seq)));
+                    Err(conflict(format!("Recorded failure at seq {}", c.seq)))
                 }
-                _ => (),
+                _ => Ok(()),
             }
-        }
-        let recorder = recorder.borrow();
+        });
+        let mut recorder = ws.recorder.take().unwrap().into_inner();
+        // Persist partial progress too, preserving the original divergence error.
+        let saved = recorder.save();
+        replay?;
+        saved?;
         Ok(json!({"branch":name,"materialized":recorder.meta.materialized,"replayed":calls.len()}))
     }
 }

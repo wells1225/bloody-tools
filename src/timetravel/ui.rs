@@ -12,9 +12,8 @@ pub(super) fn export(ws: &Workspace, dir: &Path, flags: &[String]) -> Result<Val
     let inside = backends::path_in_root(&dir, &out)?;
     let mode = if inside { Mode::Maintain } else { Mode::Read };
     let mut store = Recorder::open(ws, &dir, mode, None)?;
-    if !flags.is_empty()
-        && (backends::path_in_root(&ws.root, &out)?
-            || backends::path_in_root(&store.meta.workspace_root, &out)?)
+    if backends::path_in_root(&store.meta.workspace_root, &out)?
+        || (!inside && backends::path_in_root(&ws.root, &out)?)
     {
         return Err(Error::denied(
             "Timeline output must be outside the workspace",

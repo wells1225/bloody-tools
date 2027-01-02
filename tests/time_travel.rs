@@ -164,6 +164,86 @@ fn retry_rebinds_unique_edit_and_clips_each_ancestor() {
 }
 
 #[test]
+fn retry_persists_the_tip_and_releases_the_lock_before_reporting() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    for (edit, success, tip) in [("new=two", true, 5), ("new=fork", false, 4)] {
+        let f = fixture();
+        record(&f);
+        let mut child = Command::new(support::bin())
+            .current_dir(f.0.path())
+            .args([
+                "--json",
+                "--root",
+                "work",
+                "--allow-write",
+                "replay",
+                "retry",
+                "store",
+                "3",
+                "--set",
+                edit,
+                "--replay-downstream",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let dir = f.0.path().join("store");
+        let lock = fs::File::open(dir.join("store.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let meta: Value =
+            serde_json::from_slice(&fs::read(dir.join("store.json")).unwrap()).unwrap();
+        let status = child.wait().unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(status.success(), success, "{reply}");
+        if !success {
+            assert_eq!(reply["error"]["code"], "conflict");
+        }
+        assert_eq!(meta["branches"]["b1"]["tip_seq"], tip);
+        assert_eq!(
+            meta["materialized"],
+            json!({"branch":"b1","applied_through_seq":tip})
+        );
+    }
+}
+
+#[test]
+fn forced_rewind_over_budget_preserves_the_existing_head() {
+    let f = fixture();
+    record(&f);
+    replay(&f, "rewind", &["2"]);
+    replay(&f, "checkout", &["main"]);
+    let dir = f.0.path().join("store");
+    let checkpoints = dir.join("checkpoints");
+    let head = checkpoints.join("main-head.json");
+    let original = fs::read(&head).unwrap();
+    // Reuse a recorded blob so only the checkpoint and journal need room.
+    let cap = bytes(&dir) + 64;
+    replay(&f, "gc", &["--max-bytes", &cap.to_string()]);
+    f.file("work/a", "one end\r\n");
+    let reply = f.value(&[
+        "--root",
+        "work",
+        "--allow-write",
+        "replay",
+        "rewind",
+        "store",
+        "2",
+        "--force",
+    ]);
+    assert_eq!(reply["error"]["code"], "limit", "{reply}");
+    assert_eq!(fs::read(head).unwrap(), original);
+    assert_eq!(fs::read_dir(checkpoints).unwrap().count(), 1);
+    assert!(!dir.join("pending.json").exists());
+    file(&f, "a", Some("one end\r\n"));
+}
+
+#[test]
 fn forced_checkout_at_tip_preserves_the_head_and_local_recovery_bytes() {
     let f = fixture();
     record(&f);
@@ -1361,6 +1441,25 @@ fn maintenance_validates_the_store_before_creating_a_missing_lock() {
         "recorded workspace",
     );
     assert!(!f.0.path().join("work/copied/store.lock").exists());
+}
+
+#[test]
+fn timeline_from_store_parent_accepts_only_top_level_store_html() {
+    let f = fixture();
+    f.file("other/a", "untouched");
+    run(&f, &["--record", "store", "health"]);
+    let export = |out| f.value(&["replay", "ui", "store", "--out", out]);
+    let reply = export("store/custom.html");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(f.0.path().join("store/custom.html").is_file());
+    for out in [
+        "work/report.html",
+        "other/report.html",
+        "store/branches/bad.html",
+    ] {
+        assert_eq!(export(out)["error"]["code"], "denied", "{out}");
+        assert!(!f.0.path().join(out).exists());
+    }
 }
 
 #[test]
