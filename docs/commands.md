@@ -149,6 +149,12 @@ Use `bloody-tools browse URL` or supply literal HTML with `--html` or `--stdin`.
 
 Use `bloody-tools --firecrawl FILE scrape URL` with the absolute path to a separate Firecrawl Blood executable. Add `--json` for links, metadata, and warnings. See [Scrape a public page](scrape.md) for the network restrictions and agent setup.
 
+## Verified tool plans
+
+Use `bloody-tools --allow-plans plan [--check] [--stdin | FILE]`. Input defaults to stdin. A file path is relative to the workspace. Put `--check` before or after the input to return a manifest without running steps.
+
+Plans are off by default. The CLI uses the same startup permissions as an agent session, including `--allow-write` for previews. See [Verified tool plans](plans.md) for the JSON schema, optional `--plan-blood-check FILE`, and session examples.
+
 ## Limits and exit codes
 
 | Resource | Limit |
@@ -159,6 +165,10 @@ Use `bloody-tools --firecrawl FILE scrape URL` with the absolute path to a separ
 | Walk | 100,000 visited entries or 8 MiB of names. Each ignore file is limited to 64 KiB. |
 | Grep pattern and glob | 8,192 and 1,024 bytes, respectively |
 | Grep or JSONL record | 256 KiB including the line terminator |
+| Plan input and output | 128 KiB input. Output defaults to 32 KiB, up to 128 KiB. |
+| Plan steps and calls | 64 steps across 4 levels. Up to 16 parallel children and 2 read workers. Worst-case calls default to 32, up to 64. |
+| Plan loops and expressions | 64 iterations per loop, 128 total. 4,096 evaluations, 1,024 array elements per expression result, 2 MiB of bindings. |
+| Plan execution | 15,000 ms by default, 100 to 30,000 ms. Optional Blood check has a separate 5-second deadline. |
 | Native JSON input | 1 MiB |
 | Blood data commands | 1 MiB for CSV, line sorting, Markdown or a fuzzy path list. 256 KiB for YAML, TOML and JSON arrays. Each program has a five-second deadline. |
 | JSON kept in memory for one selection or one request | 131,072 units. Each object costs 16, each array 4, each field name 2, and each scalar 1. |
@@ -168,4 +178,4 @@ Use `bloody-tools --firecrawl FILE scrape URL` with the absolute path to a separ
 
 The JSON limit accounts for the cost of many small objects. A dense array can fit under the byte cap and still exceed this limit. Use `--length` or a narrower pointer to avoid retaining the full array. Split very large documents into JSON Lines when possible.
 
-Direct CLI exit codes are `0` for success, `1` for an empty text-mode `grep`, `find`, or `fuzzy` page, `2` for a general failure, `3` for a conflict, missing update precondition, ambiguous edit or ambiguous Markdown heading, and `4` for denial. Empty JSON pages succeed. `call` returns `2` for a failed tool response. For `rpc` and `mcp`, check each response. A clean EOF returns `0` even after a handled request error.
+Direct CLI exit codes are `0` for success, `1` for an empty text-mode `grep`, `find`, or `fuzzy` page, `2` for a general failure, `3` for a conflict, missing update precondition, ambiguous edit or ambiguous Markdown heading, and `4` for `denied` or `capability_denied`. Empty JSON pages succeed. `call` returns `2` for a failed tool response, except that an enabled plan returns `4` for either denial code. For `rpc` and `mcp`, check each response. A clean EOF returns `0` even after a handled request error.

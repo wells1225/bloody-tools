@@ -147,6 +147,9 @@ impl Tool {
         self.fields.iter().find(|p| p.name == name)
     }
     pub fn validate(&self, args: &Args) -> Result<()> {
+        self.validate_static(args, |_| false)
+    }
+    pub fn validate_static(&self, args: &Args, dynamic: impl Fn(&str) -> bool) -> Result<()> {
         for k in args.0.keys() {
             if self.field(k).is_none() {
                 let hint = match (self.name, k.as_str()) {
@@ -172,6 +175,9 @@ impl Tool {
                 }
                 continue;
             };
+            if dynamic(f.name) {
+                continue;
+            }
             let ok = match f.kind {
                 Kind::Text => v.is_string(),
                 Kind::Choice(options) => v.as_str().is_some_and(|s| options.contains(&s)),

@@ -130,6 +130,12 @@ For an existing project, pass the root once. Paths inside a request are relative
 
 Start with [the agent setup guide](docs/agents.md). The [sample request stream](examples/requests.jsonl) works from this folder. A session starts with workspace reads enabled. Add native Git, host metrics, and changes separately. An optional catalog grants additional powers independently of these flags.
 
+## Verified tool plans
+
+Start `bloody-tools mcp --allow-plans` to let an agent run a bounded sequence of calls in one request. Bloody Tools verifies every branch before step 1 and returns the output you select. Plans are off by default. They inherit the session's capabilities and never prompt for approval.
+
+Use `bloody-tools --allow-plans plan --check plan.json` to inspect the calls and paths before execution. See [Verified tool plans](docs/plans.md) for a working example and the runtime limits.
+
 ## What Bloody Tools can replace
 
 | Work | Bloody Tools commands | Runtime needed |

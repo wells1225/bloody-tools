@@ -35,6 +35,9 @@ fn invoke(ws: &Workspace, mut v: Value) -> Result<Value> {
     if name == "help" {
         return discover(ws, &args, false).map(|v| crate::Reply::new(v).wire());
     }
+    if name == "plan" {
+        return plan_call(ws, args);
+    }
     if ws.backends.has(name) {
         return ws
             .backends
@@ -60,6 +63,52 @@ fn rpc(ws: &Workspace, mut value: Value) -> Value {
 fn descriptor(name: &str, about: &str, input: Value, read_only: bool, open: bool) -> Value {
     json!({"name":name,"description":about,"inputSchema":input,
         "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":open}})
+}
+
+fn plan_call(ws: &Workspace, mut args: Args) -> Result<Value> {
+    if !ws.permissions.plans {
+        return Err(Error::denied(crate::plan::DISABLED));
+    }
+    let Some(plan @ Value::Object(_)) = args.0.remove("plan") else {
+        return Err(Error::invalid("Expected a plan object"));
+    };
+    let check = match args.0.remove("check_only") {
+        None => false,
+        Some(Value::Bool(b)) => b,
+        _ => return Err(Error::invalid("Expected boolean check_only")),
+    };
+    if !args.0.is_empty() {
+        return Err(Error::invalid("Expected only plan and check_only"));
+    }
+    crate::plan::run(ws, &serde_json::to_vec(&plan).expect("JSON value"), check)
+}
+
+pub(crate) fn plan_descriptor(ws: Option<&Workspace>, mcp: bool) -> Value {
+    let read_only = ws.is_some_and(|ws| {
+        !ws.permissions.write
+            && ws.browser.is_none()
+            && ws.firecrawl.is_none()
+            && !ws.backends.has_any()
+    });
+    let open_world = ws.is_none_or(|ws| {
+        ws.permissions.git
+            || ws.browser.is_some()
+            || ws.firecrawl.is_some()
+            || ws.backends.has_any()
+    });
+    let mut info = descriptor(
+        if mcp { "bloody_tools_plan" } else { "plan" },
+        r#"Verify all steps, then return only output and stats. Use check_only=true for the manifest. Example arguments {"plan":{"version":1,"needs":["read"],"steps":[{"id":"p","op":"parallel","steps":[{"id":"a","op":"call","tool":"read","args":{"path":"a"}},{"id":"b","op":"call","tool":"hash","args":{"path":"b"}}]},{"id":"c","op":"if","cond":{"$ref":"a.truncated"},"then":[{"id":"t","op":"call","tool":"read","args":{"path":"a","tail":1}}]}],"output":[{"$coalesce":[{"$ref":"t.data.text"},{"$ref":"a.data.text"}]},{"$ref":"b.data"}]}}"#,
+        json!({"type":"object","properties":{"plan":{"type":"object","required":["version","needs","steps","output"]},"check_only":{"type":"boolean"}},"required":["plan"],"additionalProperties":false}),
+        read_only,
+        open_world,
+    );
+    if !mcp {
+        info["usage"] =
+            "bloody-tools --allow-plans [--plan-blood-check FILE] plan [--check] [--stdin | FILE]"
+                .into();
+    }
+    info
 }
 
 fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
@@ -96,6 +145,9 @@ fn advertised(ws: &Workspace, full: bool) -> Vec<Value> {
             matches!(t.access, Access::Git | Access::Browser | Access::Firecrawl),
         ));
     }
+    if ws.permissions.plans {
+        result.push(plan_descriptor(Some(ws), true))
+    }
     result.extend(ws.backends.tools());
     if full {
         result.extend(ws.backends.action_tools())
@@ -112,6 +164,9 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         return Err(Error::invalid("Give either name or query, or omit both"));
     }
     if let Some(name) = a.get("name") {
+        if ws.permissions.plans && matches!(name, "plan" | "bloody_tools_plan") {
+            return Ok(plan_descriptor(Some(ws), compact_mcp));
+        }
         if compact_mcp && name == "bloody_tools_run" {
             let commands: Vec<_> = TOOLS
                 .iter()
@@ -156,7 +211,10 @@ fn discover(ws: &Workspace, a: &Args, compact_mcp: bool) -> Result<Value> {
         .discovery
         .get_or_init(|| Index::new(&ws.backends, |t| ws.check(t).is_ok(), false));
     let query = a.text("query").trim();
-    let rows = index.search(query);
+    let mut rows = index.search(query);
+    if ws.permissions.plans && (query.is_empty() || query == "plan") {
+        rows.push(plan_descriptor(Some(ws), compact_mcp))
+    }
     Ok(if query.is_empty() {
         tool_list(rows)
     } else {
@@ -171,6 +229,9 @@ fn tool_list(items: Vec<Value>) -> Value {
 }
 
 fn mcp_tool(ws: &Workspace, full: bool, name: &str, args: Args) -> Result<Value> {
+    if ws.permissions.plans && name == "bloody_tools_plan" {
+        return plan_call(ws, args);
+    }
     if !full && name == "bloody_tools_help" {
         return discover(ws, &args, true);
     }
@@ -557,8 +618,20 @@ pub(crate) fn serve(
 ) -> Result<u8> {
     if mode == "call" {
         let request = parse(&limited(input, MAX_FRAME)?)?;
+        let plan = ws.permissions.plans && request["tool"] == "plan";
         let r = rpc(ws, request);
-        let exit = if r["ok"] == true { 0 } else { 2 };
+        let exit = if r["ok"] == true {
+            0
+        } else if plan
+            && matches!(
+                r["error"]["code"].as_str(),
+                Some("capability_denied" | "denied")
+            )
+        {
+            4
+        } else {
+            2
+        };
         send(w, r, false)?;
         return Ok(exit);
     }

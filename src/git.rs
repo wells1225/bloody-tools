@@ -130,13 +130,16 @@ pub(crate) fn run(ws: &Workspace, a: &Args) -> Result<Reply> {
     if action == "status" || action == "diff" && !a.flag("staged") {
         line_endings(command(&program, &ws.root), &mut cmd, deadline)?;
     }
+    let file_only = ws.permissions.file_only && a.has("path");
+    if !file_only {
+        cmd.arg("--literal-pathspecs");
+    }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "GIT_CONFIG_GLOBAL",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
         .args([
-            "--literal-pathspecs",
             "--no-replace-objects",
             "-c",
             "core.fsmonitor=false",
@@ -176,8 +179,15 @@ pub(crate) fn run(ws: &Workspace, a: &Args) -> Result<Reply> {
     }
     cmd.arg("--");
     if a.has("path") {
-        let path = ws.path(a.path(), true)?;
-        cmd.arg(ws.relative(&path)?);
+        let rel = ws.relative(&ws.path(a.path(), true)?)?;
+        if file_only {
+            // Git also matches descendants of a literal path in the index and history.
+            cmd.arg(format!(":(literal,top){rel}"));
+            let case = if cfg!(windows) { ",icase" } else { "" };
+            cmd.arg(format!(":(exclude,literal,top{case}){rel}/"));
+        } else {
+            cmd.arg(rel);
+        }
     }
     let (text, cut) = capture(cmd, Output::Text(a.bytes()), deadline)?;
     let mut result = Reply::new(json!({"action":action,"text":text}));

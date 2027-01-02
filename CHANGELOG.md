@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (Unreleased)
+
+- Run verified tool plans through the CLI, JSON lines, or MCP with `--allow-plans`. Plans are off by default.
+- Check capabilities, paths, and worst-case calls before the first step. Use `--check` to inspect a plan or `--plan-blood-check FILE` to check effects with Blood.
+- Combine reads, branches, and bounded loops in one request. Return only the selected output and execution statistics.
+
+See [Verified tool plans](docs/plans.md) for examples and limits.
+
 ## 0.8.0
 
 Brisk is now **Bloody Tools**. The installers and archives provide `bloody-tools`. Update any scripts that call `brisk` and restart your MCP clients after upgrading.

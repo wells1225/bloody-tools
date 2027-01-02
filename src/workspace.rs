@@ -5,6 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Permissions {
+    pub plans: bool,
+    pub file_only: bool,
     pub direct: bool,
     pub write: bool,
     pub git: bool,
@@ -19,6 +21,7 @@ pub(crate) struct Workspace {
     pub backends: crate::backends::Backends,
     pub browser: Option<PathBuf>,
     pub firecrawl: Option<PathBuf>,
+    pub plan_blood_check: Option<PathBuf>,
     pub blood: crate::blood::Programs,
 }
 
@@ -35,7 +38,7 @@ pub(crate) fn is_link(meta: &Metadata) -> bool {
     }
 }
 
-fn check_name(name: &std::ffi::OsStr) -> Result<()> {
+pub(crate) fn check_name(name: &std::ffi::OsStr) -> Result<()> {
     let s = name
         .to_str()
         .ok_or_else(|| Error::invalid("Paths must be UTF-8"))?;
@@ -99,6 +102,7 @@ impl Workspace {
         let programs_outside =
             permissions.write || (!permissions.direct && !permissions.trust_workspace_programs);
         Ok(Self {
+            plan_blood_check: None,
             browser: browser.resolve(&root, programs_outside)?,
             firecrawl: firecrawl
                 .map(|path| crate::external::resolve(path, &root, programs_outside))
@@ -109,6 +113,18 @@ impl Workspace {
             discovery: Default::default(),
             backends,
         })
+    }
+    pub fn read_only_worker(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            permissions: Permissions::default(),
+            discovery: Default::default(),
+            backends: Default::default(),
+            browser: None,
+            firecrawl: None,
+            plan_blood_check: None,
+            blood: Default::default(),
+        }
     }
     pub fn check(&self, tool: &Tool) -> Result<()> {
         let p = &self.permissions;

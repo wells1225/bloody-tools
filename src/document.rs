@@ -4,9 +4,9 @@ use serde_json::{Map, Value};
 use std::{borrow::Cow, cell::Cell, collections::BTreeSet, fmt};
 
 pub(crate) const MAX_UNITS: usize = 128 * 1024;
-const MAP: usize = 16;
-const ARRAY: usize = 4;
-const KEY: usize = 2;
+pub(crate) const MAP: usize = 16;
+pub(crate) const ARRAY: usize = 4;
+pub(crate) const KEY: usize = 2;
 const SCALAR: usize = 1;
 const SMALL_INPUT: usize = 16 * 1024;
 

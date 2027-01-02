@@ -42,6 +42,7 @@ struct Options {
     catalog: Option<PathBuf>,
     browser: crate::blood::Browser,
     firecrawl: Option<PathBuf>,
+    plan_blood_check: Option<PathBuf>,
     blood: Option<PathBuf>,
     json: bool,
     help: bool,
@@ -69,6 +70,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--full" => o.full = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
+            "--allow-plans" | "--experimental-plans" => o.permissions.plans = true,
             "--allow-git" => o.permissions.git = true,
             "--allow-system" => o.permissions.system = true,
             "--allow-browser" => o.browser.set(crate::blood::Browser::Bundled)?,
@@ -84,7 +86,12 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             }
             _ if matches!(
                 name,
-                "--root" | "--catalog" | "--browser" | "--blood" | "--firecrawl"
+                "--root"
+                    | "--catalog"
+                    | "--browser"
+                    | "--blood"
+                    | "--firecrawl"
+                    | "--plan-blood-check"
             ) =>
             {
                 let path = inline
@@ -100,6 +107,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
                     "--root" => &mut o.root,
                     "--blood" => &mut o.blood,
                     "--firecrawl" => &mut o.firecrawl,
+                    "--plan-blood-check" => &mut o.plan_blood_check,
                     _ => &mut o.catalog,
                 };
                 if slot.is_some() {
@@ -236,6 +244,20 @@ fn help(
     w: &mut impl Write,
 ) -> Result<()> {
     if let Some(name) = name {
+        if name == "plan" && o.permissions.plans {
+            let info = protocol::plan_descriptor(None, false);
+            if o.json {
+                writeln!(w, "{info}")?
+            } else {
+                writeln!(
+                    w,
+                    "{}\n{}",
+                    info["usage"].as_str().unwrap(),
+                    info["description"].as_str().unwrap()
+                )?;
+            }
+            return Ok(());
+        }
         if let Some(t) = backends.describe(name) {
             if o.json {
                 writeln!(w, "{t}")?
@@ -275,7 +297,10 @@ fn help(
         }
     } else {
         let query = query.trim();
-        let rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
+        let mut rows = crate::discovery::Index::new(backends, |_| true, true).search(query);
+        if o.permissions.plans && (query.is_empty() || query == "plan") {
+            rows.push(protocol::plan_descriptor(None, false));
+        }
         if o.json {
             let result = if query.is_empty() {
                 Value::Array(rows)
@@ -448,6 +473,19 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if matches!(name, "switch" | "setup") && (o.permissions.plans || o.plan_blood_check.is_some()) {
+        return Err(Error::invalid(format!(
+            "bloody-tools {name} does not use --allow-plans or --plan-blood-check"
+        )));
+    }
+    if !o.permissions.plans {
+        if name == "plan" {
+            return Err(Error::denied(crate::plan::DISABLED));
+        }
+        if o.plan_blood_check.is_some() {
+            return Err(Error::invalid("--plan-blood-check requires --allow-plans"));
+        }
+    }
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
             writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
@@ -528,7 +566,7 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     }
     let mut permissions = o.permissions;
     permissions.trust_workspace_programs = o.trust_workspace_programs;
-    permissions.direct = !session;
+    permissions.direct = !session && name != "plan";
     let root = o.root.as_deref().unwrap_or(std::path::Path::new("."));
     let mut ws = Workspace::new(
         root,
@@ -542,6 +580,9 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         o.blood.as_deref(),
         o.firecrawl.as_deref(),
     )?;
+    if let Some(exe) = &o.plan_blood_check {
+        ws.plan_blood_check = Some(crate::external::resolve(exe, &ws.root, true)?);
+    }
     if name == "switch" {
         return backends::setup::switch::run(words, &ws.root, o.json, w);
     }
@@ -595,8 +636,8 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         }
         return Ok(if failed { 2 } else { 0 });
     }
-    if session {
-        if !words.is_empty() {
+    if session || name == "plan" {
+        if session && !words.is_empty() {
             return Err(Error::invalid("Session modes take requests from stdin"));
         }
         if let Some(path) = &o.catalog
@@ -604,6 +645,31 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
+        }
+        if name == "plan" {
+            let mut check = false;
+            let mut source = None;
+            for word in words {
+                match word.as_str() {
+                    "--check" if check => return Err(Error::invalid("Repeated plan --check")),
+                    "--check" => check = true,
+                    flag if flag.starts_with("--") && flag != "--stdin" => {
+                        return Err(Error::invalid("Use plan [--check] [--stdin | FILE]"));
+                    }
+                    _ if source.is_some() => {
+                        return Err(Error::invalid(
+                            "Supply only one plan input, FILE or --stdin",
+                        ));
+                    }
+                    input => source = Some(input),
+                }
+            }
+            let input = match source {
+                None | Some("--stdin") => limited(io::stdin().lock(), crate::MAX_TEXT)?,
+                Some(path) => limited(ws.open(path)?, crate::MAX_TEXT)?,
+            };
+            writeln!(w, "{}", crate::plan::run(&ws, &input, check)?)?;
+            return Ok(0);
         }
         return protocol::serve(
             name,
@@ -659,10 +725,15 @@ List files, connect your agent, or see all commands.
         Err(e) => {
             let code = match e.code {
                 "conflict" | "precondition" | "ambiguous" => 3,
-                "denied" => 4,
+                "denied" | "capability_denied" => 4,
                 _ => 2,
             };
-            if opts.json || opts.words.first().is_some_and(|s| s == "call") {
+            if opts.json
+                || opts
+                    .words
+                    .first()
+                    .is_some_and(|s| matches!(s.as_str(), "call" | "plan"))
+            {
                 let _ = writeln!(out, "{}", e.wire());
             } else {
                 let _ = out.flush();
