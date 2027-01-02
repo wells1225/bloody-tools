@@ -3,7 +3,6 @@
 **Status:** R&D Phase 1 Design (branch `rd/verified-tool-plans`, base `3dd6093`)
 For the current interface and limits, see [Verified tool plans](../plans.md). The examples below use the current flag.
 **Flag:** `--allow-plans` (**OFF by default**)
-**Lead:** Gemini Neon · **Cross-check & Implementation:** Codex Astra (`gpt-6.3-astra`) · **Live LLM Eval:** Venice DeepSeek (`venice/deepseek-v4-1-flash-1214`)
 
 ---
 
@@ -154,7 +153,7 @@ A plan is a single UTF-8 JSON object (max `128 KiB`, validated by `crate::docume
    - **No unbounded `while` loops:** guaranteed termination.
 5. **`parallel`**: `{ "id": "<ident>", "op": "parallel", "steps": [Step...] }`
    - Fan-out of 1..=16 independent read-only sub-steps.
-   - **Soundness & Concurrency Rule (updated per Astra cross-check):** Every sub-step inside `parallel` MUST have effect subset `⊆ {Read, Blood}` (no `Write`, `Git`, `System`, `Net`, `Backend`, and no `exit_if` inside `parallel`) and sub-step IDs must not reference sibling sub-step IDs within the same `parallel` block. At runtime, native `{Read}` sub-steps run concurrently across at most **2 scoped worker threads** using isolated read-only `Workspace` instances (empty `Backends`, fresh `OnceCell`, no shared `RefCell`), while `{Blood}` sub-steps run **serially on the session thread** (preserving `ws.backends.disconnect_if_exclusive()` safety and lean RAM). All sub-step IDs bind in deterministic declaration order after the barrier.
+   - **Soundness & Concurrency Rule:** Every sub-step inside `parallel` MUST have effect subset `⊆ {Read, Blood}` (no `Write`, `Git`, `System`, `Net`, `Backend`, and no `exit_if` inside `parallel`) and sub-step IDs must not reference sibling sub-step IDs within the same `parallel` block. At runtime, native `{Read}` sub-steps run concurrently across at most **2 scoped worker threads** using isolated read-only `Workspace` instances (empty `Backends`, fresh `OnceCell`, no shared `RefCell`), while `{Blood}` sub-steps run **serially on the session thread** (preserving `ws.backends.disconnect_if_exclusive()` safety and lean RAM). All sub-step IDs bind in deterministic declaration order after the barrier.
 6. **`exit_if`**: `{ "id": "<ident>", "op": "exit_if", "cond": <Expr>, "output": <Expr> }`
    - Pure strict-boolean condition check (non-boolean `cond` is a runtime type error). If `true`, terminates the plan immediately and returns `output` (enforcing `max_output_bytes`).
 
@@ -256,7 +255,7 @@ pub fn plan_main(branch_flag: bool) -> str needs { FsRead, BloodData } {
 
 Bloody Tools executes `blood --json check --db <tmp>/db` with `BLOOD_JOBS=1`, `BLOOD_THREADS=1`, and a 5-second deadline in an isolated temporary directory (verifying Blood `0.0.23` compatibility, with deterministic collision-free service identifiers `Backend_<idx>_<sanitized>`):
 - If the plan attempted to invoke `Net.call_net("scrape")` or `FsWrite.call_write("write")` when `plan_main` only holds `needs { FsRead }` (or when the session policy caps `plan_main`'s `needs` row to `session_policy`), **Blood 0.0.23 itself rejects the plan with `service_wiring`**!
-- **Narrow, honest scope of the Blood witness (per Astra cross-check):** `blood --json check` independently verifies **effect-row service wiring** on the generated `.blood` module across all branches and loops. It does **not** prove path confinement, runtime termination, or the correctness of the Rust-to-Blood lowering itself. Differential tests verify that the Rust effect checker and `blood --json check` agree on effect accept/reject verdicts. Because `blood --json check` costs ~250 ms and ~65 MiB RSS per invocation on Windows 11, it is opt-in via `--plan-blood-check <BLOOD_BIN>` rather than required on every sub-millisecond plan call, and does not force shipping a 47 MiB `blood.exe` inside Bloody Tools' 2 MiB release archive.
+- **Narrow, honest scope of the Blood witness:** `blood --json check` independently verifies **effect-row service wiring** on the generated `.blood` module across all branches and loops. It does **not** prove path confinement, runtime termination, or the correctness of the Rust-to-Blood lowering itself. Differential tests verify that the Rust effect checker and `blood --json check` agree on effect accept/reject verdicts. Because `blood --json check` costs ~250 ms and ~65 MiB RSS per invocation on Windows 11, it is opt-in via `--plan-blood-check <BLOOD_BIN>` rather than required on every sub-millisecond plan call, and does not force shipping a 47 MiB `blood.exe` inside Bloody Tools' 2 MiB release archive.
 
 ### 3.3 Path Confinement, Static vs Runtime Guarantees & Provenance Taint Tracking
 
@@ -282,7 +281,7 @@ We explicitly separate **compile-time static verification** from **runtime enfor
 - **Static termination & call bounds:**
   - `worst_case_calls(call) = 1`; `let | exit_if = 0`; `if = max(then, else)`; `parallel = sum(steps)`; `for_each = max_iters * calls(body)` (saturating).
   - Reject at compile time if `worst_case_calls > limits.max_calls` (`<= 64`), AST nesting depth `> 4`, total AST steps `> 64`, or `for_each.max_iters > 64`.
-- **Runtime execution budgets (independent of tool call count, per Astra cross-check):**
+- **Runtime execution budgets (independent of tool call count):**
   - `MAX_EXPR_OPS = 4_096` total expression evaluations per plan.
   - `MAX_TOTAL_LOOP_ITERS = 128` cumulative `for_each` iterations per plan.
   - `MAX_STRING_BYTES = 131_072` (`MAX_TEXT`) per string/concat/join value.
@@ -389,14 +388,14 @@ pub(crate) trait PlanHooks {
 
 ## 7. Phased Execution Plan
 
-1. **Phase 1 (Complete with this doc + Astra review):** Freeze Plan IR, verifier rules, Blood `needs` witness lowering, threat model, and sibling hooks. Cross-check soundness with Codex Astra (`gpt-6.3-astra`).
+1. **Phase 1 (Complete):** Freeze Plan IR, verifier rules, Blood `needs` witness lowering, threat model, and sibling hooks.
 2. **Phase 2 (Feasibility Spike):** Compile, verify (both Rust verifier AND real `blood 0.0.23` `needs` witness), and execute one multi-tool plan end-to-end (chaining `grep` -> conditional `if context_clipped` -> `read` + `csv` + `hash` -> compact output) AND confirm an unsafe plan (`net` or `write` escalation / path escape) is rejected at compile time with zero steps executed.
 3. **Phase 3 (Flagged Prototype + Benchmarks + Tests):**
    - Implement `src/plan/` (`mod.rs`, `ast.rs`, `verify.rs`, `expr.rs`, `exec.rs`, `blood_witness.rs`, `hooks.rs`) behind `--allow-plans` (OFF by default).
    - Add thorough unit + integration tests (`tests/plans.rs`), including flag-off isolation, unsafe-plan compile-time rejection matrix, Blood witness parity test, parallel fan-out, `for_each`, `if`, `exit_if`, and zero-approval verification.
    - Benchmark on the **64-question accuracy set** (all 8 synthetic blocks from `benchmark-inputs.zip` in isolated temp dirs):
      - (A) Deterministic replay benchmark: plain tool calls vs Verified Tool Plans (round-trips, wire/result bytes, wall time, peak RSS, 64/64 accuracy).
-     - (B) Live LLM head-to-head trial using Venice DeepSeek (`venice/deepseek-v4-1-flash-1214`, keeping total spend well under `$1.00`, logged in `docs/rd/costs-verified-plans.md`): actual round-trips, input/output tokens, wall time, first-pass compile rate, and graded accuracy.
+     - (B) Live LLM head-to-head trial on matched blocks: actual round-trips, input/output tokens, wall time, first-pass compile rate, and graded accuracy.
    - Commit cleanly on `rd/verified-tool-plans` and report honest verdict on whether Verified Tool Plans deserves to be the headline of 1.0.
 
 ---
@@ -425,7 +424,7 @@ All benchmarks ran on isolated synthetic copies of the frozen 64-question accura
 
 *Note on context savings:* Against the **ideal** focused plain replay (5,714 B across 49 calls), compact plan output saves **42.3%** of reply bytes (3,299 B). Against the **observed** 0.7.0 per-route reply average (~14,725 B across 30 file tasks in `brisk-accuracy-20261231`), compact plan projection cuts returned tool payload by **>75%**. Request bytes rose modestly (+2,013 B, +25.4%) due to the JSON plan structure; `tools/list` grew by +962 B per session (+10.7%) when `--experimental-plans` is enabled (0 B when OFF).
 
-### 8.3 Live LLM Head-to-Head Trial (`opencode` / `venice/deepseek-v4-1-flash-1214`, 4 Matched Blocks = 64 Evaluated Answers)
+### 8.3 Live LLM Head-to-Head Trial (4 Matched Blocks = 64 Evaluated Answers)
 
 | Block & Arm | Accuracy | Assistant Turns | Tool Calls | Verifier / Tool Errors | Active Wall Time | Tool Output Bytes | Total Context Tokens (`in + cache`) | Output Tokens | Reported Cost |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -443,7 +442,7 @@ All benchmarks ran on isolated synthetic copies of the frozen 64-question accura
 **Honest "Explain the Number" takeaways from the live trial:**
 1. **Wave 1 exposed real authoring friction:** Without an explicit note that `parallel` sub-step IDs bind directly (`h`, not `p.h`), DeepSeek hit a verifier error on Block 7 and took 35.95 s vs 22.49 s plain.
 2. **One sentence fixed it completely:** In Wave 2 (Blocks 2 & 8), adding that single scoping rule produced **2/2 first-pass 1-shot plans (0 verifier errors)**, cutting tool calls **17 -> 2 (-88.2%)**, assistant turns **7 -> 4 (-42.9%)**, total context tokens **317,481 -> 181,090 (-43.0%)**, output tokens **2,829 -> 1,432 (-49.4%)**, and active wall time **17.86 s -> 4.92 s (3.63x faster)** while improving accuracy from **15/16** to **16/16**!
-3. **Why reported USD was slightly higher on Wave 2 Plan despite -43% fewer tokens:** OpenCode hit Venice's prompt cache on Wave 2 Plain (`2.9k` uncached / `179.8k` cached) while Wave 2 Plan had a novel system-prompt prefix (`39.4k` uncached / `51.7k` cached). In a persistent session where the MCP tool schema is cached across turns, -43% fewer total tokens and -49% fewer output tokens translate directly into lower dollar cost.
+3. **Why reported cost was slightly higher on Wave 2 Plan despite -43% fewer tokens:** The provider's prompt cache was warm on Wave 2 Plain (`2.9k` uncached / `179.8k` cached) while Wave 2 Plan had a novel system-prompt prefix (`39.4k` uncached / `51.7k` cached). In a persistent session where the MCP tool schema is cached across turns, -43% fewer total tokens and -49% fewer output tokens translate directly into lower cost.
 
 ---
 
@@ -455,7 +454,7 @@ All benchmarks ran on isolated synthetic copies of the frozen 64-question accura
   1. **Authoring ergonomics:** Support both bare `h` and `p.h` (or flatten `parallel` error hints to suggest the exact bare ID) and return actionable verifier diagnostics (e.g. "Did you mean `h.data` instead of `p.h`?") so first-pass compile rate stays >= 95% even on smaller models.
   2. **Blood compiler hot-path latency:** Today, Rust verifies in `0.47 ms` while `blood --json check` takes `~375 ms` and `~65 MiB RSS` per fresh invocation. For 1.0 GA, either keep `--plan-blood-check` opt-in / CI-differential-verified, or integrate Blood's `blood daemon` / embedded checker to cut witness latency below `5 ms`.
   3. **Non-transactional writes & opaque backends:** Multi-step plans with `Write` or `Backend` effects are not atomic; the sibling **time-travel** track should hook `on_step_start` to snapshot before `Write` steps, and **pre-warming** should hook `on_compiled(&PlanManifest)` to launch `needed_servers` before step 1.
-  4. **Pre-merge review & baseline test:** Independent Opus code review is still required before any merge to `main`. Note also that existing untouched `tests/workspace.rs::windows_keeps_the_file_access_descriptor` failed on this host (`control owner, group or DACL changed`) unrelated to this branch (`git diff 3dd6093..HEAD -- src/change* tests/workspace.rs` is empty).
+  4. **Pre-merge review & baseline test:** Independent code review is required before any merge to `main`. Note also that existing untouched `tests/workspace.rs::windows_keeps_the_file_access_descriptor` failed on the test host (`control owner, group or DACL changed`) unrelated to this branch (`git diff 3dd6093..HEAD -- src/change* tests/workspace.rs` is empty).
 - **Verdict — Does it deserve to be the headline of 1.0?**
   **Yes — with honesty.** No other local 2 MiB tool host combines (1) sub-millisecond compile-time capability, path, provenance, and termination proof (with a real Blood `needs` compiler witness) **before step 1** with **zero approval prompts**, (2) native Rust execution that cuts multi-step tool calls by **6x–10x**, context tokens by **32%–50%**, and active LLM wall time by **2x–4x** without V8/Python/Docker, and (3) a static `PlanManifest` that directly unlocks both server pre-warming and selective pre-write time-travel snapshots.
 
