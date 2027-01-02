@@ -447,7 +447,8 @@ impl Recorder {
         let pos = &store.meta.materialized;
         let branch = &store.meta.branches[&pos.branch];
         if branch.has_gap {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "Warning: recording paused on branch {} due to an existing recording gap.",
                 pos.branch
             );
@@ -835,10 +836,14 @@ impl Recorder {
             return;
         }
         branch.has_gap = true;
-        eprintln!("Warning: recording gap on branch {name}. Recording is paused.");
         let marker = json!({"branch":name,"seq":self.next_seq,"recording_gap":true});
         let _ = self.line(marker.to_string().into_bytes(), 40);
         self.dirty = true;
         let _ = self.save();
+        let _ = writeln!(
+            io::stderr(),
+            "Warning: recording gap on branch {}. Recording is paused.",
+            self.meta.materialized.branch
+        );
     }
 }

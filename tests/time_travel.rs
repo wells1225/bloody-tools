@@ -209,6 +209,99 @@ fn read_only_forks_inherit_the_first_later_before_image_per_path() {
 }
 
 #[test]
+fn rewind_and_retry_before_a_read_only_fork_keep_the_hand_edit() {
+    let f = fixture();
+    run(&f, &["--record", "store", "write", "p", "one", "--apply"]);
+    f.file("work/p", "HAND");
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"q","content":"q","apply":true}}),
+            json!({"tool":"write","args":{"path":"p","content":"two","expect":sha("HAND"),"apply":true}}),
+        ],
+    );
+    replay(&f, "rewind", &["2"]);
+    file(&f, "p", Some("HAND"));
+    replay(&f, "checkout", &["main"]);
+    replay(&f, "rewind", &["3"]);
+    run(&f, &["--record", "store", "read", "p"]);
+
+    replay(&f, "rewind", &["2"]);
+    file(&f, "p", Some("HAND"));
+    file(&f, "q", None);
+    replay(&f, "checkout", &["b1"]);
+    file(&f, "p", Some("HAND"));
+    file(&f, "q", Some("q"));
+    replay(&f, "retry", &["2", "--name", "x"]);
+    file(&f, "p", Some("HAND"));
+    file(&f, "q", Some("q"));
+    replay(&f, "rewind", &["2"]);
+    file(&f, "p", Some("HAND"));
+    file(&f, "q", None);
+    for (branch, p) in [("main", "two"), ("b1", "HAND"), ("x", "HAND")] {
+        replay(&f, "checkout", &[branch]);
+        file(&f, "p", Some(p));
+        file(&f, "q", Some("q"));
+    }
+
+    // Make the retried write itself verify p before it executes.
+    let guarded = json!({"path":"p","content":"checked","expect":sha("HAND"),"apply":true});
+    replay(
+        &f,
+        "retry",
+        &["2", "--branch", "b1", "--args", &guarded.to_string()],
+    );
+    file(&f, "p", Some("checked"));
+}
+
+#[test]
+fn nested_forks_observe_overrides_in_order_and_only_within_the_shared_history() {
+    let f = fixture();
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"p","content":"one","apply":true}}),
+            json!({"tool":"read","args":{"path":"p"}}),
+            json!({"tool":"write","args":{"path":"p","content":"two","expect":sha("one"),"apply":true}}),
+            json!({"tool":"read","args":{"path":"p"}}),
+        ],
+    );
+    f.file("work/p", "HAND");
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"p","content":"three","expect":sha("HAND"),"apply":true}}),
+        ],
+    );
+    replay(&f, "rewind", &["5"]);
+    run(&f, &["--record", "store", "read", "p"]);
+    f.file("work/p", "LATER");
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"p","content":"four","expect":sha("LATER"),"apply":true}}),
+        ],
+    );
+
+    // b1's override precedes its own write and the later fork on b2.
+    replay(&f, "rewind", &["4"]);
+    file(&f, "p", Some("HAND"));
+    replay(&f, "rewind", &["6"]);
+    run(&f, &["--record", "store", "read", "p"]);
+    file(&f, "p", Some("LATER"));
+    replay(&f, "rewind", &["4"]);
+    file(&f, "p", Some("HAND"));
+    replay(&f, "rewind", &["2"]);
+    file(&f, "p", Some("one"));
+
+    // b3 forks before b1. Neither b1's override nor its later write belongs to b3.
+    replay(&f, "rewind", &["3", "--branch", "b1"]);
+    run(&f, &["--record", "store", "read", "p"]);
+    replay(&f, "rewind", &["2"]);
+    file(&f, "p", Some("one"));
+}
+
+#[test]
 fn retry_rebinds_unique_edit_and_clips_each_ancestor() {
     let f = fixture();
     record(&f);
@@ -815,6 +908,41 @@ fn spills_large_payloads_trims_torn_tail_and_honors_store_cap() {
         ])["error"]["code"],
         "incomplete_history"
     );
+}
+
+#[test]
+fn closed_stderr_preserves_the_gap_and_both_tool_results() {
+    let f = fixture();
+    let large = "a".repeat(8192);
+    f.file("work/large", &large);
+    for (path, expected) in [("large", large.as_str()), ("a", "base\r\n")] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = std::process::Command::new(support::bin())
+            .current_dir(f.0.path())
+            .args([
+                "--json",
+                "--root",
+                "work",
+                "--record",
+                "store",
+                "--record-max-bytes",
+                "2048",
+                "read",
+                path,
+            ])
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{path}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["data"]["text"], expected);
+        let bytes = fs::read(f.0.path().join("store/store.json")).unwrap();
+        let meta: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(meta["branches"]["main"]["has_gap"], true);
+        assert_eq!(rows(&f, "main")[0]["recording_gap"], true);
+    }
 }
 
 #[test]

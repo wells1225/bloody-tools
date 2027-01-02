@@ -402,14 +402,31 @@ impl Recorder {
     }
 
     pub(super) fn expected(&self, pos: &MaterializedPos, head: bool) -> Result<ResolvedState> {
-        let calls = self.lineage(&self.tip(&pos.branch)?, true)?;
+        let tip = self.tip(&pos.branch)?;
+        let ancestry = self.ancestry(&tip, true)?;
+        let calls = self.lineage(&tip, true)?;
         let mut files = self.states(pos, head, &calls)?;
-        // Only the first later change to a path observes its state before replay.
-        // Keep that evidence on a fork even if its first call has no file effects.
+        // The first later observation wins. Ancestry clips each parent at the
+        // fork, so its calls precede the child's overrides and then its calls.
         let mut first_before = BTreeMap::new();
-        for call in &calls[pos.applied_through_seq as usize..] {
-            for effect in &call.file_effects {
-                first_before.entry(&effect.path).or_insert(&effect.before);
+        let mut cursor = pos.applied_through_seq;
+        for (name, limit) in ancestry {
+            let branch = &self.meta.branches[name];
+            if let Some(fork) = branch.fork_before_seq
+                && fork - 1 > pos.applied_through_seq
+                && fork - 1 <= limit
+            {
+                for (path, state) in &branch.fork_overrides {
+                    first_before.entry(path).or_insert(state);
+                }
+            }
+            if limit > cursor {
+                for call in &calls[cursor as usize..limit as usize] {
+                    for effect in &call.file_effects {
+                        first_before.entry(&effect.path).or_insert(&effect.before);
+                    }
+                }
+                cursor = limit;
             }
         }
         let mut fork_overrides = Files::new();
