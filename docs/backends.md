@@ -46,6 +46,43 @@ Bloody Tools passes this path as `NODE_COMPILE_CACHE` only to the selected child
 
 Each launch checks the live server identity and schemas. Tool calls execute against current data. Gateway actions go through the live Gateway. To switch faster between two servers, add `"max_live": 2` beside `"version": 1` in the manifest and re-index. This uses more memory while both servers are open. After both idle timers expire, only Bloody Tools remains.
 
+## Speculative pre-warming
+
+Add `--speculative-prewarm` to `bloody-tools mcp` or `bloody-tools rpc` to start a likely server after sending a reply. The flag is off by default because even an unused server runs third-party code and consumes memory.
+
+Bloody Tools sends only `initialize`, `notifications/initialized`, and `tools/list` to check the server name and allowed schemas. It never sends a speculative `tools/call`, `prompts/get`, or `resources/read`, and requests no approval.
+
+A real call can reuse a ready server. If the handshake is still in progress, the call waits up to the time left in the handshake's `timeout_ms`. The call itself then gets a separate `timeout_ms`.
+
+- Help by exact tool name selects its server. A scored help query needs a strong backend match. A native result at the top or close to the best score suppresses a guess. Exact matches across more servers than available slots also suppress it.
+- During the session, Bloody Tools learns which server usually follows the last one or two tools. It keeps up to 16 recent tools and 64 transition records. Native tools count as possible next calls, which lowers the odds of predicting a server.
+
+A sequence prediction can start a different server only when a slot is free. Set `max_live` to at least 2 to allow this while the previous server is active. With `max_live` set to 1, the previous server must idle out first.
+
+To tune the defaults, add this top-level `prewarm` block to the manifest and re-index. The block alone does not enable pre-warming.
+
+```json
+{
+  "prewarm": {
+    "max_slots": 1,
+    "ttl_ms": 4000,
+    "min_cold_ms": 20,
+    "max_consecutive_misses": 3
+  }
+}
+```
+
+| Setting | Range | Effect |
+| --- | --- | --- |
+| `max_slots` | 1 to 3 | Limit unclaimed servers, including handshakes in progress. They count toward `max_live`. |
+| `ttl_ms` | 100 to 30000 | Close an unused server after this many milliseconds following the handshake, capped by its `idle_ms`. Set `idle_ms` to 0 to skip that server. |
+| `min_cold_ms` | 0 to 10000 | Skip future guesses for a server whose measured startup took less than this many milliseconds. |
+| `max_consecutive_misses` | 1 to 10 | After this many unused launches expire or get evicted, wait for a successful real call before guessing that server again. |
+
+A guess never evicts a server claimed by a call. A real call can discard an unused guess to make room. A failed speculative launch or handshake disables further guesses for that server for the session.
+
+Windows gives each speculative server a separate hidden console with `CREATE_NO_WINDOW` and a Job Object. Linux and macOS use process groups. On EOF, Bloody Tools signals shutdown in parallel and cancels pending handshakes before waiting for cleanup.
+
 ## Build and inspect the catalog
 
 Index from a trusted workspace. The indexer starts each server in sequence, negotiates MCP, and reads its tool schemas. For a cached Gateway it also searches and describes actions. Review the result before connecting an agent.
@@ -91,8 +128,8 @@ Repo Warden uses its launch directory as the default repository. Set `warden_wor
 
 - Each configured name is `ALIAS__TOOL`. Use ASCII letters, numbers, underscores, periods, or hyphens. Avoid aliases starting with `bloody-tools`, double underscores in aliases, and leading or trailing underscores in aliases. The combined name must fit 128 bytes.
 - A catalog accepts 1 to 16 servers, 128 total tools including shortcuts, and 512 KiB on disk. The [JSON complexity limit](commands.md#limits-and-exit-codes) also applies to the whole catalog and to each backend reply. Discovery checks cumulative schema size and accepts at most eight MCP pages per server. Reduce the allow list if indexing reaches a limit. If a Gateway category fills a search page, turn off action caching and use live search.
-- The first call verifies the server's reported name and allowed schemas. This is a compatibility check, not authentication. The backend validates its own arguments and enforces its own policy. A backend can read the files and use the network privileges available to its OS account.
-- The top-level `max_live` setting accepts whole numbers from 1 to 8. It defaults to 1. At the limit, Bloody Tools closes the least recently used server before starting another. Calls still run one at a time.
+- The handshake verifies the server's reported name and allowed schemas. This is a compatibility check, not authentication. The backend validates its own arguments and enforces its own policy. A backend can read the files and use the network privileges available to its OS account.
+- The top-level `max_live` setting accepts whole numbers from 1 to 8. It defaults to 1. At the limit, a call evicts an unused guess first, then the least recently used server if needed. Calls still run one at a time.
 - Each server has its own `idle_ms` timer. It defaults to 5,000 ms and accepts up to 300,000 ms. Set it to 0 for a fresh server per call. That server counts toward the limit until the call ends. The default `timeout_ms` is 15,000 ms, including initialization for the first call. The valid timeout range is 50 to 300,000 ms.
 - Managed programs close on idle, EOF, a protocol error, or timeout. Bloody Tools uses a job object on Windows and a process group on Linux and macOS to close helpers. Independent services, detached processes, and work already accepted elsewhere can outlive a call. Never assume that closing a session undoes a change.
 - On Windows, Bloody Tools starts each managed child suspended with a hidden console, assigns its cleanup job, then resumes it. Ordinary console helpers inherit that hidden console. A backend that requests its own window can still show UI. Include the console host in your memory budget while the backend is active. On recent Windows versions, prepared backends can reuse one private, windowless console across switches. Bloody Tools releases it after idle shutdown. Other launch configurations keep separate hidden consoles.

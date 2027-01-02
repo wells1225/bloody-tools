@@ -428,6 +428,7 @@ impl Peer {
             self.tools = Some(self.discover(&mut budget)?)
         }
         match request {
+            Request::Warm => Ok(json!({})),
             Request::Probe => self.probe(),
             Request::List => {
                 let actions = if self.config.cache_gateway {

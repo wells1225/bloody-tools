@@ -18,6 +18,13 @@ pub(crate) struct Index {
     terms: BTreeMap<String, Vec<Hit>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ScoredRow {
+    pub row: Value,
+    pub score: f32,
+    pub exact: bool,
+}
+
 struct Hit {
     row: usize,
     weight: f32,
@@ -100,13 +107,37 @@ impl Index {
     }
 
     pub fn search(&self, query: &str) -> Vec<Value> {
+        self.search_scored(query)
+            .into_iter()
+            .map(|hit| hit.row)
+            .collect()
+    }
+
+    pub fn search_scored(&self, query: &str) -> Vec<ScoredRow> {
         let q = query.trim();
         if q.is_empty() {
-            return self.rows.clone();
+            return self
+                .rows
+                .iter()
+                .cloned()
+                .map(|row| ScoredRow {
+                    row,
+                    score: 0.,
+                    exact: false,
+                })
+                .collect();
         }
         let input = &q[..q.floor_char_boundary(4096.min(q.len()))];
         if let Some(ids) = self.names.get(&input.to_ascii_lowercase()) {
-            return ids.iter().take(5).map(|&i| self.rows[i].clone()).collect();
+            return ids
+                .iter()
+                .take(5)
+                .map(|&i| ScoredRow {
+                    row: self.rows[i].clone(),
+                    score: 1.,
+                    exact: true,
+                })
+                .collect();
         }
 
         let mut scores = vec![0.0_f32; self.rows.len()];
@@ -194,7 +225,11 @@ impl Index {
             .into_iter()
             .take(5)
             .take_while(|(_, score)| *score >= cutoff)
-            .map(|(i, _)| self.rows[i].clone())
+            .map(|(i, score)| ScoredRow {
+                row: self.rows[i].clone(),
+                score,
+                exact: false,
+            })
             .collect()
     }
 }

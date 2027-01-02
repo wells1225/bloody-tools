@@ -72,6 +72,8 @@ Keep requests in one session. With the default `max_live` of 1, group calls to e
 
 For frequent switches, raise [`max_live`](backends.md#lifecycle-and-trust-boundaries). Page and data commands then leave servers open too. This uses more memory while you work. Each server closes on its own idle timer. Use the [prepared Node profile](prepare.md) for Gateway and Warden or a [private compile cache](backends.md#speed-up-node-startup) for other Node programs.
 
+If you often ask for help before calling a slow, unbundled server, try [`--speculative-prewarm`](backends.md#speculative-pre-warming) with `mcp` or `rpc`. It can run the handshake while you choose arguments. Leave it off for fast servers or when you want discovery to start no programs. Raise `max_live` instead if you mostly switch between servers you already called.
+
 Treat `--catalog` as an independent permission to start specialists. It can enable operations outside the workspace. Read [backend setup](backends.md) before adding it. Keep approvals enabled in your client. Never grant a blanket approval to an entire catalog.
 
 ## Use JSON over stdin

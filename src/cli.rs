@@ -31,6 +31,7 @@ const GUIDE: &str = "Usage: bloody-tools [--root DIR] [--json] TOOL [ARGS]
        bloody-tools --blood DIR csv FILE         Override the bundled data tools with an absolute directory
 
 Workspace paths are relative to --root (default: current directory).
+Use --speculative-prewarm in mcp or rpc to start likely backends after replies.
 Use --allow-write, --allow-git or --allow-system to enable those tools in call, rpc or mcp.
 Sessions reject catalogs and external programs inside the workspace unless --trust-workspace-programs is set without --allow-write.
 Send {\"tool\":\"help\"} to call or rpc for enabled tools and {\"tool\":\"help\",\"args\":{\"name\":\"read\"}} for a schema.
@@ -46,6 +47,7 @@ struct Options {
     json: bool,
     help: bool,
     full: bool,
+    speculative_prewarm: bool,
     trust_workspace_programs: bool,
     permissions: Permissions,
     words: Vec<String>,
@@ -67,6 +69,7 @@ fn parse(args: Vec<String>, o: &mut Options) -> Result<()> {
             "--json" => o.json = true,
             "--help" | "-h" => o.help = true,
             "--full" => o.full = true,
+            "--speculative-prewarm" => o.speculative_prewarm = true,
             "--trust-workspace-programs" => o.trust_workspace_programs = true,
             "--allow-write" => o.permissions.write = true,
             "--allow-git" => o.permissions.git = true,
@@ -448,6 +451,11 @@ fn render(name: &str, a: &Args, r: &Reply, w: &mut impl Write) -> Result<()> {
 fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
     let name = o.words.first().map(String::as_str).unwrap_or("help");
     let words = o.words.get(1..).unwrap_or_default();
+    if o.speculative_prewarm && !o.help && !matches!(name, "mcp" | "rpc" | "help") {
+        return Err(Error::invalid(
+            "--speculative-prewarm is for mcp or rpc only",
+        ));
+    }
     if matches!(name, "--version" | "-V" | "version") {
         if o.json {
             writeln!(w, "{}", json!({"name":"bloody-tools","version":VERSION}))?
@@ -604,6 +612,9 @@ fn dispatch(o: &Options, w: &mut impl Write) -> Result<u8> {
         {
             ws.backends
                 .check_launch_roots(&ws.root, path, permissions.write)?;
+        }
+        if o.speculative_prewarm {
+            ws.backends.enable_prewarm();
         }
         return protocol::serve(
             name,

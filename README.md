@@ -130,6 +130,10 @@ For an existing project, pass the root once. Paths inside a request are relative
 
 Start with [the agent setup guide](docs/agents.md). The [sample request stream](examples/requests.jsonl) works from this folder. A session starts with workspace reads enabled. Add native Git, host metrics, and changes separately. An optional catalog grants additional powers independently of these flags.
 
+## Speculative pre-warming
+
+Add `--speculative-prewarm` to `mcp` or `rpc` to start a likely server while you choose arguments. It runs only the handshake and schema checks. The flag is off by default because it starts third-party programs. In a [Windows benchmark](docs/performance.md#speculative-pre-warming), a correct guess saved 370.0 ms of waiting on a synthetic slow server. See [settings and limits](docs/backends.md#speculative-pre-warming).
+
 ## What Bloody Tools can replace
 
 | Work | Bloody Tools commands | Runtime needed |

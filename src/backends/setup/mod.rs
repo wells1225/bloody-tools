@@ -788,6 +788,7 @@ pub(crate) fn run(
         let manifest = Manifest {
             version: 1,
             max_live: servers.len().min(4),
+            prewarm: Default::default(),
             servers,
         };
         let pair = match output::write(&dir, root, &manifest, &inventory, &connection, notes_lines)

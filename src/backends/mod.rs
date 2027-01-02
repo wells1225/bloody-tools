@@ -5,6 +5,7 @@ mod extras;
 mod gateway;
 mod hidden;
 mod packed;
+pub(crate) mod prewarm;
 mod schema;
 pub(crate) mod setup;
 mod wire;
@@ -14,6 +15,7 @@ use crate::{
     workspace::{limited, regular},
 };
 use client::{Client, Delivery, Request};
+use prewarm::{Prewarm, PrewarmConfig};
 use schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -59,6 +61,8 @@ struct Manifest {
         skip_serializing_if = "is_one"
     )]
     max_live: usize,
+    #[serde(default, skip_serializing_if = "PrewarmConfig::is_default")]
+    prewarm: PrewarmConfig,
     servers: BTreeMap<String, Server>,
 }
 
@@ -333,6 +337,7 @@ impl Manifest {
     }
 
     fn check(&self, indexed: bool) -> Result<()> {
+        self.prewarm.check()?;
         if !(1..=8).contains(&self.max_live) {
             return Err(config_error("Use a whole number from 1 to 8 for max_live"));
         }
@@ -408,6 +413,7 @@ fn check_catalog(servers: &BTreeMap<String, Server>) -> Result<()> {
     let manifest = Manifest {
         version: 1,
         max_live: 1,
+        prewarm: PrewarmConfig::default(),
         servers: servers.clone(),
     };
     manifest.check(true)
@@ -924,27 +930,38 @@ pub(crate) fn check_server_roots(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+enum SlotState {
+    Claimed,
+    WarmReady,
+}
+
+struct LiveEntry {
+    alias: String,
+    client: Client,
+    state: SlotState,
+}
+
 #[derive(Default)]
 pub(crate) struct Backends {
     servers: BTreeMap<String, Arc<Server>>,
     max_live: usize,
-    live: RefCell<Vec<(String, Client)>>,
+    live: RefCell<Vec<LiveEntry>>,
+    prewarm_config: PrewarmConfig,
+    prewarm: Option<Box<RefCell<Prewarm>>>,
     policy: Option<(PathBuf, bool)>,
 }
 
 impl Drop for Backends {
     fn drop(&mut self) {
-        // Close all inputs before any Client waits for its exit grace period.
-        for (_, client) in self.live.get_mut() {
-            client.shutdown();
-        }
+        self.disconnect();
     }
 }
 
 impl Backends {
     pub fn disconnect_if_exclusive(&self) {
         if self.max_live == 1 {
-            self.live.borrow_mut().clear();
+            self.disconnect();
         }
     }
 
@@ -988,6 +1005,8 @@ impl Backends {
                 .collect(),
             max_live: manifest.max_live,
             live: RefCell::default(),
+            prewarm_config: manifest.prewarm,
+            prewarm: None,
             policy: None,
         })
     }
@@ -1097,7 +1116,7 @@ impl Backends {
             .filter(|_| self.has(name))
             .ok_or_else(|| Error::new("unknown_tool", "Unknown or disabled backend tool"))?;
         let server = &self.servers[alias];
-        let tool = if self.action(name).is_some() {
+        let wire_tool = if self.action(name).is_some() {
             if args
                 .keys()
                 .any(|k| !matches!(k.as_str(), "reason" | "args"))
@@ -1113,7 +1132,7 @@ impl Backends {
             tool
         };
         if server.server_name == "t3-tool-gateway"
-            && tool == "tool_call"
+            && wire_tool == "tool_call"
             && (!args
                 .get("reason")
                 .and_then(Value::as_str)
@@ -1127,42 +1146,112 @@ impl Backends {
                 "Provide toolId and a one-line reason for the Gateway",
             ));
         }
-        self.deliver(root, alias, Request::Call(tool.into(), args))
+        let value = self.deliver(root, alias, Request::Call(wire_tool.into(), args))?;
+        self.record_backend(alias, tool);
+        Ok(value)
     }
 
-    fn deliver(&self, root: &Path, alias: &str, request: Request) -> Result<Value> {
-        let server = &self.servers[alias];
+    fn record_backend(&self, alias: &str, tool: &str) {
+        self.record(|| {
+            prewarm::Signal::ToolExecuted(prewarm::EventKey::Backend {
+                alias: alias.into(),
+                tool: tool.into(),
+            })
+        });
+    }
+
+    fn check_launch(&self, alias: &str, server: &Server) -> Result<()> {
         if let Some((policy_root, require_cwd)) = &self.policy {
             check_server_roots(policy_root, alias, server, *require_cwd)?;
         }
+        Ok(())
+    }
+
+    fn deliver(&self, root: &Path, alias: &str, mut request: Request) -> Result<Value> {
+        let server = &self.servers[alias];
+        self.check_launch(alias, server)?;
         let mut live = self.live.borrow_mut();
-        let (request, previous) = if let Some(i) = live.iter().position(|(name, _)| name == alias) {
-            let entry = live.remove(i);
-            match entry.1.request(request) {
+        let mut warm = self.prewarm.as_ref().map(|state| state.borrow_mut());
+        let config = &self.prewarm_config;
+        if let Some(state) = &mut warm {
+            state.reap(&mut live, config);
+            if let Some(client) = state.claim(alias)? {
+                live.push(LiveEntry {
+                    alias: alias.into(),
+                    client,
+                    state: SlotState::Claimed,
+                });
+            }
+        }
+        let previous;
+        if let Some(i) = live.iter().position(|e| e.alias == alias) {
+            let mut entry = live.remove(i);
+            match entry.client.request(request) {
                 Delivery::Delivered(value) => {
-                    if value.is_ok() {
+                    if entry.state == SlotState::WarmReady
+                        && let Some(state) = &mut warm
+                    {
+                        state.hit(alias, false);
+                        entry.state = SlotState::Claimed;
+                    }
+                    if value.is_ok() && server.idle_ms > 0 {
                         live.push(entry);
                     }
                     return value;
                 }
-                Delivery::Undelivered(original) => (original, Some(entry.1)),
+                Delivery::Undelivered(original) => {
+                    if entry.state == SlotState::WarmReady
+                        && let Some(state) = &mut warm
+                    {
+                        state.miss(alias, config, true);
+                    }
+                    request = original;
+                    previous = Some(entry.client);
+                }
             }
         } else {
-            let previous = (live.len() == self.max_live).then(|| {
-                let slot = live
-                    .iter()
-                    .position(|(_, client)| !client.running())
-                    .unwrap_or(0);
-                live.remove(slot).1
-            });
-            (request, previous)
-        };
+            previous = self.make_room(&mut live, warm.as_deref_mut());
+        }
         let client = Client::start(Arc::clone(server), root, previous)?;
         let outcome = client.request(request).into_result();
-        if outcome.is_ok() && server.idle_ms > 0 {
-            live.push((alias.into(), client));
+        if outcome.is_ok() {
+            if let Some(state) = &mut warm {
+                state.success(alias);
+            }
+            if server.idle_ms > 0 {
+                live.push(LiveEntry {
+                    alias: alias.into(),
+                    client,
+                    state: SlotState::Claimed,
+                });
+            }
         }
         outcome
+    }
+
+    fn make_room(
+        &self,
+        live: &mut Vec<LiveEntry>,
+        mut warm: Option<&mut Prewarm>,
+    ) -> Option<Client> {
+        let config = &self.prewarm_config;
+        if live.len() + warm.as_deref().map_or(0, Prewarm::pending_count) < self.max_live {
+            return None;
+        }
+        let stopped = live.iter().position(|e| !e.client.running());
+        if stopped.is_none() && warm.as_mut().is_some_and(|s| s.evict_pending(config)) {
+            return None;
+        }
+        let slot = stopped
+            .or_else(|| live.iter().position(|e| e.state == SlotState::WarmReady))
+            .unwrap_or(0);
+        let entry = live.remove(slot);
+        if entry.state == SlotState::WarmReady
+            && let Some(state) = warm
+        {
+            state.miss(&entry.alias, config, stopped.is_some());
+        }
+        Some(entry.client)
     }
 
     pub fn offers_prompts(&self) -> bool {
@@ -1208,7 +1297,9 @@ impl Backends {
                     .is_some_and(|server| server.offered.prompts.contains_key(*prompt))
             })
             .ok_or_else(|| Error::new("unknown_prompt", "Unknown prompt"))?;
-        self.deliver(root, alias, Request::Prompt(prompt.to_owned(), args))
+        let value = self.deliver(root, alias, Request::Prompt(prompt.to_owned(), args))?;
+        self.record_backend(alias, prompt);
+        Ok(value)
     }
 
     pub fn read(&self, root: &Path, uri: &str) -> Result<Value> {
@@ -1224,7 +1315,9 @@ impl Backends {
             .max_by_key(|&(_, score)| score)
             .map(|(alias, _)| alias)
             .ok_or_else(|| Error::new("not_found", "Resource not found"))?;
-        self.deliver(root, alias, Request::Read(uri.to_owned()))
+        let value = self.deliver(root, alias, Request::Read(uri.to_owned()))?;
+        self.record_backend(alias, "resources/read");
+        Ok(value)
     }
 }
 
