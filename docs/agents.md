@@ -49,7 +49,7 @@ If the prompt gives enough information, answer directly. Otherwise, use the narr
 | Which records qualify? | `jsonl` with `where` and `eq` for strings or `equals_json:"true"` for a boolean. Add `pointer` for a field or `count:true` for a total. |
 | What changed? | `diff` with `left` and `right` for two files. |
 
-Call enabled data tools such as `bloody_tools_csv` or `bloody_tools_markdown` directly. For Markdown section text, use `action:"section"` and the heading.
+Call enabled data tools such as `bloody_tools_csv` or `bloody_tools_markdown` directly. For Markdown section text, use `action:"section"` and the heading. See the [repeatable tool selection checks](tool-accuracy.md) for examples of scoring first calls.
 
 ## Enable additional capabilities
 

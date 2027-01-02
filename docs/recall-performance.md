@@ -56,7 +56,7 @@ The median native write took 2.16 ms (2.08–2.18). P95 reached 19.15 ms over 40
 
 ## Reproduce
 
-Build both Blood versions with the same compiler and options from [the build guide](build.md). Keep each binary under its own path. Build [Bloody Tools Recall](https://github.com/wells1225/bloody-tools/blob/v0.7.0/tools/recall/README.md) separately. From the repository root, run the following commands with absolute paths to the executables.
+Build both Blood versions with the same compiler and options from [the build guide](build.md). Keep each binary under its own path. Build [Bloody Tools Recall](https://github.com/wells1225/bloody-tools/blob/v0.8.0/tools/recall/README.md) separately. From the repository root, run the following commands with absolute paths to the executables.
 
 ```sh
 node tools/memory/tests/test_snapshot.mjs CANDIDATE

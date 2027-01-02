@@ -145,19 +145,18 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 }
 
 #[cfg(unix)]
-fn create_private(path: &Path) -> Result<fs::File> {
+pub(super) fn create_private(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    Ok(file)
+        .open(path)
 }
 
 #[cfg(windows)]
-fn create_private(path: &Path) -> Result<fs::File> {
-    Ok(change::private_file(path)?)
+pub(super) fn create_private(path: &Path) -> io::Result<fs::File> {
+    change::private_file(path)
 }
 
 fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

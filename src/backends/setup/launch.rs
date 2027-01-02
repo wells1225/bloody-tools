@@ -328,7 +328,11 @@ impl Entry {
         }
         env.sort();
         env.dedup();
-        if base(Path::new(&self.command)).eq_ignore_ascii_case("bloody-tools") {
+        let program = base(Path::new(&self.command));
+        if program.eq_ignore_ascii_case("brisk") {
+            return Err("For an earlier installation, run bloody-tools switch --upgrade");
+        }
+        if program.eq_ignore_ascii_case("bloody-tools") {
             return Err(SELF_LAUNCH);
         }
         let official = match_official(&self.command, &self.args);
