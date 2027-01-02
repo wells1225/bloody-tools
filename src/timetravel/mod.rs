@@ -16,9 +16,15 @@ use std::{
 };
 
 const DEFAULT_CAP: u64 = 33_554_432;
+const TEMP_PREFIX: &str = ".bloody-tools-tt-";
 // Keep room for a final gap marker and growth of the two sequence counters.
 const RESERVE: u64 = 256;
 type Files = BTreeMap<String, FileState>;
+
+struct ResolvedState {
+    files: Files,
+    fork_overrides: Files,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct MaterializedPos {
@@ -30,6 +36,8 @@ struct MaterializedPos {
 struct BranchMeta {
     parent: Option<String>,
     fork_before_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fork_overrides: Files,
     created_unix_ms: u64,
     tip_seq: u64,
     has_gap: bool,
@@ -50,6 +58,7 @@ impl BranchMeta {
     fn new(parent: Option<String>, tip_seq: u64) -> Self {
         Self {
             fork_before_seq: parent.as_ref().map(|_| tip_seq + 1),
+            fork_overrides: Files::new(),
             parent,
             tip_seq,
             created_unix_ms: now(),
@@ -104,12 +113,11 @@ impl StoreMeta {
         Ok(())
     }
 
-    fn fork(&mut self, name: String) {
+    fn fork(&mut self, name: String, fork_overrides: Files) {
         let parent = std::mem::replace(&mut self.materialized.branch, name.clone());
-        self.branches.insert(
-            name,
-            BranchMeta::new(Some(parent), self.materialized.applied_through_seq),
-        );
+        let mut branch = BranchMeta::new(Some(parent), self.materialized.applied_through_seq);
+        branch.fork_overrides = fork_overrides;
+        self.branches.insert(name, branch);
     }
 }
 
@@ -405,7 +413,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::invalid("Missing output directory"))?;
     let mut temp = tempfile::Builder::new()
-        .prefix(".bloody-tools-tt-")
+        .prefix(TEMP_PREFIX)
         .make_in(parent, create_private)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
@@ -437,11 +445,18 @@ impl Recorder {
     pub fn start(ws: &Workspace, dir: &Path, cap: Option<u64>) -> Result<Self> {
         let mut store = Self::open(ws, dir, Mode::Record, cap)?;
         let pos = &store.meta.materialized;
-        if pos.applied_through_seq < store.meta.branches[&pos.branch].tip_seq {
+        let branch = &store.meta.branches[&pos.branch];
+        if branch.has_gap {
+            eprintln!(
+                "Warning: recording paused on branch {} due to an existing recording gap.",
+                pos.branch
+            );
+        } else if pos.applied_through_seq < branch.tip_seq {
+            let overrides = store.expected(pos, false)?.fork_overrides;
             let name = store.next_branch();
             let path = store.branch_path(&name);
             create_private(&path)?;
-            store.meta.fork(name);
+            store.meta.fork(name, overrides);
             if let Err(e) = store.save() {
                 let _ = fs::remove_file(path);
                 return Err(e);
@@ -820,6 +835,7 @@ impl Recorder {
             return;
         }
         branch.has_gap = true;
+        eprintln!("Warning: recording gap on branch {name}. Recording is paused.");
         let marker = json!({"branch":name,"seq":self.next_seq,"recording_gap":true});
         let _ = self.line(marker.to_string().into_bytes(), 40);
         self.dirty = true;

@@ -221,11 +221,11 @@ impl Recorder {
 
     // Walk toward the root with a monotonically shrinking upper bound. A
     // grandchild can fork earlier than the point its parent diverged.
-    pub(super) fn lineage(
-        &self,
-        pos: &MaterializedPos,
+    fn ancestry<'a>(
+        &'a self,
+        pos: &'a MaterializedPos,
         require_complete: bool,
-    ) -> Result<Vec<CallRecord>> {
+    ) -> Result<Vec<(&'a str, u64)>> {
         let mut name = &pos.branch;
         let mut through = pos.applied_through_seq;
         let mut chain = vec![];
@@ -244,7 +244,7 @@ impl Recorder {
             if require_complete && branch.has_gap {
                 return Err(branch.gap_error(name));
             }
-            chain.push((name, through));
+            chain.push((name.as_str(), through));
             match (&branch.parent, branch.fork_before_seq) {
                 (Some(parent), Some(fork)) if fork > 0 => {
                     through = through.min(fork - 1);
@@ -254,8 +254,17 @@ impl Recorder {
                 _ => return Err(incomplete(format!("Invalid fork on branch {name}"))),
             }
         }
+        chain.reverse();
+        Ok(chain)
+    }
+
+    pub(super) fn lineage(
+        &self,
+        pos: &MaterializedPos,
+        require_complete: bool,
+    ) -> Result<Vec<CallRecord>> {
         let mut calls = vec![];
-        for (name, limit) in chain.into_iter().rev() {
+        for (name, limit) in self.ancestry(pos, require_complete)? {
             if calls.len() as u64 >= limit {
                 continue;
             }
@@ -266,7 +275,7 @@ impl Recorder {
                 }
                 let call: CallRecord = log_entry(row, name)?;
                 if call.seq != calls.len() as u64 + 1
-                    || call.branch != *name
+                    || call.branch != name
                     || (require_complete && call.recording_gap)
                 {
                     return Err(incomplete(format!(
@@ -392,13 +401,36 @@ impl Recorder {
             "first_divergence_seq":(shared < total).then_some(shared + 1),"calls":calls,"files":files}))
     }
 
-    fn expected(&self, pos: &MaterializedPos, head: bool) -> Result<Files> {
-        self.states(pos, head, &self.lineage(pos, true)?)
+    pub(super) fn expected(&self, pos: &MaterializedPos, head: bool) -> Result<ResolvedState> {
+        let calls = self.lineage(&self.tip(&pos.branch)?, true)?;
+        let mut files = self.states(pos, head, &calls)?;
+        // Only the first later change to a path observes its state before replay.
+        // Keep that evidence on a fork even if its first call has no file effects.
+        let mut first_before = BTreeMap::new();
+        for call in &calls[pos.applied_through_seq as usize..] {
+            for effect in &call.file_effects {
+                first_before.entry(&effect.path).or_insert(&effect.before);
+            }
+        }
+        let mut fork_overrides = Files::new();
+        for (path, before) in first_before {
+            let applied = files
+                .get_mut(path)
+                .ok_or_else(|| incomplete(format!("Missing baseline for {path}")))?;
+            if applied != before {
+                applied.clone_from(before);
+                fork_overrides.insert(path.clone(), before.clone());
+            }
+        }
+        Ok(ResolvedState {
+            files,
+            fork_overrides,
+        })
     }
 
     fn states(&self, pos: &MaterializedPos, head: bool, calls: &[CallRecord]) -> Result<Files> {
         let mut files = self.meta.baselines.clone();
-        let mut start = 0;
+        let mut checkpoint_through = None;
         if head && let Some(name) = &self.meta.branches[&pos.branch].head_checkpoint {
             if *name != format!("{}-head.json", pos.branch) {
                 return Err(incomplete(format!(
@@ -409,16 +441,29 @@ impl Recorder {
             let checkpoint = Checkpoint::load(&self.dir.join("checkpoints").join(name))?;
             if checkpoint.through <= pos.applied_through_seq {
                 files.extend(checkpoint.files);
-                start = checkpoint.through as usize;
+                checkpoint_through = Some(checkpoint.through);
             }
         }
-        for call in &calls[start..] {
-            for effect in &call.file_effects {
-                *files
-                    .get_mut(&effect.path)
-                    .ok_or_else(|| incomplete(format!("Missing baseline for {}", effect.path)))? =
-                    effect.after.clone();
+        let mut start = checkpoint_through.unwrap_or(0);
+        for (name, limit) in self.ancestry(pos, true)? {
+            let branch = &self.meta.branches[name];
+            if let Some(fork) = branch.fork_before_seq
+                && fork - 1 <= limit
+                && checkpoint_through.is_none_or(|seq| seq < fork - 1)
+            {
+                files.extend(branch.fork_overrides.clone());
             }
+            if limit <= start {
+                continue;
+            }
+            for call in &calls[start as usize..limit as usize] {
+                for effect in &call.file_effects {
+                    *files.get_mut(&effect.path).ok_or_else(|| {
+                        incomplete(format!("Missing baseline for {}", effect.path))
+                    })? = effect.after.clone();
+                }
+            }
+            start = limit;
         }
         Ok(files)
     }
@@ -484,14 +529,20 @@ impl Recorder {
         )
     }
 
-    fn referenced_blobs(&self) -> Result<std::collections::BTreeSet<String>> {
+    fn referenced_blobs(&self) -> Result<(std::collections::BTreeSet<String>, Vec<PathBuf>)> {
         let mut live = std::collections::BTreeSet::new();
+        let mut temps = Vec::new();
         let mut retain = |hash: &str| -> Result<()> {
             self.blob_path(hash)?;
             live.insert(hash.to_ascii_lowercase());
             Ok(())
         };
-        for state in self.meta.baselines.values() {
+        let overrides = self
+            .meta
+            .branches
+            .values()
+            .flat_map(|b| b.fork_overrides.values());
+        for state in self.meta.baselines.values().chain(overrides) {
             if let Some(hash) = &state.blob {
                 retain(hash)?;
             }
@@ -518,14 +569,21 @@ impl Recorder {
             }
         }
         for entry in fs::read_dir(self.dir.join("checkpoints"))? {
-            let checkpoint = Checkpoint::load(&entry?.path())?;
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX)
+                && entry.file_type()?.is_file()
+            {
+                temps.push(entry.path());
+                continue;
+            }
+            let checkpoint = Checkpoint::load(&entry.path())?;
             for state in checkpoint.files.values() {
                 if let Some(hash) = &state.blob {
                     retain(hash)?;
                 }
             }
         }
-        Ok(live)
+        Ok((live, temps))
     }
 
     fn gc(&mut self, flags: &[String]) -> Result<Value> {
@@ -541,10 +599,13 @@ impl Recorder {
                 .ok_or_else(|| Error::invalid("Expected --max-bytes N >= 512"))?,
             _ => return Err(Error::invalid("Use replay gc STORE [--max-bytes N]")),
         };
-        let live = self.referenced_blobs()?;
+        let (live, temps) = self.referenced_blobs()?;
         let mut orphans = Vec::new();
         let mut dirs = Vec::new();
         let mut reclaimed = 0;
+        for path in &temps {
+            reclaimed += fs::metadata(path)?.len();
+        }
         for entry in fs::read_dir(self.dir.join("blobs"))? {
             let entry = entry?;
             let name = entry.file_name();
@@ -585,7 +646,7 @@ impl Recorder {
                 "Remaining store requires {remaining} bytes, above the {cap}-byte limit. Increase --max-bytes or delete unused leaf branches with replay delete."
             )));
         }
-        for path in &orphans {
+        for path in orphans.iter().chain(&temps) {
             fs::remove_file(path)?;
         }
         for dir in dirs {
@@ -646,9 +707,10 @@ impl Recorder {
         let target = self.expected(&to, matches!(mode, Restore::Checkout))?;
         let mut snapshot = Files::new();
         let mut changes = vec![];
-        for (name, old) in &expected {
+        for (name, old) in &expected.files {
             let path = ws.path(name, true)?;
             let after = target
+                .files
                 .get(name)
                 .ok_or_else(|| incomplete(format!("Missing baseline for {name}")))?;
             self.contents(after)?;
@@ -699,7 +761,7 @@ impl Recorder {
         };
         next.materialized = to;
         let created_branch = if let Restore::Retry(name) = mode {
-            next.fork(name.clone());
+            next.fork(name.clone(), target.fork_overrides);
             Some(name)
         } else {
             None

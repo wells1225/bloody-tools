@@ -89,6 +89,125 @@ fn record(f: &Fixture) {
     );
 }
 
+fn record_hand_edit(f: &Fixture) {
+    run(
+        f,
+        &["--record", "store", "write", "a.txt", "one", "--apply"],
+    );
+    f.file("work/a.txt", "one plus hand edit");
+    rpc(
+        f,
+        &[
+            json!({"tool":"edit","args":{"path":"a.txt","old":"one","new":"two","expect":sha("one plus hand edit"),"apply":true}}),
+        ],
+    );
+}
+
+#[test]
+fn rewind_and_retry_preserve_hand_edits_even_when_retry_diverges() {
+    let f = fixture();
+    record_hand_edit(&f);
+    replay(&f, "rewind", &["2"]);
+    file(&f, "a.txt", Some("one plus hand edit"));
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("two plus hand edit"));
+    replay(&f, "retry", &["2", "--name", "b1"]);
+    file(&f, "a.txt", Some("two plus hand edit"));
+    fails(
+        &f,
+        &[
+            "--root",
+            "work",
+            "--allow-write",
+            "replay",
+            "retry",
+            "store",
+            "2",
+            "--branch",
+            "main",
+            "--name",
+            "b2",
+            "--set",
+            "old=missing",
+        ],
+        "not_found",
+        "seq 2",
+    );
+    assert_eq!(rows(&f, "b2")[0]["file_effects"], json!([]));
+    file(&f, "a.txt", Some("one plus hand edit"));
+    replay(&f, "gc", &[]);
+    assert_blob(&f, "one plus hand edit");
+    let diff = replay(&f, "diff", &["main", "b2"]);
+    assert_eq!(
+        diff["files"][0]["after"]["sha256"],
+        sha("one plus hand edit")
+    );
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("two plus hand edit"));
+}
+
+#[test]
+fn rewind_restores_hand_deletion_and_retry_recreates_file() {
+    let f = fixture();
+    run(
+        &f,
+        &["--record", "store", "write", "a.txt", "one", "--apply"],
+    );
+    fs::remove_file(f.0.path().join("work/a.txt")).unwrap();
+    run(
+        &f,
+        &["--record", "store", "write", "a.txt", "two", "--apply"],
+    );
+    replay(&f, "rewind", &["2"]);
+    file(&f, "a.txt", None);
+    replay(&f, "retry", &["2", "--name", "b1"]);
+    file(&f, "a.txt", Some("two"));
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("two"));
+}
+
+#[test]
+fn consecutive_rewinds_resolve_the_next_change_per_path() {
+    let f = fixture();
+    run(&f, &["--record", "store", "write", "x", "first", "--apply"]);
+    record_hand_edit(&f);
+    fs::remove_file(f.0.path().join("work/x")).unwrap();
+    run(&f, &["--record", "store", "write", "x", "last", "--apply"]);
+
+    replay(&f, "rewind", &["3"]);
+    file(&f, "a.txt", Some("one plus hand edit"));
+    file(&f, "x", None);
+    replay(&f, "rewind", &["2"]);
+    file(&f, "a.txt", None);
+    file(&f, "x", None);
+    replay(&f, "rewind", &["1"]);
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("two plus hand edit"));
+    file(&f, "x", Some("last"));
+}
+
+#[test]
+fn read_only_forks_inherit_the_first_later_before_image_per_path() {
+    let f = fixture();
+    record_hand_edit(&f);
+    f.file("work/a.txt", "later");
+    rpc(
+        &f,
+        &[
+            json!({"tool":"write","args":{"path":"a.txt","content":"last","apply":true,"expect":sha("later")}}),
+        ],
+    );
+    replay(&f, "rewind", &["2"]);
+    run(&f, &["--record", "store", "read", "a.txt"]);
+    file(&f, "a.txt", Some("one plus hand edit"));
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("last"));
+    replay(&f, "retry", &["2", "--branch", "b1", "--name", "b2"]);
+    file(&f, "a.txt", Some("one plus hand edit"));
+    replay(&f, "checkout", &["main"]);
+    file(&f, "a.txt", Some("last"));
+}
+
 #[test]
 fn retry_rebinds_unique_edit_and_clips_each_ancestor() {
     let f = fixture();
@@ -646,6 +765,7 @@ fn spills_large_payloads_trims_torn_tail_and_honors_store_cap() {
     );
     let output = f.run(
         &[
+            "--json",
             "--root",
             "work",
             "--record",
@@ -659,7 +779,24 @@ fn spills_large_payloads_trims_torn_tail_and_honors_store_cap() {
         ],
         text.as_bytes(),
     );
-    assert!(output.status.success(), "{output:?}");
+    let again = f.run(
+        &[
+            "--json", "--root", "work", "--record", "capped", "read", "a",
+        ],
+        &[],
+    );
+    for (out, warning) in [(output, "recording gap"), (again, "existing recording gap")] {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["ok"],
+            true
+        );
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains(warning) && stderr.contains("main") && stderr.contains("paused"),
+            "{stderr}"
+        );
+    }
     file(&f, "extra", Some(&text));
     assert!(bytes(&f.0.path().join("capped")) <= 2048);
     assert_eq!(
@@ -1125,6 +1262,27 @@ fn live_backend_calls_are_recorded_once_and_never_redispatched() {
         }
         assert_eq!(starts(), "xxx");
     }
+}
+
+#[test]
+fn gc_reclaims_only_aborted_checkpoint_temps_after_validating_history() {
+    let f = fixture();
+    record(&f);
+    let temp = "store/checkpoints/.bloody-tools-tt-aborted";
+    f.file(temp, "partial");
+    let gc = replay(&f, "gc", &[]);
+    assert_eq!(gc["removed_blobs"], 0);
+    assert_eq!(gc["reclaimed_bytes"], 7);
+    assert!(!f.0.path().join(temp).exists());
+    f.file(temp, "partial");
+    f.file("store/checkpoints/orphaned.json", "{");
+    fails(
+        &f,
+        &["replay", "gc", "store"],
+        "incomplete_history",
+        "orphaned.json",
+    );
+    assert!(f.0.path().join(temp).exists());
 }
 
 #[test]
