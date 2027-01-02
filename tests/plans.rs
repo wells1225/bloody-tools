@@ -220,35 +220,35 @@ fn listing_grants_separate_files_children_and_subtrees() {
     );
 }
 
+fn fixture_git(f: &Fixture, args: &[&str]) {
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(f.0.path())
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[test]
 fn git_requires_recursive_grants_for_directory_pathspecs() {
     let f = Fixture::new();
     f.file("dir/file", "one\n");
     f.file("deleted.txt", "removed\n");
-    for args in [
-        vec!["init", "-q"],
-        vec!["add", "dir/file", "deleted.txt"],
-        vec![
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "fixture",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(f.0.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    fixture_git(&f, &["init", "-q"]);
+    fixture_git(&f, &["add", "dir/file", "deleted.txt"]);
+    fixture_git(&f, &["commit", "-qm", "fixture"]);
     f.file("dir/file", "two\n");
     fs::remove_file(f.0.path().join("deleted.txt")).unwrap();
     let git = |args: Value, grant: &str| {
@@ -279,6 +279,76 @@ fn git_requires_recursive_grants_for_directory_pathspecs() {
         );
     }
 }
+
+#[test]
+fn git_file_grants_exclude_deleted_and_replaced_subtrees() {
+    let f = Fixture::new();
+    f.file("secret/a.txt", "private\n");
+    f.file("deleted.txt", "removed\n");
+    f.file("a[1].txt", "literal\n");
+    f.file("a1.txt", "other\n");
+    fixture_git(&f, &["init", "-q"]);
+    fixture_git(&f, &["add", "."]);
+    fixture_git(&f, &["commit", "-qm", "subtree"]);
+    fs::remove_dir_all(f.0.path().join("secret")).unwrap();
+    fs::remove_file(f.0.path().join("deleted.txt")).unwrap();
+    f.file("a[1].txt", "changed\n");
+    f.file("a1.txt", "unrelated\n");
+
+    let git = |action: &str, path: &str, grant: &str, staged: bool| {
+        let mut args = json!({"action":action,"path":path});
+        if staged {
+            args["staged"] = json!(true);
+        }
+        let r = frames(
+            &f,
+            &[FLAG, "--allow-git", "plan"],
+            &[scoped("git", args, grant)],
+        )
+        .remove(0);
+        r["data"]["output"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_owned()
+    };
+    for grant in ["*", "secret"] {
+        assert_eq!(git("diff", "secret", grant, false), "");
+        assert_eq!(git("log", "secret", grant, false), "");
+        let status = git("status", "secret", grant, false);
+        assert!(
+            status.lines().all(|line| line.starts_with("## ")),
+            "{status}"
+        );
+    }
+    assert!(git("diff", "deleted.txt", "deleted.txt", false).contains("-removed"));
+    let literal = git("diff", "a[1].txt", "*", false);
+    assert!(
+        literal.contains("+changed") && !literal.contains("unrelated"),
+        "{literal}"
+    );
+    fixture_git(&f, &["add", "-u"]);
+    assert!(git("diff", "secret", "secret", true).is_empty());
+    f.file("secret", "replacement\n");
+    fixture_git(&f, &["add", "secret"]);
+    let staged = git("diff", "secret", "secret", true);
+    assert!(
+        staged.contains("+replacement") && !staged.contains("secret/a.txt"),
+        "{staged}"
+    );
+    fixture_git(&f, &["commit", "-qm", "replacement"]);
+    let log = git("log", "secret", "secret", false);
+    assert!(
+        log.contains("replacement") && !log.contains("subtree"),
+        "{log}"
+    );
+    f.file("secret", "edited\n");
+    let diff = git("diff", "secret", "secret", false);
+    assert!(
+        diff.contains("+edited") && !diff.contains("secret/a.txt"),
+        "{diff}"
+    );
+}
+
 #[test]
 fn startup_flag_isolates_cli_call_rpc_and_both_mcp_modes() {
     let f = Fixture::new();
@@ -1150,7 +1220,16 @@ fn paths_follow_host_separator_and_name_rules() {
     }
 }
 
-fn backend_reply(result: Value, slow: bool) -> Value {
+fn backend_plan() -> Value {
+    let mut p = plan(
+        json!([call("inspect", "demo__check", json!({}))]),
+        Value::Null,
+    );
+    p["needs"] = json!(["backend:demo"]);
+    p
+}
+
+fn backend_reply(p: Value, result: Value, delay_ms: u64, timeout_ms: u64) -> Value {
     let f = Fixture::new();
     let outside = Fixture::new();
     let dir = outside.0.path();
@@ -1165,8 +1244,10 @@ fn backend_reply(result: Value, slow: bool) -> Value {
     for (i, result) in replies.iter().enumerate() {
         let response = json!({"jsonrpc":"2.0","id":i+1,"result":result}).to_string();
         peer.push_str("lines.next().unwrap().unwrap();");
-        if slow && i == 2 {
-            peer.push_str("std::thread::sleep(std::time::Duration::from_millis(250));");
+        if i == 2 {
+            peer.push_str(&format!(
+                "std::thread::sleep(std::time::Duration::from_millis({delay_ms}));"
+            ));
         }
         peer.push_str(&format!("println!(\"{{}}\", {response:?});"));
         if i == 0 {
@@ -1188,22 +1269,16 @@ fn backend_reply(result: Value, slow: bool) -> Value {
     outside.file(
         "catalog.json",
         json!({"version":1,"servers":{"demo":{
-            "server_name":"fixture","command":exe,"cwd":dir,"allow":["check"],"tools":{"check":tool}
+            "server_name":"fixture","command":exe,"cwd":dir,"allow":["check"],"tools":{"check":tool},
+            "timeout_ms":timeout_ms
         }}})
         .to_string(),
     );
-    let mut p = plan(
-        json!([call("inspect", "demo__check", json!({}))]),
-        Value::Null,
-    );
-    p["needs"] = json!(["backend:demo"]);
-    if slow {
-        p["limits"] = json!({"timeout_ms":150});
-    }
     frames(
         &f,
         &[
             FLAG,
+            "--allow-write",
             "--catalog",
             dir.join("catalog.json").to_str().unwrap(),
             "plan",
@@ -1216,8 +1291,10 @@ fn backend_reply(result: Value, slow: bool) -> Value {
 #[test]
 fn backend_errors_include_only_a_bounded_single_line_excerpt() {
     let r = backend_reply(
+        backend_plan(),
         json!({"isError":true,"content":[{"type":"text","text":format!("Missing\ncolumn {} END","é".repeat(300))}]}),
-        false,
+        0,
+        5000,
     );
     assert_eq!(r["error"]["code"], "backend_error", "{r}");
     let msg = r["error"]["message"].as_str().unwrap();
@@ -1230,13 +1307,56 @@ fn backend_errors_include_only_a_bounded_single_line_excerpt() {
 
 #[test]
 fn late_backend_success_is_reported_before_timeout() {
-    let r = backend_reply(json!({"content":[{"type":"text","text":"done"}]}), true);
+    let mut p = backend_plan();
+    p["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"next","op":"let","expr":1}));
+    p["limits"] = json!({"timeout_ms":150});
+    let r = backend_reply(
+        p,
+        json!({"content":[{"type":"text","text":"done"}]}),
+        250,
+        5000,
+    );
     let err = &r["error"];
     assert_eq!(err["code"], "timeout", "{r}");
     assert_eq!(err["outcome_unknown"], true, "{r}");
     let msg = err["message"].as_str().unwrap();
     assert!(
-        msg.contains("[inspect]") && !msg.contains("increase timeout_ms"),
+        msg.contains("Step next: Plan exceeded limits.timeout_ms")
+            && msg.contains("[inspect]")
+            && !msg.contains("increase timeout_ms"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn backend_timeout_after_write_preserves_both_steps() {
+    let mut p = plan(
+        json!([
+            call(
+                "a",
+                "write",
+                json!({"path":"saved","content":"done","apply":true})
+            ),
+            call("b", "demo__check", json!({}))
+        ]),
+        Value::Null,
+    );
+    p["needs"] = json!(["write", "backend:demo"]);
+    p["limits"] = json!({"timeout_ms":5000});
+    let r = backend_reply(p, json!({"content":[]}), 350, 150);
+    let err = &r["error"];
+    assert_eq!(err["code"], "timeout", "{r}");
+    assert_eq!(err["outcome_unknown"], true, "{r}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("Step b")
+            && msg.contains("Backend timed out.")
+            && msg.contains("outcome is unknown")
+            && !msg.contains("limits.timeout_ms")
+            && msg.contains("Completed side-effect steps: [a]"),
         "{msg}"
     );
 }
@@ -1393,6 +1513,37 @@ fn deadline_includes_hooks_and_parallel_errors_name_the_failed_step() {
         execute_plan(&verified, &mut SlowHook).unwrap_err().code,
         "timeout"
     );
+}
+
+#[test]
+fn large_string_arrays_are_data_but_cannot_supply_paths() {
+    let f = Fixture::new();
+    let names: Vec<_> = (0..300).map(|i| format!("file{i}")).collect();
+    let mut p = plan(
+        json!([{"id":"names","op":"let","expr":names}]),
+        json!({"$count":{"$ref":"names"}}),
+    );
+    let r = run(&f, &p);
+    assert_eq!(r["data"]["output"], 300, "{r}");
+    p["steps"].as_array_mut().unwrap().push(call(
+        "inspect",
+        "read",
+        json!({"path":{"$ref":"names[0]"}}),
+    ));
+    let r = frames(&f, &[FLAG, "plan", "--check"], &[p]).remove(0);
+    assert_eq!(r["error"]["code"], "denied", "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Untrusted dynamic args.path"),
+        "{r}"
+    );
+
+    let groups = vec![&names[..256]; 5];
+    let p = plan(json!([]), json!({"$count":groups}));
+    let r = run(&f, &p);
+    assert_eq!(r["data"]["output"], 5, "{r}");
 }
 
 #[test]

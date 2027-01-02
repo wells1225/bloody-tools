@@ -128,6 +128,8 @@ The call budget uses the larger branch of each `if` and the maximum iterations o
 
 Verification and execution share `limits.timeout_ms`. A verification error runs zero steps. File types, dynamic arguments, and data-dependent conditions can still fail during execution. A running tool can finish after the deadline. If a plan fails after an applied write, network call, or backend call completes, the error sets `outcome_unknown` to `true` and names the completed step IDs. Inspect their effects before retrying.
 
+A backend can return `isError` after partial server-side work, so inspect external state before retrying.
+
 Check `error.code` and `error.message`. Fix invalid JSON or fields for `invalid_json` and `invalid_argument`. Check `needs` for `capability_denied` and session permissions or paths for `denied`. Both denials exit with code 4 for an enabled CLI plan. Narrow work for `limit` or `timeout`. Check operands for `type_error` or `arithmetic`. Inspect the diagnostic for `blood_check`, `backend_error`, or an underlying tool error. If the outcome is unknown, verify external state before retrying.
 
 ## Reproduce the benchmark

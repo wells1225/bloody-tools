@@ -153,12 +153,12 @@ pub(super) struct Eval {
     ops: usize,
     budget: Budget,
 }
+pub(super) const PLAN_TIMEOUT: &str =
+    "Plan exceeded limits.timeout_ms. Reduce work or increase timeout_ms up to 30000";
+
 pub(super) fn check_time(deadline: Instant) -> Result<()> {
     if Instant::now() >= deadline {
-        return Err(Error::new(
-            "timeout",
-            "Plan exceeded limits.timeout_ms. Reduce work or increase timeout_ms up to 30000",
-        ));
+        return Err(Error::new("timeout", PLAN_TIMEOUT));
     }
     Ok(())
 }

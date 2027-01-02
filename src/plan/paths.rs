@@ -1,6 +1,6 @@
 use crate::{Error, Result, workspace::check_name};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 const MAX_PATH_BYTES: usize = 4_096;
 
@@ -73,7 +73,7 @@ impl Paths {
         !self.all
     }
 
-    pub fn compile(patterns: Option<&[String]>) -> Result<Self> {
+    pub fn compile(patterns: Option<&[String]>, deadline: Instant) -> Result<Self> {
         let mut allowed = GlobSetBuilder::new();
         let mut trees = GlobSetBuilder::new();
         let mut children = GlobSetBuilder::new();
@@ -91,6 +91,7 @@ impl Paths {
             )));
         }
         for p in patterns.unwrap_or_default() {
+            super::expr::check_time(deadline)?;
             if p.len() > MAX_PATH_PATTERN_BYTES {
                 return Err(Error::limit(format!(
                     "scope.paths pattern exceeds {MAX_PATH_PATTERN_BYTES} bytes"
@@ -176,4 +177,12 @@ impl Paths {
         };
         Ok((path, mode))
     }
+}
+
+#[test]
+fn expired_deadline_stops_pattern_compilation() {
+    let err = Paths::compile(Some(&["src/**".into()]), Instant::now())
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "timeout");
 }

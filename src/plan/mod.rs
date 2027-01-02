@@ -107,7 +107,7 @@ fn compile<'a>(ws: &'a Workspace, bytes: &[u8]) -> Result<VerifiedPlan<'a>> {
     let plan = Plan::parse(bytes)?;
     let deadline = start + Duration::from_millis(plan.limits.timeout_ms);
     expr::check_time(deadline)?;
-    let paths = paths::Paths::compile(plan.scope.paths.as_deref())?;
+    let paths = paths::Paths::compile(plan.scope.paths.as_deref(), deadline)?;
     let manifest = verify::verify(ws, &plan, &paths, deadline)?;
     if let Some(exe) = &ws.plan_blood_check {
         blood_witness::verify_with_blood(exe, &plan, &manifest.declared_needs)?;

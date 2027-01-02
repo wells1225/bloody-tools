@@ -1,7 +1,7 @@
 use super::{
     PlanResponse, Stats, VerifiedPlan,
     ast::{Effect, Plan, Step},
-    expr::{Budget, Eval, check_time},
+    expr::{Budget, Eval, PLAN_TIMEOUT, check_time},
     hooks::PlanHooks,
     paths::{PathMode, Paths},
 };
@@ -93,7 +93,7 @@ impl Call<'_> {
                             self.name
                         )));
                     }
-                    file_only = matches!(self.name, "grep" | "ls");
+                    file_only = matches!(self.name, "grep" | "ls" | "git");
                 }
                 PathMode::DirectoryOnly if !resolved.is_dir() => {
                     return Err(Error::denied(format!(
@@ -127,6 +127,7 @@ impl Call<'_> {
             if file_only {
                 let mut worker = ws.read_only_worker();
                 worker.permissions.file_only = true;
+                worker.permissions.git = self.name == "git" && ws.permissions.git;
                 execute(&worker, tool, &self.args)?
             } else {
                 execute(ws, tool, &self.args)?
@@ -168,9 +169,11 @@ impl Run<'_> {
         if self.side_effects.is_empty() {
             return err;
         }
-        if err.code == "timeout" {
+        if err.code == "timeout"
+            && let Some(prefix) = err.message.strip_suffix(PLAN_TIMEOUT)
+        {
             err.message =
-                "Plan exceeded limits.timeout_ms after side-effect steps completed.".into();
+                format!("{prefix}Plan exceeded limits.timeout_ms after side effects completed.");
         }
         err.message.push_str(&format!(
             " Completed side-effect steps: [{}]. Inspect their effects before retrying.",

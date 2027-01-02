@@ -139,7 +139,12 @@ impl Verifier<'_> {
                     .iter()
                     .map(|v| self.origin(v, env))
                     .collect::<Result<Vec<_>>>()?;
-                self.alternatives(&elements)?.map_or(Untrusted, Paths)
+                match self.alternatives(&elements) {
+                    Ok(Some(paths)) => Paths(paths),
+                    Ok(None) => Untrusted,
+                    Err(e) if e.code == "limit" => Untrusted,
+                    Err(e) => return Err(e),
+                }
             }
             Expr::Apply(op, args) => {
                 let values = args
