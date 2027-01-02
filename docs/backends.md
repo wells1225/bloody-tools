@@ -50,10 +50,14 @@ Each launch checks the live server identity and schemas. Tool calls execute agai
 
 Add `--speculative-prewarm` to `bloody-tools mcp` or `bloody-tools rpc` to start a likely server after sending a reply. The flag is off by default because even an unused server runs third-party code and consumes memory.
 
-Bloody Tools sends only `initialize`, `notifications/initialized`, and `tools/list` to check the server name and allowed schemas. It never sends a speculative `tools/call`, `prompts/get`, or `resources/read`, and requests no approval. A real request can reuse the server or wait for its handshake to finish.
+Bloody Tools sends only `initialize`, `notifications/initialized`, and `tools/list` to check the server name and allowed schemas. It never sends a speculative `tools/call`, `prompts/get`, or `resources/read`, and requests no approval.
+
+A real call can reuse a ready server. If the handshake is still in progress, the call waits up to the time left in the handshake's `timeout_ms`. The call itself then gets a separate `timeout_ms`.
 
 - Help by exact tool name selects its server. A scored help query needs a strong backend match. A native result at the top or close to the best score suppresses a guess. Exact matches across more servers than available slots also suppress it.
 - During the session, Bloody Tools learns which server usually follows the last one or two tools. It keeps up to 16 recent tools and 64 transition records. Native tools count as possible next calls, which lowers the odds of predicting a server.
+
+A sequence prediction can start a different server only when a slot is free. Set `max_live` to at least 2 to allow this while the previous server is active. With `max_live` set to 1, the previous server must idle out first.
 
 To tune the defaults, add this top-level `prewarm` block to the manifest and re-index. The block alone does not enable pre-warming.
 

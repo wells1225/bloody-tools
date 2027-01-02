@@ -217,6 +217,7 @@ struct PendingWarm {
     deadline: Instant,
     process: Arc<Process>,
     ready: mpsc::Receiver<WarmOutcome>,
+    finished: bool,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -241,8 +242,18 @@ impl PendingWarm {
             deadline,
             process,
             ready,
+            finished: false,
             worker: Some(worker),
         })
+    }
+
+    fn wait(
+        &mut self,
+        timeout: Duration,
+    ) -> std::result::Result<WarmOutcome, mpsc::RecvTimeoutError> {
+        let result = self.ready.recv_timeout(timeout);
+        self.finished = !matches!(result, Err(mpsc::RecvTimeoutError::Timeout));
+        result
     }
 
     fn abort(&self) {
@@ -252,7 +263,14 @@ impl PendingWarm {
 
 impl Drop for PendingWarm {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
+        if !self.finished {
+            self.abort();
+            // A detached helper can keep stdout open after the server exits.
+            let _ = self.wait(Duration::from_millis(160));
+        }
+        if self.finished
+            && let Some(worker) = self.worker.take()
+        {
             let _ = worker.join();
         }
     }
@@ -354,7 +372,8 @@ impl Prewarm {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => None,
             };
-            let pending = self.pending_warm.remove(i);
+            let mut pending = self.pending_warm.remove(i);
+            pending.finished = true;
             if let Some(outcome) = outcome {
                 if let Some(client) = self.complete(&pending.alias, outcome) {
                     live.push(LiveEntry {
@@ -383,9 +402,9 @@ impl Prewarm {
         let Some(i) = self.pending_warm.iter().position(|p| p.alias == alias) else {
             return Ok(None);
         };
-        let pending = self.pending_warm.remove(i);
+        let mut pending = self.pending_warm.remove(i);
         let remaining = pending.deadline.saturating_duration_since(Instant::now());
-        match pending.ready.recv_timeout(remaining) {
+        match pending.wait(remaining) {
             Ok(outcome) if !matches!(&outcome.result, Err(e) if e.code == "timeout") => {
                 let client = self.complete(alias, outcome);
                 if client.is_some() {

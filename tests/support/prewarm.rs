@@ -72,6 +72,28 @@ pub fn peer(alias: &str) {
         log(method);
         let result = match method {
             "initialize" => {
+                #[cfg(unix)]
+                if mode == "setsid-hang" {
+                    use std::os::unix::process::CommandExt;
+
+                    let mut helper = Command::new("/bin/sleep");
+                    helper
+                        .arg("8")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::inherit());
+                    // SAFETY: setsid is async-signal-safe between fork and exec.
+                    unsafe {
+                        helper.pre_exec(|| {
+                            if libc::setsid() == -1 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            Ok(())
+                        });
+                    }
+                    let mut child = helper.spawn().unwrap();
+                    log("detached");
+                    child.wait().unwrap();
+                }
                 if mode == "delay" {
                     sleep(Duration::from_millis(DELAY));
                 }
@@ -615,10 +637,37 @@ fn hung_and_eof() {
     s.close();
 }
 
+#[cfg(unix)]
+fn detached_stdout() {
+    let start_session = || {
+        let mut c = catalog();
+        c["servers"]["a"]["timeout_ms"] = 5000.into();
+        let mut s = Session::start(c, "rpc", true);
+        s.f.file("a.mode", "setsid-hang");
+        s.help("a__echo");
+        s.wait("a", "detached", 1);
+        s
+    };
+
+    let mut s = start_session();
+    let start = Instant::now();
+    s.call("b");
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "slow eviction"
+    );
+    s.close();
+
+    let s = start_session();
+    let start = Instant::now();
+    s.close();
+    assert!(start.elapsed() < Duration::from_millis(1500), "slow EOF");
+}
+
 fn sequence() {
     let mut c = catalog();
     c["max_live"] = 2.into();
-    c["servers"]["b"]["idle_ms"] = 220.into();
+    c["servers"]["b"]["idle_ms"] = 400.into();
     let mut s = Session::start(c, "rpc", true);
     let a = s.call("a");
     for n in 1..=3 {
@@ -642,5 +691,7 @@ pub fn test() {
     demand_and_exclusivity();
     failures();
     hung_and_eof();
+    #[cfg(unix)]
+    detached_stdout();
     sequence();
 }
