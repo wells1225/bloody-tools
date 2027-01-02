@@ -13,14 +13,14 @@ use std::{
     time::Duration,
 };
 
-const MAX_FILE: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 2 * 1024 * 1024;
 const MAX_DIFF_LINES: usize = 50_000;
 
-fn sha(data: &str) -> String {
+pub(crate) fn sha(data: &str) -> String {
     format!("{:x}", Sha256::digest(data.as_bytes()))
 }
 
-fn load(path: &Path) -> Result<String> {
+pub(crate) fn load(path: &Path) -> Result<String> {
     let data = limited(regular(path)?, MAX_FILE)?;
     text(&data)?;
     Ok(String::from_utf8(data).expect("checked UTF-8"))
@@ -45,7 +45,13 @@ impl io::Write for Excerpt {
     }
 }
 
-fn compare(left: &str, right: &str, old: &str, new: &str, bytes: usize) -> Result<Reply> {
+pub(crate) fn compare(
+    left: &str,
+    right: &str,
+    old: &str,
+    new: &str,
+    bytes: usize,
+) -> Result<Reply> {
     if [old, new].iter().any(|v| {
         memchr_iter(b'\n', v.as_bytes())
             .nth(MAX_DIFF_LINES)
@@ -220,7 +226,26 @@ pub(crate) fn replaceable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn persist(path: &Path, original: Option<&str>, new: &str) -> Result<()> {
+pub(crate) fn guarded_delete(path: &Path, digest: &str, apply: bool) -> Result<()> {
+    let mut file = regular(path)?;
+    file.try_lock().map_err(|_| conflict())?;
+    if file.metadata()?.permissions().readonly() {
+        return Err(Error::denied("Refusing to delete a read-only file"));
+    }
+    if sha(text(&limited(&mut file, MAX_FILE)?)?) != digest {
+        return Err(conflict());
+    }
+    let locked = Handle::from_file(file)?;
+    if locked != Handle::from_path(path)? {
+        return Err(conflict());
+    }
+    if apply {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn persist(path: &Path, original: Option<&str>, new: &str) -> Result<()> {
     if let Some(old) = original {
         return replace(path, old, new, MAX_FILE);
     }
@@ -267,7 +292,14 @@ fn checked_original(path: &Path, a: &Args) -> Result<Option<Original>> {
     Ok(Some(Original { text, digest }))
 }
 
-fn finish(a: &Args, path: &Path, current: Option<Original>, new: &str, n: usize) -> Result<Reply> {
+fn finish(
+    ws: &Workspace,
+    a: &Args,
+    path: &Path,
+    current: Option<Original>,
+    new: &str,
+    n: usize,
+) -> Result<Reply> {
     if new.len() > MAX_FILE {
         return Err(Error::limit("New file would exceed 2 MiB"));
     }
@@ -287,14 +319,41 @@ fn finish(a: &Args, path: &Path, current: Option<Original>, new: &str, n: usize)
     )?;
     let changed = original != Some(new);
     let apply = a.flag("apply") && changed;
+    let after = sha(new);
     if apply {
-        persist(path, original, new)?
+        if let Some(recorder) = &ws.recorder {
+            let mut recorder = recorder.borrow_mut();
+            let before = current
+                .as_ref()
+                .map(|o| (o.text.as_str(), o.digest.as_str()));
+            #[cfg(target_os = "macos")]
+            let resolved;
+            #[cfg(target_os = "macos")]
+            let path = if current.is_some() {
+                resolved = path.canonicalize()?;
+                if !resolved.starts_with(&ws.root) || !same_file::is_same_file(path, &resolved)? {
+                    return Err(conflict());
+                }
+                resolved.as_path()
+            } else {
+                path
+            };
+            let staged = recorder.stage(ws.relative(path)?, before);
+            let result = persist(path, original, new);
+            // Windows can report a backup cleanup failure after replacing the file.
+            if result.is_ok() || result.as_ref().is_err_and(|e| e.code == "backup_retained") {
+                recorder.commit_effect(staged, new, &after);
+            }
+            result?;
+        } else {
+            persist(path, original, new)?
+        }
     }
     r.data["path"] = name.into();
     r.data["changed"] = changed.into();
     r.data["applied"] = apply.into();
     r.data["before"] = current.map(|o| o.digest).into();
-    r.data["after"] = sha(new).into();
+    r.data["after"] = after.into();
     r.data["bytes"] = new.len().into();
     r.data["replacements"] = n.into();
     Ok(r)
@@ -303,7 +362,7 @@ fn finish(a: &Args, path: &Path, current: Option<Original>, new: &str, n: usize)
 pub(crate) fn write(ws: &Workspace, a: &Args) -> Result<Reply> {
     let path = ws.path(a.path(), true)?;
     let current = checked_original(&path, a)?;
-    finish(a, &path, current, a.text("content"), 0)
+    finish(ws, a, &path, current, a.text("content"), 0)
 }
 
 pub(crate) fn edit(ws: &Workspace, a: &Args) -> Result<Reply> {
@@ -330,7 +389,7 @@ pub(crate) fn edit(ws: &Workspace, a: &Args) -> Result<Reply> {
         return Err(Error::limit("Replacement would exceed 2 MiB"));
     }
     let updated = original.replace(old, new);
-    finish(a, &path, Some(current), &updated, n)
+    finish(ws, a, &path, Some(current), &updated, n)
 }
 
 #[test]

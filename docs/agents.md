@@ -74,6 +74,16 @@ For frequent switches, raise [`max_live`](backends.md#lifecycle-and-trust-bounda
 
 Treat `--catalog` as an independent permission to start specialists. It can enable operations outside the workspace. Read [backend setup](backends.md) before adding it. Keep approvals enabled in your client. Never grant a blanket approval to an entire catalog.
 
+## Record a session
+
+Recording is off by default. To keep a local history, add `--record DIR` to the launch arguments for `mcp`, `rpc`, or `call`. Choose a private directory outside the workspace. Arguments, replies, and changed file contents can contain sensitive data.
+
+```json
+["mcp", "--root", "/srv/project", "--record", "/srv/history", "--record-max-bytes", "33554432"]
+```
+
+Recording grants no capabilities. Close the session before running a command that writes to the store. Use `bloody-tools replay list /srv/history` in a terminal to inspect calls. [Time-travel tool calls](time-travel.md) explains retry permissions and storage limits.
+
 ## Use JSON over stdin
 
 For one request, use `bloody-tools call` and close stdin. For repeated calls, keep `bloody-tools rpc` open. Send one UTF-8 object per line, ending each with a newline. Bloody Tools flushes each response. Close stdin to release the session and all open servers.

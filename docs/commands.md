@@ -24,6 +24,14 @@ With `--json`, a search returns an object with `note` and `tools`. Run `bloody-t
 | `fcb`, `firecrawl` | `scrape` | Extract Markdown, links, and metadata from a public page. |
 | `ps`, `htop`, `Get-Process` | `top` | Rank processes by resident memory on Linux and Windows. |
 
+## Record and replay calls
+
+Recording is off by default. Add `--record DIR` to a tool command, `call`, `rpc`, or `mcp`. Keep the store outside `--root`. Set the initial limit with `--record-max-bytes N` (default 33,554,432 bytes, minimum 512). Both `--flag VALUE` and `--flag=VALUE` work for options that take values.
+
+Run `bloody-tools replay branches DIR` to see space usage and the current branch. Use `bloody-tools replay list DIR` to find a call number, then `bloody-tools replay show DIR 1` to inspect the first call. Add `--json` for structured output.
+
+Run `bloody-tools help replay` for syntax. [Time-travel tool calls](time-travel.md) covers permissions, retries, branch deletion, and cleanup.
+
 ## Workspace reads
 
 | Command | Result |
